@@ -1,0 +1,4 @@
+CREATE TABLE scope (
+    id TEXT PRIMARY KEY NOT NULL
+) STRICT;
+PRAGMA user_version = 1;
