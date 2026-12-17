@@ -85,6 +85,42 @@ Run `tessbit init` once per Git worktree to register it in `~/.tessbit/tessbit.d
 Run it again after a schema upgrade. Outside Git, each directory has its own scope.
 `tessbit status` shows a hash of the canonical root and its registration status.
 
+The local API also exposes `Workspace::project_id()` without registering or changing
+stored scopes. It hashes the canonical Git common directory with a project namespace.
+The main tree, its nested directories, and genuine linked worktrees share this ID;
+their existing scope IDs still hash each canonical worktree root independently.
+When the main tree uses a `.git` file, its local `core.worktree` must resolve back
+to that tree. Git normally records this for submodules. With `--separate-git-dir`
+Git may leave it unset, so the main tree stays isolated until the reverse link
+is configured. For example, in the verified main tree you can set
+`git config --local core.worktree "$(pwd -P)"`. Tessbit never changes Git settings.
+Copying a `.git` file alone cannot establish project sharing.
+
+Linked trees must be registered under the common directory's `worktrees/` directory,
+with a `gitdir` backlink to their own `.git` file. A forward pointer alone is insufficient.
+The backlink must name `.git`, its canonical parent must be the current worktree root,
+and the final file must be regular, not a symlink. The `gitdir` metadata itself must
+also be a regular file of at most 64 KiB; special files, symlinks, oversized files and
+malformed paths cannot establish sharing. Root directory symlink aliases still work.
+
+If Git is unavailable or linkage cannot be verified, the project ID hashes the
+canonical scope root in a separate namespace. Outside Git, that root is the current
+directory. An empty or invalid `.git` inside a repository also stops inheritance
+of both IDs. Each directory at or below that marker uses its own scope and needs
+its own `tessbit init` to record activity. Previously recorded events stay in the
+outer scope. Ordinary subdirectories still share both IDs with their worktree.
+Separate clones remain independent even with identical remotes.
+IDs contain only hashes, never raw paths; they are local path
+identifiers, not credentials or portable repository IDs.
+
+Moving a linked worktree with `git worktree move` preserves its Project ID while
+changing its scope ID. Moving the main tree and its common `.git` directory changes
+the Project ID; linked worktrees stay isolated until `git worktree repair` verifies
+their updated links, then share the new ID. The linked trees' scope IDs stay unchanged
+if their own roots stay put. Symlink aliases resolve to the same canonical identity.
+No existing records are migrated, merged, or connected by this API; `init` and storage
+continue to use scope IDs.
+
 ## Filter statistics
 
 After `init`, each successful filter records the mode, UTC timestamp, and byte counts.

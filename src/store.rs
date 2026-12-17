@@ -11,6 +11,7 @@ use sqlx_core::{
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -25,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Workspace {
     scope: String,
+    project: String,
     db: PathBuf,
 }
 
@@ -34,16 +36,29 @@ impl Workspace {
             return Err("home must be an absolute path".into());
         }
         let cwd = cwd.canonicalize()?;
-        let root = worktree_root(&cwd).unwrap_or(cwd);
-        let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        let worktree = worktree_root(&cwd);
+        let scope_root = worktree.as_deref().unwrap_or(&cwd);
+        let common_dir = worktree.as_deref().and_then(verified_common_dir);
+
+        let scope = hash_path(b"", scope_root);
+        let project = match common_dir {
+            Some(dir) => hash_path(b"tessbit:project:git\0", &dir),
+            None => hash_path(b"tessbit:project:directory\0", scope_root),
+        };
+
         Ok(Self {
-            scope: format!("{digest:x}"),
+            scope,
+            project,
             db: home.join(".tessbit/tessbit.db"),
         })
     }
 
     pub fn scope_id(&self) -> &str {
         &self.scope
+    }
+
+    pub fn project_id(&self) -> &str {
+        &self.project
     }
 
     async fn connect(&self) -> Result<SqliteConnection> {
@@ -105,7 +120,14 @@ impl Workspace {
     }
 }
 
-fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+fn hash_path(namespace: &[u8], path: &Path) -> String {
+    let mut hash = Sha256::new();
+    hash.update(namespace);
+    hash.update(path.as_os_str().as_encoded_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut git = Command::new("git");
     // Scope belongs to the directory, not a caller's Git environment overrides.
     for (name, _) in std::env::vars_os() {
@@ -115,19 +137,112 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
     }
     let output = git
         .current_dir(cwd)
-        .args(["rev-parse", "--is-inside-work-tree", "--show-cdup"])
+        .args(args)
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
+    output.status.success().then_some(output.stdout)
+}
+
+fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let output = git_output(cwd, &["rev-parse", "--is-inside-work-tree", "--show-cdup"])?;
     // --show-cdup contains only ../ components, so no OS path decoding is needed.
-    let mut lines = std::str::from_utf8(&output.stdout).ok()?.lines();
+    let mut lines = std::str::from_utf8(&output).ok()?.lines();
     if lines.next()? != "true" {
         return None;
     }
-    cwd.join(lines.next()?).canonicalize().ok()
+    let path_to_root = lines.next()?;
+    let root = cwd.join(path_to_root).canonicalize().ok()?;
+    for dir in cwd.ancestors() {
+        if dir == root {
+            return Some(root);
+        }
+        match dir.join(".git").symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn verified_common_dir(root: &Path) -> Option<PathBuf> {
+    let marker = root.join(".git");
+    let kind = marker.symlink_metadata().ok()?.file_type();
+    let git_dir = git_directory(root, "--git-dir")?;
+    let common_dir = git_directory(root, "--git-common-dir")?;
+
+    let verified = if kind.is_dir() {
+        git_dir == common_dir && marker.canonicalize().ok()? == git_dir
+    } else if !kind.is_file() {
+        return None;
+    } else if git_dir == common_dir {
+        configured_worktree_root(root, &git_dir)? == root
+    } else {
+        registered_worktree_root(&common_dir, &git_dir)? == root
+    };
+    verified.then_some(common_dir)
+}
+
+fn git_directory(root: &Path, option: &str) -> Option<PathBuf> {
+    let output = git_output(root, &["rev-parse", "--path-format=absolute", option])?;
+    parse_git_path(&output)?.canonicalize().ok()
+}
+
+fn configured_worktree_root(root: &Path, git_dir: &Path) -> Option<PathBuf> {
+    let output = git_output(
+        root,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "core.worktree",
+        ],
+    )?;
+    let configured_path = parse_git_path(&output)?;
+    git_dir.join(configured_path).canonicalize().ok()
+}
+
+fn registered_worktree_root(common_dir: &Path, git_dir: &Path) -> Option<PathBuf> {
+    let registry = common_dir.join("worktrees").canonicalize().ok()?;
+    if git_dir.parent()? != registry {
+        return None;
+    }
+
+    let backlink = read_backlink(&git_dir.join("gitdir"))?;
+    let marker = git_dir.join(parse_git_path(&backlink)?);
+    if marker.file_name()? != ".git" || !marker.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    marker.parent()?.canonicalize().ok()
+}
+
+fn parse_git_path(bytes: &[u8]) -> Option<PathBuf> {
+    let bytes = bytes.strip_suffix(b"\n")?;
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        Some(PathBuf::from(OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(std::str::from_utf8(bytes).ok()?))
+    }
+}
+
+fn read_backlink(path: &Path) -> Option<Vec<u8>> {
+    const MAX_BYTES: u64 = 64 * 1024;
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
 }
 
 async fn version(conn: &mut SqliteConnection) -> Result<usize> {
