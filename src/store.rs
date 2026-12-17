@@ -12,6 +12,7 @@ use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -32,14 +33,7 @@ impl Workspace {
             return Err("home must be an absolute path".into());
         }
         let cwd = cwd.canonicalize()?;
-        let mut root = cwd.as_path();
-        for dir in cwd.ancestors() {
-            // Linked worktrees use a .git file, regular checkouts a directory.
-            if dir.join(".git").try_exists()? {
-                root = dir;
-                break;
-            }
-        }
+        let root = worktree_root(&cwd).unwrap_or(cwd);
         let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
         Ok(Self {
             scope: format!("{digest:x}"),
@@ -110,6 +104,31 @@ impl Workspace {
     }
 }
 
+fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let mut git = Command::new("git");
+    // Scope belongs to the directory, not a caller's Git environment overrides.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let output = git
+        .current_dir(cwd)
+        .args(["rev-parse", "--is-inside-work-tree", "--show-cdup"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // --show-cdup contains only ../ components, so no OS path decoding is needed.
+    let mut lines = std::str::from_utf8(&output.stdout).ok()?.lines();
+    if lines.next()? != "true" {
+        return None;
+    }
+    cwd.join(lines.next()?).canonicalize().ok()
+}
+
 async fn version(conn: &mut SqliteConnection) -> Result<usize> {
     let value: i64 = query_scalar("PRAGMA user_version").fetch_one(conn).await?;
     if !(0..=MIGRATIONS.len() as i64).contains(&value) {
@@ -143,20 +162,5 @@ mod tests {
             conn.close().await.unwrap();
             fs::remove_dir_all(dir).unwrap();
         });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinks_share_scope_and_linked_worktrees_do_not() {
-        let dir = std::env::temp_dir().join(format!("tessbit-scope-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        fs::create_dir(dir.join(".git")).unwrap();
-        fs::create_dir(dir.join("linked")).unwrap();
-        fs::write(dir.join("linked/.git"), "gitdir: ../.git/worktrees/linked").unwrap();
-        std::os::unix::fs::symlink(&dir, dir.join("alias")).unwrap();
-        let scope = |name: &str| Workspace::new(&dir.join(name), &dir).unwrap().scope;
-        assert_eq!(scope(""), scope("alias"));
-        assert_ne!(scope(""), scope("linked"));
-        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -16,8 +16,19 @@ impl Project {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&home).unwrap();
-        for name in ["a/.git", "a/sub", "b/.git"] {
+        for name in ["a/sub", "b"] {
             fs::create_dir_all(home.join(name)).unwrap();
+        }
+        for name in ["a", "b"] {
+            let out = Command::new("git")
+                .args(["init", "--quiet"])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .current_dir(home.join(name))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
         }
         Self(home)
     }
@@ -27,6 +38,7 @@ impl Project {
             .env_clear()
             .env("HOME", &self.0)
             .env("USERPROFILE", &self.0)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.0.join(dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
