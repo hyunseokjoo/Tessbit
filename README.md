@@ -31,8 +31,7 @@ cargo fmt --all -- --check
 cargo check --locked --all-targets --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
-cargo fmt --manifest-path benchmarks/Cargo.toml --all -- --check
-cargo test --manifest-path benchmarks/Cargo.toml --bench filters
+cargo test --locked --bench filters
 ```
 
 Install the additional development tools once:
@@ -41,35 +40,31 @@ Install the additional development tools once:
 cargo install --locked cargo-audit flamegraph
 ```
 
-Audit the application and benchmark dependencies against the RustSec advisory
-database (requires network access; first run the benchmark smoke test to create
-its lockfile). Commit `benchmarks/Cargo.lock` after the first successful run so
-the benchmark dependency versions can be reproduced:
+Audit dependencies, including benchmark dev-dependencies, against the RustSec
+advisory database (requires network access):
 
 ```sh
 cargo audit --file Cargo.lock
-cargo audit --file benchmarks/Cargo.lock
 ```
 
 ### Performance
 
 Criterion compares each transforming filter with passthrough on the same input,
-reporting processing latency and byte throughput. The benchmark package is
-separate to keep its development dependencies out of the CLI lockfile.
+reporting processing latency and byte throughput.
 
 ```sh
-cargo bench --manifest-path benchmarks/Cargo.toml --bench filters
+cargo bench --bench filters
 ```
 
-Open `benchmarks/target/criterion/report/index.html` for the HTML report.
+Open `target/criterion/report/index.html` for the HTML report.
 For CPU profiling, run a single benchmark with Flamegraph:
 
 ```sh
-cargo flamegraph --manifest-path benchmarks/Cargo.toml --bench filters \
-  --output benchmarks/target/flamegraph.svg -- --bench --profile-time 10 logs/logs
+cargo flamegraph --bench filters \
+  --output target/flamegraph.svg -- --bench --profile-time 10 logs/logs
 ```
 
-Open `benchmarks/target/flamegraph.svg` to inspect the profile. Flamegraph requires
+Open `target/flamegraph.svg` to inspect the profile. Flamegraph requires
 Xcode's `xctrace` on macOS or `perf` on Linux. On Linux with lld or mold, set
 `RUSTFLAGS="-C link-arg=-Wl,--no-rosegment"` when profiling. Required profiler
 permissions depend on the system. CI only smoke-tests benchmarks; performance
@@ -78,9 +73,9 @@ measurements should run on a quiet local machine.
 To compare changes on the same machine:
 
 ```sh
-cargo bench --manifest-path benchmarks/Cargo.toml --bench filters -- --save-baseline before
+cargo bench --bench filters -- --save-baseline before
 # Make the change, then:
-cargo bench --manifest-path benchmarks/Cargo.toml --bench filters -- --baseline before
+cargo bench --bench filters -- --baseline before
 ```
 
 ## Local storage
