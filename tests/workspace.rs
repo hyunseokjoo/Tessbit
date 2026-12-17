@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -58,11 +58,81 @@ impl Project {
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
+
+    fn git(&self, dir: impl AsRef<Path>, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .current_dir(self.0.join(dir))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn identity(&self, dir: impl AsRef<Path>) -> (String, String) {
+        let ws = tessbit::Workspace::new(&self.0.join(dir), &self.0).unwrap();
+        (ws.project_id().to_owned(), ws.scope_id().to_owned())
+    }
+
+    fn with_linked_worktree() -> Self {
+        let p = Self::new();
+        p.git(
+            "a",
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
+        p.git(
+            "a",
+            &["worktree", "add", "--quiet", "-b", "linked", "../linked"],
+        );
+        fs::create_dir(p.0.join("linked/sub")).unwrap();
+        p
+    }
 }
 impl Drop for Project {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+// Run API-level identity checks in a child with a temporary HOME, just like the
+// CLI fixtures. Never mutate this parallel test process's environment or read
+// the developer's Git configuration. Poisoned Git overrides must be ignored.
+fn isolated_identity_test(name: &str, run: impl FnOnce()) {
+    if std::env::var("TESSBIT_IDENTITY_TEST").as_deref() == Ok(name) {
+        run();
+        return;
+    }
+    let p = Project::new();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env_clear()
+        .env("HOME", &p.0)
+        .env("USERPROFILE", &p.0)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("TESSBIT_IDENTITY_TEST", name)
+        .env("GIT_DIR", p.0.join("a/.git"))
+        .env("GIT_COMMON_DIR", p.0.join("b/.git"))
+        .env("GIT_WORK_TREE", p.0.join("a"))
+        .env("GIT_CEILING_DIRECTORIES", "/")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.bare")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
 
 #[test]
@@ -78,6 +148,170 @@ fn init_is_scoped_and_repeatable() {
     assert!(!status.contains(p.0.to_str().unwrap()));
     assert!(p.ok("b", &["status"], "").contains("Initialized: false"));
     assert_ne!(init, p.ok("b", &["init"], ""));
+}
+
+#[test]
+fn project_id_shares_verified_worktrees_without_changing_scope_ids() {
+    isolated_identity_test(
+        "project_id_shares_verified_worktrees_without_changing_scope_ids",
+        || {
+            use sha2::{Digest, Sha256};
+
+            let p = Project::with_linked_worktree();
+            let root = p.identity("a");
+            let linked = p.identity("linked");
+            assert_eq!(root, p.identity("a/sub"));
+            assert_eq!(linked, p.identity("linked/sub"));
+            assert_eq!(root.0, linked.0);
+            assert_ne!(root.1, linked.1);
+            for (dir, (project, scope)) in [("a", root), ("linked", linked)] {
+                let canonical = p.0.join(dir).canonicalize().unwrap();
+                // Preserve the exact pre-TB-47 scope algorithm, with no added namespace.
+                let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+                assert_eq!(scope, format!("{digest:x}"));
+                assert_eq!(project.len(), 64);
+                assert!(project.bytes().all(|c| c.is_ascii_hexdigit()));
+                assert!(!project.contains(p.0.to_str().unwrap()));
+            }
+            assert!(!p.0.join(".tessbit").exists(), "resolution is read-only");
+        },
+    );
+}
+
+#[test]
+fn project_id_does_not_join_clones_with_the_same_remote() {
+    isolated_identity_test(
+        "project_id_does_not_join_clones_with_the_same_remote",
+        || {
+            let p = Project::with_linked_worktree();
+            p.git("", &["clone", "--quiet", "--no-hardlinks", "a", "clone"]);
+            let remote = "https://example.invalid/same/repository.git";
+            for dir in ["a", "b"] {
+                p.git(dir, &["remote", "add", "origin", remote]);
+            }
+            p.git("clone", &["remote", "set-url", "origin", remote]);
+            let original = p.identity("a");
+            let cloned = p.identity("clone");
+            let separate = p.identity("b");
+            assert_ne!(original.0, cloned.0);
+            assert_ne!(original.0, separate.0);
+            assert_ne!(cloned.0, separate.0);
+            assert_ne!(original.1, cloned.1);
+        },
+    );
+}
+
+#[test]
+fn project_id_isolates_non_git_empty_git_and_unverified_links() {
+    isolated_identity_test(
+        "project_id_isolates_non_git_empty_git_and_unverified_links",
+        || {
+            let p = Project::with_linked_worktree();
+            for dir in [
+                "outside/one",
+                "outside/two",
+                "empty/.git",
+                "empty/sub",
+                "fake",
+            ] {
+                fs::create_dir_all(p.0.join(dir)).unwrap();
+            }
+            // Git accepts this forward pointer, but the repository never registered fake.
+            fs::write(
+                p.0.join("fake/.git"),
+                format!("gitdir: {}\n", p.0.join("a/.git").display()),
+            )
+            .unwrap();
+            let dirs = [
+                "a",
+                "outside/one",
+                "outside/two",
+                "empty",
+                "empty/sub",
+                "fake",
+            ];
+            let ids: Vec<_> = dirs.iter().map(|dir| p.identity(dir).0).collect();
+            for (i, id) in ids.iter().enumerate() {
+                for other in &ids[i + 1..] {
+                    assert_ne!(id, other);
+                }
+            }
+
+            // A copied .git file also fails the registered worktree's backlink check.
+            fs::copy(p.0.join("linked/.git"), p.0.join("fake/.git")).unwrap();
+            assert_ne!(p.identity("fake").0, p.identity("linked").0);
+            let backlink = p.0.join("a/.git/worktrees/linked/gitdir");
+            let original = fs::read(&backlink).unwrap();
+            fs::write(&backlink, "missing\n").unwrap();
+            assert_ne!(p.identity("linked").0, p.identity("a").0);
+            fs::remove_file(&backlink).unwrap();
+            assert_ne!(p.identity("linked").0, p.identity("a").0);
+            fs::write(&backlink, original).unwrap();
+            assert_eq!(p.identity("linked").0, p.identity("a").0);
+        },
+    );
+}
+
+#[test]
+fn moving_a_linked_worktree_keeps_project_but_changes_scope() {
+    isolated_identity_test(
+        "moving_a_linked_worktree_keeps_project_but_changes_scope",
+        || {
+            let p = Project::with_linked_worktree();
+            let original = p.identity("linked");
+            p.git("a", &["worktree", "move", "../linked", "../moved tree"]);
+            let moved = p.identity("moved tree");
+            assert_eq!(original.0, moved.0);
+            assert_eq!(moved.0, p.identity("a").0);
+            assert_ne!(original.1, moved.1);
+            assert_eq!(moved, p.identity("moved tree/sub"));
+        },
+    );
+}
+
+#[test]
+fn moving_the_common_directory_changes_project_and_requires_repair() {
+    isolated_identity_test(
+        "moving_the_common_directory_changes_project_and_requires_repair",
+        || {
+            let p = Project::with_linked_worktree();
+            let original = p.identity("a");
+            let linked = p.identity("linked");
+            fs::rename(p.0.join("a"), p.0.join("relocated")).unwrap();
+            let moved = p.identity("relocated");
+            assert_ne!(original.0, moved.0);
+            assert_ne!(original.1, moved.1);
+            let broken = p.identity("linked");
+            assert_ne!(broken.0, original.0);
+            assert_ne!(broken.0, moved.0, "stale pointers must not share");
+            assert_eq!(broken.1, linked.1);
+            p.git("relocated", &["worktree", "repair", "../linked"]);
+            assert_eq!(p.identity("linked"), (moved.0.clone(), linked.1));
+            assert_eq!(moved, p.identity("relocated/sub"));
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_id_handles_symlinks_and_unusual_paths() {
+    isolated_identity_test("project_id_handles_symlinks_and_unusual_paths", || {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let p = Project::with_linked_worktree();
+        // Linux accepts arbitrary path bytes; macOS filesystems require valid UTF-8.
+        let name = if cfg!(target_os = "linux") {
+            OsString::from_vec(b"repository-\xff\n ".to_vec())
+        } else {
+            OsString::from("repository-한글\n ")
+        };
+        fs::rename(p.0.join("a"), p.0.join(&name)).unwrap();
+        p.git(&name, &["worktree", "repair", "../linked"]);
+        std::os::unix::fs::symlink(p.0.join(&name), p.0.join("alias")).unwrap();
+        let root = p.identity(&name);
+        assert_eq!(root, p.identity("alias/sub"));
+        assert_eq!(root.0, p.identity("linked").0);
+    });
 }
 #[test]
 fn init_reports_an_unwritable_store() {

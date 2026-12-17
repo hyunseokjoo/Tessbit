@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Workspace {
     scope: String,
+    project: String,
     db: PathBuf,
 }
 
@@ -36,14 +37,31 @@ impl Workspace {
         let cwd = cwd.canonicalize()?;
         let root = worktree_root(&cwd).unwrap_or(cwd);
         let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        let mut project = Sha256::new();
+        if let Some(common) = verified_common_dir(&root) {
+            project.update(b"tessbit:project:git\0");
+            project.update(common.as_os_str().as_encoded_bytes());
+        } else {
+            project.update(b"tessbit:project:directory\0");
+            project.update(root.as_os_str().as_encoded_bytes());
+        }
         Ok(Self {
             scope: format!("{digest:x}"),
+            project: format!("{:x}", project.finalize()),
             db: home.join(".tessbit/tessbit.db"),
         })
     }
 
     pub fn scope_id(&self) -> &str {
         &self.scope
+    }
+
+    /// Opaque local project identity; linked worktrees share a verified Git common
+    /// directory. Moving that directory changes this ID. Unverified workspaces
+    /// fall back to their canonical scope root, without joining another project.
+    /// This does not register, migrate, or merge any stored scopes.
+    pub fn project_id(&self) -> &str {
+        &self.project
     }
 
     async fn connect(&self) -> Result<SqliteConnection> {
@@ -105,7 +123,7 @@ impl Workspace {
     }
 }
 
-fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+fn git_command(cwd: &Path) -> Command {
     let mut git = Command::new("git");
     // Scope belongs to the directory, not a caller's Git environment overrides.
     for (name, _) in std::env::vars_os() {
@@ -113,10 +131,13 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
             git.env_remove(name);
         }
     }
-    let output = git
-        .current_dir(cwd)
+    git.current_dir(cwd).stderr(Stdio::null());
+    git
+}
+
+fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let output = git_command(cwd)
         .args(["rev-parse", "--is-inside-work-tree", "--show-cdup"])
-        .stderr(Stdio::null())
         .output()
         .ok()?;
     if !output.status.success() {
@@ -128,6 +149,52 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
         return None;
     }
     cwd.join(lines.next()?).canonicalize().ok()
+}
+
+fn git_path(root: &Path, option: &str) -> Option<PathBuf> {
+    let output = git_command(root)
+        .args(["rev-parse", "--path-format=absolute", option])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    path_line(&output.stdout)?.canonicalize().ok()
+}
+
+// Git paths may contain spaces, newlines, or (on Unix) non-UTF-8 bytes. Remove
+// only the final line terminator rather than splitting or trimming the path.
+fn path_line(bytes: &[u8]) -> Option<PathBuf> {
+    let bytes = bytes.strip_suffix(b"\n")?;
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        Some(PathBuf::from(OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(std::str::from_utf8(bytes).ok()?))
+    }
+}
+
+fn verified_common_dir(root: &Path) -> Option<PathBuf> {
+    let marker = root.join(".git");
+    let kind = marker.symlink_metadata().ok()?.file_type();
+    let git_dir = git_path(root, "--git-dir")?;
+    let common = git_path(root, "--git-common-dir")?;
+    if kind.is_dir() && marker.canonicalize().ok()? == git_dir && git_dir == common {
+        return Some(common);
+    }
+    // A .git file alone can point at any repository. Share only when the common
+    // directory registers this worktree and its gitdir backlink points back here.
+    if !kind.is_file() || git_dir.parent()? != common.join("worktrees").canonicalize().ok()? {
+        return None;
+    }
+    let backlink = path_line(&fs::read(git_dir.join("gitdir")).ok()?)?;
+    if git_dir.join(backlink).canonicalize().ok()? != marker.canonicalize().ok()? {
+        return None;
+    }
+    Some(common)
 }
 
 async fn version(conn: &mut SqliteConnection) -> Result<usize> {

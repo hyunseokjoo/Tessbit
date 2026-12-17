@@ -85,6 +85,26 @@ Run `tessbit init` once per Git worktree to register it in `~/.tessbit/tessbit.d
 Run it again after a schema upgrade. Outside Git, each directory has its own scope.
 `tessbit status` shows a hash of the canonical root and its registration status.
 
+The local API also exposes `Workspace::project_id()` without registering or changing
+stored scopes. It hashes the canonical Git common directory with a project namespace.
+The main tree, its nested directories, and genuine linked worktrees share this ID;
+their existing scope IDs still hash each canonical worktree root independently.
+Linked trees must be registered under the common directory's `worktrees/` directory,
+with a `gitdir` backlink to their own `.git` file. A forward pointer alone is insufficient.
+If Git is unavailable or linkage cannot be verified, the project ID instead hashes
+the canonical scope root in a separate namespace. Outside Git, that root is the current
+directory. Empty `.git` directories and separate clones (even with identical remotes)
+do not cause sharing. IDs contain only hashes, never raw paths; they are local path
+identifiers, not credentials or portable repository IDs.
+
+Moving a linked worktree with `git worktree move` preserves its Project ID while
+changing its scope ID. Moving the main tree and its common `.git` directory changes
+the Project ID; linked worktrees stay isolated until `git worktree repair` verifies
+their updated links, then share the new ID. The linked trees' scope IDs stay unchanged
+if their own roots stay put. Symlink aliases resolve to the same canonical identity.
+No existing records are migrated, merged, or connected by this API; `init` and storage
+continue to use scope IDs.
+
 ## Filter statistics
 
 After `init`, each successful filter records the mode, UTC timestamp, and byte counts.
