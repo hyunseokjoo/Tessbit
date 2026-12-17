@@ -1,0 +1,99 @@
+name: AI review
+
+# Every pull request into main or develop gets an AI review. The `ai-review`
+# job is a required status check: it passes only when the review's verdict is
+# "pass", so a PR merges without bypass once this and CI are green.
+#
+# Pattern from mozilla-mobile/firefox-ios's ai-code-review.yml: the model
+# only reads the code (never builds or runs it), its job has a read-only
+# token, and a separate job holds the token that can comment.
+#
+# `pull_request`, not `pull_request_target`: fork PRs get no secret, so their
+# review fails and a maintainer must bypass. Switch triggers only with the
+# read-only checkout rules that firefox-ios documents.
+
+on:
+  pull_request:
+    branches: [main, develop]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      review: ${{ steps.review.outputs.structured_output }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The agent loads these as trusted instructions, so a PR could use them
+      # to steer its own review. The diff still shows changes to them.
+      - name: Remove the PR's agent instructions
+        run: |
+          find . -path ./.git -prune -o \
+            \( -iname CLAUDE.md -o -iname CLAUDE.local.md -o -iname AGENTS.md \) ! -type d -print -exec rm -f {} + \
+            -o -name .claude -print -prune -exec rm -rf {} +
+
+      - id: review
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            Review pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+            The change is `git diff origin/${{ github.base_ref }}...HEAD`. Read the linked issue
+            with `gh pr view` and `gh issue view` to learn what the change must do.
+
+            Report only defects this change adds or makes worse: wrong behavior, data loss,
+            broken migrations, security holes, unmet issue requirements, and tests that would
+            still pass if the behavior broke. Check each one against the code before you report it.
+            Skip style and taste.
+
+            Set verdict to "fail" if any finding is important, otherwise "pass".
+            Write the summary and findings in Korean.
+          claude_args: |
+            --model claude-opus-5-5
+            --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*)"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","findings"],"properties":{"verdict":{"enum":["pass","fail"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","file","line","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":"integer"},"summary":{"type":"string"}}}}}}'
+
+  # Required status check. A separate job, so the token that can comment is
+  # never in the job running the model.
+  ai-review:
+    needs: review
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      OUTPUT: ${{ needs.review.outputs.review }}
+    steps:
+      - name: Post the review and gate on its verdict
+        run: |
+          # A skipped or failed review leaves no output; that must fail, not pass.
+          if ! jq -e '.verdict' >/dev/null 2>&1 <<<"$OUTPUT"; then
+            echo "::error::AI review produced no verdict"
+            exit 1
+          fi
+          jq -r '"## AI review: \(.verdict)\n\n\(.summary)\n" +
+                 (.findings | map("- **\(.severity)** `\(.file):\(.line)` \(.summary)") | join("\n"))' \
+            <<<"$OUTPUT" > review.md
+          gh pr comment "$PR" --body-file review.md --edit-last --create-if-none
+          jq -e '.verdict == "pass"' >/dev/null <<<"$OUTPUT"
