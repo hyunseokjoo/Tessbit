@@ -223,6 +223,37 @@ fn status_rejects_fifo_backlink() {
 }
 
 #[test]
+fn nested_empty_git_does_not_read_or_write_outer_records() {
+    let p = Project::with_linked_worktree();
+    let filter = ["filter", "--mode", "pass"];
+    let import = ["usage", "import"];
+    let response = r#"{"id":"r1","usage":{"input_tokens":10}}"#;
+    for tree in ["a", "linked"] {
+        let inner = format!("{tree}/empty");
+        let sub = format!("{inner}/sub");
+        fs::create_dir_all(p.0.join(&inner).join(".git")).unwrap();
+        fs::create_dir(p.0.join(&sub)).unwrap();
+
+        p.ok(tree, &["init"], "");
+        p.ok(tree, &filter, "outer");
+        p.ok(tree, &import, response);
+        let outer = p.stats(tree);
+        for dir in [&inner, &sub] {
+            assert!(p.ok(dir, &["status"], "").contains("Initialized: false"));
+            assert_eq!(p.stats(dir)["total"]["calls"], 0);
+            assert_eq!(p.stats(dir)["usage"], serde_json::json!([]));
+            p.ok(dir, &filter, "unregistered");
+            p.ok(dir, &["init"], "");
+            assert_eq!(p.ok(dir, &import, response), "Imported\n");
+            p.ok(dir, &filter, "own");
+            assert_eq!(p.stats(dir)["total"]["calls"], 1);
+        }
+        assert_eq!(p.stats(tree), outer);
+        assert_eq!(p.stats(&format!("{tree}/sub")), outer);
+    }
+}
+
+#[test]
 fn project_id_isolates_nested_empty_git() {
     isolated_identity_test("project_id_isolates_nested_empty_git", || {
         let p = Project::with_linked_worktree();
@@ -238,8 +269,9 @@ fn project_id_isolates_nested_empty_git() {
                 empty.0, nested.0,
                 "unverified paths use their own directory"
             );
-            assert_eq!(original.1, empty.1, "scope keeps Git's existing root");
-            assert_eq!(original.1, nested.1);
+            assert_ne!(original.1, empty.1);
+            assert_ne!(original.1, nested.1);
+            assert_ne!(empty.1, nested.1);
             assert_eq!(original, p.identity(Path::new(tree).join("sub")));
         }
     });
@@ -329,6 +361,75 @@ fn project_id_shares_verified_worktrees_without_changing_scope_ids() {
             assert!(!p.0.join(".tessbit").exists(), "resolution is read-only");
         },
     );
+}
+
+#[test]
+fn submodule_shares_project_with_its_own_linked_tree() {
+    isolated_identity_test("submodule_shares_project_with_its_own_linked_tree", || {
+        let p = Project::with_linked_worktree();
+        p.git(
+            "b",
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+                "../a",
+                "module",
+            ],
+        );
+        p.git(
+            "b/module",
+            &["worktree", "add", "--quiet", "-b", "child", "../../child"],
+        );
+        fs::create_dir(p.0.join("b/module/sub")).unwrap();
+        let module = p.identity("b/module");
+        let child = p.identity("child");
+        assert_eq!(module, p.identity("b/module/sub"));
+        assert_eq!(module.0, child.0);
+        assert_ne!(module.1, child.1);
+        assert_ne!(module.0, p.identity("a").0);
+        assert_ne!(module.0, p.identity("b").0);
+    });
+}
+
+#[test]
+fn separate_git_dir_checks_the_main_worktree_backlink() {
+    isolated_identity_test("separate_git_dir_checks_the_main_worktree_backlink", || {
+        let p = Project::with_linked_worktree();
+        p.git(
+            "",
+            &[
+                "clone",
+                "--quiet",
+                "--separate-git-dir=meta",
+                "a",
+                "main tree",
+            ],
+        );
+        p.git(
+            "main tree",
+            &["worktree", "add", "--quiet", "-b", "child", "../child"],
+        );
+        fs::create_dir(p.0.join("copy")).unwrap();
+        fs::copy(p.0.join("main tree/.git"), p.0.join("copy/.git")).unwrap();
+        let child = p.identity("child");
+        let unverified = p.identity("main tree");
+        assert_ne!(unverified.0, child.0);
+        assert_ne!(p.identity("copy").0, child.0);
+        p.git(
+            "main tree",
+            &["config", "--local", "core.worktree", "../main tree"],
+        );
+        let main = p.identity("main tree");
+        assert_eq!(main.1, unverified.1);
+        assert_eq!(main.0, child.0);
+        assert_ne!(main.1, child.1);
+        assert_eq!(p.identity("child"), child);
+        assert_ne!(p.identity("copy").0, main.0);
+        assert_ne!(p.identity("copy").1, main.1);
+    });
 }
 
 #[test]

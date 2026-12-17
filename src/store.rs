@@ -36,16 +36,16 @@ impl Workspace {
             return Err("home must be an absolute path".into());
         }
         let cwd = cwd.canonicalize()?;
-        let root = worktree_root(&cwd).unwrap_or_else(|| cwd.clone());
+        let git_root = worktree_root(&cwd);
+        let root = git_root.as_deref().unwrap_or(&cwd);
         let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
-        let identity_root = project_root(&cwd, &root);
         let mut project = Sha256::new();
-        if let Some(common) = verified_common_dir(identity_root) {
+        if let Some(common) = git_root.as_deref().and_then(verified_common_dir) {
             project.update(b"tessbit:project:git\0");
             project.update(common.as_os_str().as_encoded_bytes());
         } else {
             project.update(b"tessbit:project:directory\0");
-            project.update(identity_root.as_os_str().as_encoded_bytes());
+            project.update(root.as_os_str().as_encoded_bytes());
         }
         Ok(Self {
             scope: format!("{digest:x}"),
@@ -60,8 +60,8 @@ impl Workspace {
 
     /// Opaque local project identity; linked worktrees share a verified Git common
     /// directory. Moving that directory changes this ID. Unverified workspaces
-    /// fall back to their canonical scope root, or the current directory when an
-    /// inner `.git` marker blocks inheritance, without joining another project.
+    /// fall back to their canonical scope root. An intervening invalid `.git`
+    /// marker makes the current directory the root for both IDs.
     /// This does not register, migrate, or merge any stored scopes.
     pub fn project_id(&self) -> &str {
         &self.project
@@ -151,19 +151,19 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
     if lines.next()? != "true" {
         return None;
     }
-    cwd.join(lines.next()?).canonicalize().ok()
-}
-
-fn project_root<'a>(cwd: &'a Path, scope_root: &'a Path) -> &'a Path {
-    // Git skips empty/invalid .git directories while searching upwards. Project
-    // sharing must stop there, even though the existing scope keeps Git's root.
-    for dir in cwd.ancestors().take_while(|dir| *dir != scope_root) {
+    let root = cwd.join(lines.next()?).canonicalize().ok()?;
+    // Git can skip empty .git directories or redirect to a different core.worktree.
+    // Only inherit a reachable ancestor's scope if no other marker intervenes.
+    for dir in cwd.ancestors() {
+        if dir == root {
+            return Some(root);
+        }
         match dir.join(".git").symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return cwd,
+            _ => return None,
         }
     }
-    scope_root
+    None
 }
 
 fn git_path(root: &Path, option: &str) -> Option<PathBuf> {
@@ -212,12 +212,33 @@ fn verified_common_dir(root: &Path) -> Option<PathBuf> {
     let kind = marker.symlink_metadata().ok()?.file_type();
     let git_dir = git_path(root, "--git-dir")?;
     let common = git_path(root, "--git-common-dir")?;
-    if kind.is_dir() && marker.canonicalize().ok()? == git_dir && git_dir == common {
-        return Some(common);
+    if kind.is_dir() {
+        return (git_dir == common && marker.canonicalize().ok()? == common).then_some(common);
     }
-    // A .git file alone can point at any repository. Share only when the common
-    // directory registers this worktree and its gitdir backlink points back here.
-    if !kind.is_file() || git_dir.parent()? != common.join("worktrees").canonicalize().ok()? {
+    if !kind.is_file() {
+        return None;
+    }
+    if git_dir == common {
+        // A submodule or separate Git directory needs a reverse mapping. Git
+        // resolves a relative core.worktree against the Git directory.
+        let output = git_command(root)
+            .args([
+                "config",
+                "--local",
+                "--no-includes",
+                "--get",
+                "core.worktree",
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let configured = path_line(&output.stdout)?;
+        return (common.join(configured).canonicalize().ok()? == root).then_some(common);
+    }
+    // A linked worktree needs both registration and a backlink to its .git file.
+    if git_dir.parent()? != common.join("worktrees").canonicalize().ok()? {
         return None;
     }
     let backlink = git_dir.join(path_line(&read_backlink(&git_dir.join("gitdir"))?)?);
