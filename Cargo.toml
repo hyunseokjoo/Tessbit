@@ -13,6 +13,7 @@ sqlx-core = { version = "=0.9.1", default-features = false }
 sqlx-sqlite = { version = "=0.9.1", default-features = false }
 futures-executor = "0.3"
 tiktoken-rs = "=0.12.1"
+fancy-regex = "0.19.2"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }

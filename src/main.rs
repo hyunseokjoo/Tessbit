@@ -21,8 +21,8 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
         Command::Filter(mode) => {
-            let counts = tessbit::filter(mode, io::stdin().lock(), &mut out)?;
-            if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, counts))) {
+            let filtered = tessbit::filter(mode, io::stdin().lock(), &mut out)?;
+            if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered.bytes))) {
                 let _ = writeln!(
                     io::stderr().lock(),
                     "tessbit: statistics unavailable: {err}"

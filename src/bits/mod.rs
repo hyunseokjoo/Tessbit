@@ -1,13 +1,23 @@
 mod json;
 mod logs;
 
+use crate::{Optimization, Unmeasured, count_tokens};
+use std::{
+    borrow::Cow,
+    io::{self, Read, Write},
+};
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ByteCounts {
     pub input_bytes: u64,
     pub output_bytes: u64,
 }
 
-use std::io::{self, Read, Write};
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filtered {
+    pub bytes: ByteCounts,
+    pub tokens: Result<Optimization, Unmeasured>,
+}
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Mode {
@@ -29,8 +39,20 @@ impl Mode {
 // Validate the whole input before changing any bytes. Larger streams pass through.
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 
-pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<ByteCounts> {
-    filter_with_limit(mode, input, output, MAX_INPUT)
+pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Filtered> {
+    filter_with_counter(mode, input, output, count_tokens)
+}
+
+/// Counts the whole input and final output after successful writes and flush.
+/// Pass mode stays streaming and returns `Unmeasured::StreamingPass`.
+/// o200k pre-token spans over 64 KiB are unmeasured.
+pub fn filter_with_counter(
+    mode: Mode,
+    input: impl Read,
+    output: impl Write,
+    counter: impl FnMut(&str) -> Result<u64, Unmeasured>,
+) -> io::Result<Filtered> {
+    filter_with_limit(mode, input, output, MAX_INPUT, counter)
 }
 
 fn filter_with_limit(
@@ -38,10 +60,11 @@ fn filter_with_limit(
     mut input: impl Read,
     mut output: impl Write,
     limit: u64,
-) -> io::Result<ByteCounts> {
-    let (input_bytes, output_bytes) = if mode == Mode::Pass {
+    mut counter: impl FnMut(&str) -> Result<u64, Unmeasured>,
+) -> io::Result<Filtered> {
+    let (size, reason) = if mode == Mode::Pass {
         let n = io::copy(&mut input, &mut output)?;
-        (n, n)
+        (n, Unmeasured::StreamingPass)
     } else {
         let mut bytes = Vec::new();
         input.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
@@ -49,27 +72,48 @@ fn filter_with_limit(
         if size > limit {
             output.write_all(&bytes)?;
             let n = size + io::copy(&mut input, &mut output)?;
-            (n, n)
+            (n, Unmeasured::InputTooLarge)
         } else if let Ok(text) = std::str::from_utf8(&bytes) {
-            let written = match mode {
-                Mode::Logs => logs::write_runs(text, &mut output)?,
-                Mode::Json => {
-                    let compact = json::compact(text);
-                    output.write_all(&compact)?;
-                    compact.len()
+            let filtered = match mode {
+                Mode::Logs if !text.contains('\n') => Cow::Borrowed(text.as_bytes()),
+                Mode::Logs => {
+                    let mut compact = Vec::with_capacity(bytes.len());
+                    logs::write_runs(text, &mut compact)?;
+                    Cow::Owned(compact)
                 }
+                Mode::Json => json::compact(text),
                 Mode::Pass => unreachable!(),
             };
-            (size, written as u64)
+            output.write_all(&filtered)?;
+            output.flush()?;
+            let tokens = (|| {
+                let final_text =
+                    std::str::from_utf8(&filtered).map_err(|_| Unmeasured::InvalidUtf8)?;
+                crate::tokens::check_token_spans(text, final_text)?;
+                Ok(Optimization {
+                    input_tokens: counter(text)?,
+                    output_tokens: counter(final_text)?,
+                })
+            })();
+            return Ok(Filtered {
+                bytes: ByteCounts {
+                    input_bytes: size,
+                    output_bytes: filtered.len() as u64,
+                },
+                tokens,
+            });
         } else {
             output.write_all(&bytes)?;
-            (size, size)
+            (size, Unmeasured::InvalidUtf8)
         }
     };
     output.flush()?;
-    Ok(ByteCounts {
-        input_bytes,
-        output_bytes,
+    Ok(Filtered {
+        bytes: ByteCounts {
+            input_bytes: size,
+            output_bytes: size,
+        },
+        tokens: Err(reason),
     })
 }
 
@@ -81,7 +125,10 @@ mod tests {
     fn arbitrary_bytes_across_reads() {
         let mut out = vec![];
         let counts = filter(Mode::Pass, b"\xff\x00".chain(&b"\r\n"[..]), &mut out).unwrap();
-        assert_eq!((counts.input_bytes, counts.output_bytes), (4, 4));
+        assert_eq!(
+            (counts.bytes.input_bytes, counts.bytes.output_bytes),
+            (4, 4)
+        );
         assert_eq!(out, b"\xff\x00\r\n");
     }
 
@@ -90,14 +137,56 @@ mod tests {
         let mut out = vec![];
         let input = b"repeated\nrep".chain(&b"eated\n"[..]);
         let counts = filter(Mode::Logs, input, &mut out).unwrap();
-        assert_eq!((counts.input_bytes, counts.output_bytes), (18, 13));
+        assert_eq!(
+            (counts.bytes.input_bytes, counts.bytes.output_bytes),
+            (18, 13)
+        );
         assert_eq!(out, "repeated ×2\n".as_bytes());
         for mode in [Mode::Logs, Mode::Json] {
             let bytes = b"repeated\nrepeated\nmore";
             let mut out = vec![];
-            let counts = filter_with_limit(mode, &bytes[..], &mut out, 18).unwrap();
-            assert_eq!((counts.input_bytes, counts.output_bytes), (22, 22));
+            let counts = filter_with_limit(mode, &bytes[..], &mut out, 18, |_| {
+                panic!("oversize streams must not be counted")
+            })
+            .unwrap();
+            assert_eq!(
+                (counts.bytes.input_bytes, counts.bytes.output_bytes),
+                (22, 22)
+            );
+            assert_eq!(counts.tokens, Err(Unmeasured::InputTooLarge));
             assert_eq!(out, bytes);
+        }
+    }
+
+    #[test]
+    fn processing_limit_is_inclusive() {
+        for mode in [Mode::Logs, Mode::Json] {
+            for text in ["", "x", "1234"] {
+                let mut out = vec![];
+                let mut calls = vec![];
+                let filtered = filter_with_limit(mode, text.as_bytes(), &mut out, 4, |whole| {
+                    calls.push(whole.to_owned());
+                    Ok(1)
+                })
+                .unwrap();
+                assert_eq!(calls, [text, text]);
+                assert_eq!(out, text.as_bytes());
+                assert!(filtered.tokens.is_ok());
+            }
+            let mut out = vec![];
+            let filtered = filter_with_limit(mode, &b"12345"[..], &mut out, 4, |_| {
+                panic!("limit + 1 must not be counted")
+            })
+            .unwrap();
+            assert_eq!(filtered.tokens, Err(Unmeasured::InputTooLarge));
+            assert_eq!(out, b"12345");
+            assert_eq!(
+                filtered.bytes,
+                ByteCounts {
+                    input_bytes: 5,
+                    output_bytes: 5
+                }
+            );
         }
     }
 

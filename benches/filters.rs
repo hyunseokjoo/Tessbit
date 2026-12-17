@@ -10,8 +10,8 @@ fn compare(c: &mut Criterion, name: &str, input: &[u8], mode: Mode) {
         group.bench_function(mode.name(), |b| {
             b.iter(|| {
                 let mut output = Vec::new();
-                let counts = filter(mode, black_box(input), &mut output).unwrap();
-                black_box((counts, output))
+                let filtered = filter(mode, black_box(input), &mut output).unwrap();
+                black_box((filtered, output))
             });
         });
     }
@@ -29,6 +29,11 @@ fn filters(c: &mut Criterion) {
         .collect();
     let json = format!("[\n{}\n]", records.join(",\n"));
     compare(c, "json", json.as_bytes(), Mode::Json);
+
+    if std::env::var_os("TESSBIT_BENCH_LONG_LINE").is_some() {
+        let line = "a".repeat(8 * 1024 * 1024);
+        compare(c, "long_line_8mib", line.as_bytes(), Mode::Logs);
+    }
 }
 
 criterion_group!(benches, filters);
