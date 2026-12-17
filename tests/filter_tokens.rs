@@ -7,7 +7,27 @@ use tessbit::{
 };
 
 #[test]
-fn token_span_limit_is_inclusive_for_lines_and_cross_line_runs() {
+fn long_single_line_json_is_measured_exactly() {
+    let compact = format!(
+        "[{}]",
+        vec![r#"{"name":"value","id":12345}"#; 4096].join(",")
+    );
+    let input = compact.replace(',', ", ");
+    assert!(input.len() > 64 * 1024 && compact.len() > 64 * 1024);
+    let mut output = vec![];
+    let filtered = filter(Mode::Json, input.as_bytes(), &mut output).unwrap();
+    assert_eq!(output, compact.as_bytes());
+    assert_eq!(
+        filtered.tokens,
+        Ok(Optimization {
+            input_tokens: count_tokens(&input).unwrap(),
+            output_tokens: count_tokens(&compact).unwrap(),
+        })
+    );
+}
+
+#[test]
+fn token_span_limit_is_inclusive_for_words_and_whitespace() {
     let limit = 64 * 1024;
     for mode in [Mode::Logs, Mode::Json] {
         for length in [limit - 1, limit, limit + 1] {
@@ -48,46 +68,123 @@ fn token_span_limit_is_inclusive_for_lines_and_cross_line_runs() {
 #[test]
 fn output_span_is_checked_before_either_counter_call() {
     let limit = 64 * 1024;
-    let body = "a".repeat(limit - 2);
-    for (mode, text, expected) in [
-        (
-            Mode::Logs,
-            format!("{body}\n{body}\n"),
-            format!("{body} ×2\n"),
-        ),
-        (
-            Mode::Json,
-            format!("[\n{}0\n]", "0,\n".repeat(limit / 2)),
-            format!("[{}0]", "0,".repeat(limit / 2)),
-        ),
+    let mode = Mode::Json;
+    let text = format!("[ {} ]", vec!["\"\""; limit / 2].join(", "));
+    let expected = format!("[{}]", vec!["\"\""; limit / 2].join(","));
+    let mut output = vec![];
+    let flushed = Cell::new(false);
+    let filtered = filter_with_counter(
+        mode,
+        text.as_bytes(),
+        ObservedOutput {
+            bytes: &mut output,
+            flushed: &flushed,
+        },
+        |_| panic!("oversize output must prevent BOTH counter calls"),
+    )
+    .unwrap();
+    assert!(flushed.get());
+    assert_eq!(output, expected.as_bytes());
+    assert_eq!(
+        filtered.bytes,
+        ByteCounts {
+            input_bytes: text.len() as u64,
+            output_bytes: expected.len() as u64,
+        }
+    );
+    assert_eq!(filtered.tokens, Err(Unmeasured::TokenSpanTooLong));
+}
+
+#[test]
+fn symbol_tail_and_combining_marks_cannot_bypass_the_limit() {
+    for text in [
+        format!("{}\n{}", "!".repeat(65536), "/".repeat(65535)),
+        format!("!!{}", "\u{301}".repeat(32768)),
     ] {
-        let mut output = vec![];
-        let flushed = Cell::new(false);
-        let filtered = filter_with_counter(
-            mode,
-            text.as_bytes(),
-            ObservedOutput {
-                bytes: &mut output,
-                flushed: &flushed,
-            },
-            |_| panic!("oversize output must prevent BOTH counter calls"),
-        )
-        .unwrap();
-        assert!(flushed.get());
-        assert_eq!(output, expected.as_bytes());
-        assert_eq!(
-            filtered.bytes,
-            ByteCounts {
-                input_bytes: text.len() as u64,
-                output_bytes: expected.len() as u64,
-            }
-        );
-        assert_eq!(filtered.tokens, Err(Unmeasured::TokenSpanTooLong));
+        for mode in [Mode::Logs, Mode::Json] {
+            let mut output = vec![];
+            let filtered = filter_with_counter(mode, text.as_bytes(), &mut output, |_| {
+                panic!("oversize o200k piece must prevent both calls")
+            })
+            .unwrap();
+            assert_eq!(output, text.as_bytes());
+            assert_eq!(filtered.tokens, Err(Unmeasured::TokenSpanTooLong));
+        }
     }
 }
 
 #[test]
-fn eight_mib_line_skips_counting_and_preserves_output() {
+fn dangerous_piece_boundaries_use_bytes_and_include_symbol_tails() {
+    let limit = 65536;
+    for (unit, padding) in [
+        ("한", "a"),
+        ("\u{301}", "a"),
+        ("🦀", "!"),
+        ("\u{2003}", " "),
+    ] {
+        let boundary = format!(
+            "{}{}",
+            unit.repeat(limit / unit.len()),
+            padding.repeat(limit % unit.len())
+        );
+        for (text, allowed) in [
+            (boundary.clone(), true),
+            (format!("{boundary}{unit}"), false),
+        ] {
+            for mode in [Mode::Logs, Mode::Json] {
+                let mut calls = 0;
+                let mut output = vec![];
+                let filtered = filter_with_counter(mode, text.as_bytes(), &mut output, |_| {
+                    calls += 1;
+                    Ok(60)
+                })
+                .unwrap();
+                assert_eq!(output, text.as_bytes());
+                assert_eq!(calls, if allowed { 2 } else { 0 });
+                assert_eq!(filtered.tokens.is_ok(), allowed);
+            }
+        }
+    }
+    for (tail, allowed) in [("\r\n", true), ("\r\n/", false)] {
+        let text = format!("{}{tail}", "!".repeat(limit - 2));
+        let mut calls = 0;
+        let mut output = vec![];
+        let filtered = filter_with_counter(Mode::Logs, text.as_bytes(), &mut output, |_| {
+            calls += 1;
+            Ok(60)
+        })
+        .unwrap();
+        assert_eq!(output, text.as_bytes());
+        assert_eq!(calls, if allowed { 2 } else { 0 });
+        assert_eq!(filtered.tokens.is_ok(), allowed);
+    }
+}
+
+#[test]
+fn separated_words_and_long_numbers_are_measured() {
+    for text in [
+        "hello world ".repeat(8192),
+        "1234567890".repeat(10000),
+        "Ab".repeat(65536),
+    ] {
+        for mode in [Mode::Logs, Mode::Json] {
+            let mut calls = 0;
+            let mut output = vec![];
+            let filtered = filter_with_counter(mode, text.as_bytes(), &mut output, |whole| {
+                assert_eq!(whole, text);
+                calls += 1;
+                Ok(60)
+            })
+            .unwrap();
+            assert_eq!(calls, 2);
+            assert_eq!(output, text.as_bytes());
+            assert_eq!(filtered.tokens.unwrap().saved_tokens(), 0);
+        }
+    }
+}
+
+#[test]
+fn eight_mib_word_skips_counting_and_preserves_output() {
     let input = vec![b'a'; 8 * 1024 * 1024];
     for mode in [Mode::Logs, Mode::Json] {
         let mut output = vec![];

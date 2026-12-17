@@ -1067,7 +1067,9 @@ name = "tessbit"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "fancy-regex",
  "futures-executor",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

@@ -45,7 +45,7 @@ pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Fi
 
 /// Counts the whole input and final output after successful writes and flush.
 /// Pass mode stays streaming and returns `Unmeasured::StreamingPass`.
-/// Lines or whitespace/slash runs over 64 KiB are unmeasured.
+/// o200k pre-token spans over 64 KiB are unmeasured.
 pub fn filter_with_counter(
     mode: Mode,
     input: impl Read,

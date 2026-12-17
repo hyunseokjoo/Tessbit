@@ -5,26 +5,51 @@ use tiktoken_rs::CoreBPE;
 pub const TOKENIZER: &str = "o200k_base";
 pub const TOKENIZER_VERSION: &str = "tiktoken-rs 0.12.1";
 
-// ponytail: measured 64-128 KiB pieces peaked below 54 MiB RSS versus 52 MiB fixed; cap lines/runs at 64 KiB.
+// ponytail: preflight-free 64 KiB pieces peaked below 54 MiB RSS (52 MiB tokenizer init); cap pieces at 64 KiB.
 const MAX_TOKEN_SPAN_BYTES: usize = 64 * 1024;
 
 pub(crate) fn check_token_spans(input: &str, output: &str) -> Result<(), Unmeasured> {
+    static SCANNER: OnceLock<(regex::Regex, regex::Regex)> = OnceLock::new();
+    let (scanner, word_start) = SCANNER.get_or_init(|| {
+        let (words, rest) = tiktoken_rs::O200K_BASE_PAT_STR
+            .split_once(r"|\p{N}{1,3}|")
+            .expect("pinned o200k number branch");
+        let (symbols, _) = rest
+            .split_once(r"|\s*[\r\n]+|")
+            .expect("pinned o200k whitespace branch");
+        let pattern = format!(
+            r"(?P<word>{words})|\p{{N}}{{1,3}}|(?P<symbol>{symbols})|\s*[\r\n]+|(?P<space>\s+)"
+        );
+        (
+            regex::Regex::new(&pattern).expect("regular o200k branches"),
+            regex::Regex::new(r"^[\p{L}\p{M}]").expect("Unicode word start"),
+        )
+    });
     for text in [input, output] {
-        let mut line_bytes = 0;
-        let mut continuation_bytes = 0;
-        for c in text.chars() {
-            line_bytes = if c == '\n' {
-                0
-            } else {
-                line_bytes + c.len_utf8()
-            };
-            // o200k_base can span lines with whitespace or punctuation followed by CR/LF/slashes.
-            continuation_bytes = if c.is_whitespace() || c == '/' {
-                continuation_bytes + c.len_utf8()
-            } else {
-                0
-            };
-            if line_bytes > MAX_TOKEN_SPAN_BYTES || continuation_bytes > MAX_TOKEN_SPAN_BYTES {
+        let mut pending_space: Option<char> = None;
+        for captures in scanner.captures_iter(text) {
+            let span = captures.get(0).expect("whole match");
+            let mut bytes = span.len();
+            if let Some(c) = pending_space.take()
+                && ((captures.name("word").is_some()
+                    && c != '\r'
+                    && c != '\n'
+                    && word_start.is_match(span.as_str()))
+                    || (captures.name("symbol").is_some() && c == ' '))
+            {
+                bytes += c.len_utf8();
+            }
+            // Emulate \s+(?!\S) without backtracking: leave its last space for the next piece.
+            if captures.name("space").is_some() && span.end() < text.len() {
+                let last = span
+                    .as_str()
+                    .chars()
+                    .next_back()
+                    .expect("nonempty whitespace");
+                bytes -= last.len_utf8();
+                pending_space = Some(last);
+            }
+            if bytes > MAX_TOKEN_SPAN_BYTES {
                 return Err(Unmeasured::TokenSpanTooLong);
             }
         }
@@ -61,7 +86,7 @@ impl std::fmt::Display for Unmeasured {
             Self::InvalidUtf8 => write!(f, "invalid UTF-8"),
             Self::TokenSpanTooLong => write!(
                 f,
-                "line or whitespace/slash run exceeds token counting limit ({MAX_TOKEN_SPAN_BYTES} bytes)"
+                "o200k pre-token span exceeds token counting limit ({MAX_TOKEN_SPAN_BYTES} bytes)"
             ),
             Self::TokenizerUnavailable(why) => write!(f, "tokenizer unavailable: {why}"),
         }
@@ -83,6 +108,48 @@ pub fn count_tokens(text: &str) -> Result<u64, Unmeasured> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn span_guard_matches_the_pinned_o200k_regex() {
+        let reference = fancy_regex::Regex::new(tiktoken_rs::O200K_BASE_PAT_STR).unwrap();
+        let mut cases = vec![
+            "hello world ".repeat(8192),
+            "Ab".repeat(65536),
+            "1234567890".repeat(10000),
+            format!("{}\n{}", "!".repeat(65536), "/".repeat(65535)),
+            format!("!!{}", "\u{301}".repeat(32768)),
+            "!\n".repeat(65536),
+        ];
+        for value in [
+            "a", "A", "한", "\u{301}", "!", "/", " ", "\t", "\n", "\u{2003}", "Ⅷ", "ǅ", "ʰ",
+        ] {
+            for delta in [-1isize, 0, 1] {
+                let count = (65536isize / value.len() as isize + delta) as usize;
+                cases.push(value.repeat(count));
+            }
+        }
+        for prefix in ["", " ", "  ", "\t", "\u{2003}", "!", "!!"] {
+            for suffix in ["a", "!", "1", "\n", "\u{301}"] {
+                cases.push(format!("{prefix}{}{suffix}", " ".repeat(65537)));
+                cases.push(format!("{prefix}{}{suffix}", "a".repeat(65536)));
+                cases.push(format!("{prefix}{}{suffix}", "\u{301}".repeat(32768)));
+            }
+        }
+        for text in cases {
+            let longest = reference
+                .find_iter(&text)
+                .map(|m| m.unwrap().as_str().len())
+                .max()
+                .unwrap_or(0);
+            assert_eq!(
+                check_token_spans(&text, "").is_ok(),
+                longest <= MAX_TOKEN_SPAN_BYTES,
+                "prefix {:?}, suffix {:?}, longest {longest}",
+                &text[..text.floor_char_boundary(12.min(text.len()))],
+                &text[text.ceil_char_boundary(text.len().saturating_sub(12))..]
+            );
+        }
+    }
 
     #[test]
     fn savings_preserve_the_full_signed_range() {
@@ -115,7 +182,7 @@ mod tests {
             (Unmeasured::InvalidUtf8, "invalid UTF-8"),
             (
                 Unmeasured::TokenSpanTooLong,
-                "line or whitespace/slash run exceeds token counting limit (65536 bytes)",
+                "o200k pre-token span exceeds token counting limit (65536 bytes)",
             ),
             (
                 Unmeasured::TokenizerUnavailable("test failure".into()),
