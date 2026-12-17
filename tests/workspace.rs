@@ -2,15 +2,19 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
 };
 
 struct Project(PathBuf);
 impl Project {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let home = std::env::temp_dir().join(format!(
+        let temp = std::env::var_os("TESSBIT_IDENTITY_TEMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let home = temp.join(format!(
             "tb-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -51,7 +55,7 @@ impl Project {
             .unwrap()
             .write_all(data.as_bytes())
             .unwrap();
-        child.wait_with_output().unwrap()
+        bounded_output(child, Duration::from_secs(5))
     }
     fn ok(&self, dir: &str, args: &[&str], data: &str) -> String {
         let out = self.call(dir, args, data);
@@ -116,13 +120,14 @@ fn isolated_identity_test(name: &str, run: impl FnOnce()) {
         return;
     }
     let p = Project::new();
-    let out = Command::new(std::env::current_exe().unwrap())
+    let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env_clear()
         .env("HOME", &p.0)
         .env("USERPROFILE", &p.0)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("TESSBIT_IDENTITY_TEST", name)
+        .env("TESSBIT_IDENTITY_TEMP", &p.0)
         .env("GIT_DIR", p.0.join("a/.git"))
         .env("GIT_COMMON_DIR", p.0.join("b/.git"))
         .env("GIT_WORK_TREE", p.0.join("a"))
@@ -130,9 +135,157 @@ fn isolated_identity_test(name: &str, run: impl FnOnce()) {
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "core.bare")
         .env("GIT_CONFIG_VALUE_0", "true")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = bounded_output(child, Duration::from_secs(15));
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn bounded_output(mut child: Child, timeout: Duration) -> Output {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            let out = child.wait_with_output().unwrap();
+            panic!("child exceeded {timeout:?} and was killed: {out:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn fifo_backlink(p: &Project) {
+    let backlink = p.0.join("a/.git/worktrees/linked/gitdir");
+    fs::remove_file(&backlink).unwrap();
+    let out = Command::new("mkfifo")
+        .arg(backlink)
+        .env_clear()
+        .env("HOME", &p.0)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_id_rejects_symlink_laundered_backlink() {
+    isolated_identity_test("project_id_rejects_symlink_laundered_backlink", || {
+        let p = Project::with_linked_worktree();
+        fs::create_dir(p.0.join("fake")).unwrap();
+        let marker = p.0.join("linked/.git");
+        fs::copy(&marker, p.0.join("fake/.git")).unwrap();
+        let root = p.identity("a");
+        let fake = p.identity("fake");
+        std::os::unix::fs::symlink(p.0.join("linked"), p.0.join("linked-alias")).unwrap();
+        assert_eq!(p.identity("linked"), p.identity("linked-alias/sub"));
+        assert_ne!(root.0, fake.0);
+        fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink("../fake/.git", &marker).unwrap();
+        assert_eq!(
+            fake,
+            p.identity("fake"),
+            "a final symlink cannot prove linkage"
+        );
+        assert_ne!(root.0, p.identity("linked").0);
+        std::os::unix::fs::symlink(p.0.join("a"), p.0.join("alias")).unwrap();
+        assert_eq!(root, p.identity("alias/sub"), "root aliases remain valid");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn project_id_rejects_fifo_backlink() {
+    isolated_identity_test("project_id_rejects_fifo_backlink", || {
+        let p = Project::with_linked_worktree();
+        let original = p.identity("linked");
+        fifo_backlink(&p);
+        let isolated = p.identity("linked");
+        assert_ne!(original.0, isolated.0);
+        assert_eq!(original.1, isolated.1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn status_rejects_fifo_backlink() {
+    isolated_identity_test("status_rejects_fifo_backlink", || {
+        let p = Project::with_linked_worktree();
+        let original = p.ok("linked", &["status"], "");
+        fifo_backlink(&p);
+        assert_eq!(original, p.ok("linked", &["status"], ""));
+    });
+}
+
+#[test]
+fn project_id_isolates_nested_empty_git() {
+    isolated_identity_test("project_id_isolates_nested_empty_git", || {
+        let p = Project::with_linked_worktree();
+        for tree in ["a", "linked"] {
+            let original = p.identity(tree);
+            fs::create_dir_all(p.0.join(tree).join("empty/.git")).unwrap();
+            fs::create_dir(p.0.join(tree).join("empty/sub")).unwrap();
+            let empty = p.identity(Path::new(tree).join("empty"));
+            let nested = p.identity(Path::new(tree).join("empty/sub"));
+            assert_ne!(original.0, empty.0);
+            assert_ne!(original.0, nested.0);
+            assert_ne!(
+                empty.0, nested.0,
+                "unverified paths use their own directory"
+            );
+            assert_eq!(original.1, empty.1, "scope keeps Git's existing root");
+            assert_eq!(original.1, nested.1);
+            assert_eq!(original, p.identity(Path::new(tree).join("sub")));
+        }
+    });
+}
+
+#[test]
+fn project_id_rejects_malformed_or_oversized_backlinks() {
+    isolated_identity_test(
+        "project_id_rejects_malformed_or_oversized_backlinks",
+        || {
+            let p = Project::with_linked_worktree();
+            let original = p.identity("linked");
+            let backlink = p.0.join("a/.git/worktrees/linked/gitdir");
+            let valid = fs::read(&backlink).unwrap();
+            let other = p.0.join("linked/not-git");
+            fs::copy(p.0.join("linked/.git"), &other).unwrap();
+            let wrong_name = format!("{}\n", other.display()).into_bytes();
+            let wrong_parent = format!("{}\n", p.0.join("b/.git").display()).into_bytes();
+            for invalid in [
+                vec![],
+                b"missing\n".to_vec(),
+                vec![b'x'; 64 * 1024 + 1],
+                wrong_name,
+                wrong_parent,
+            ] {
+                fs::write(&backlink, invalid).unwrap();
+                let isolated = p.identity("linked");
+                assert_ne!(original.0, isolated.0);
+                assert_eq!(original.1, isolated.1);
+            }
+            fs::remove_file(&backlink).unwrap();
+            fs::create_dir(&backlink).unwrap();
+            assert_ne!(original.0, p.identity("linked").0);
+            fs::remove_dir(&backlink).unwrap();
+            #[cfg(unix)]
+            {
+                let copy = backlink.with_file_name("gitdir-copy");
+                fs::write(&copy, &valid).unwrap();
+                std::os::unix::fs::symlink(&copy, &backlink).unwrap();
+                assert_ne!(original.0, p.identity("linked").0);
+                fs::remove_file(&backlink).unwrap();
+            }
+            fs::write(&backlink, valid).unwrap();
+            assert_eq!(original, p.identity("linked"));
+        },
+    );
 }
 
 #[test]

@@ -11,6 +11,7 @@ use sqlx_core::{
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -35,15 +36,16 @@ impl Workspace {
             return Err("home must be an absolute path".into());
         }
         let cwd = cwd.canonicalize()?;
-        let root = worktree_root(&cwd).unwrap_or(cwd);
+        let root = worktree_root(&cwd).unwrap_or_else(|| cwd.clone());
         let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        let identity_root = project_root(&cwd, &root);
         let mut project = Sha256::new();
-        if let Some(common) = verified_common_dir(&root) {
+        if let Some(common) = verified_common_dir(identity_root) {
             project.update(b"tessbit:project:git\0");
             project.update(common.as_os_str().as_encoded_bytes());
         } else {
             project.update(b"tessbit:project:directory\0");
-            project.update(root.as_os_str().as_encoded_bytes());
+            project.update(identity_root.as_os_str().as_encoded_bytes());
         }
         Ok(Self {
             scope: format!("{digest:x}"),
@@ -58,7 +60,8 @@ impl Workspace {
 
     /// Opaque local project identity; linked worktrees share a verified Git common
     /// directory. Moving that directory changes this ID. Unverified workspaces
-    /// fall back to their canonical scope root, without joining another project.
+    /// fall back to their canonical scope root, or the current directory when an
+    /// inner `.git` marker blocks inheritance, without joining another project.
     /// This does not register, migrate, or merge any stored scopes.
     pub fn project_id(&self) -> &str {
         &self.project
@@ -151,6 +154,18 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
     cwd.join(lines.next()?).canonicalize().ok()
 }
 
+fn project_root<'a>(cwd: &'a Path, scope_root: &'a Path) -> &'a Path {
+    // Git skips empty/invalid .git directories while searching upwards. Project
+    // sharing must stop there, even though the existing scope keeps Git's root.
+    for dir in cwd.ancestors().take_while(|dir| *dir != scope_root) {
+        match dir.join(".git").symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return cwd,
+        }
+    }
+    scope_root
+}
+
 fn git_path(root: &Path, option: &str) -> Option<PathBuf> {
     let output = git_command(root)
         .args(["rev-parse", "--path-format=absolute", option])
@@ -177,6 +192,21 @@ fn path_line(bytes: &[u8]) -> Option<PathBuf> {
     }
 }
 
+fn read_backlink(path: &Path) -> Option<Vec<u8>> {
+    const MAX_BYTES: u64 = 64 * 1024;
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
+}
+
 fn verified_common_dir(root: &Path) -> Option<PathBuf> {
     let marker = root.join(".git");
     let kind = marker.symlink_metadata().ok()?.file_type();
@@ -190,8 +220,13 @@ fn verified_common_dir(root: &Path) -> Option<PathBuf> {
     if !kind.is_file() || git_dir.parent()? != common.join("worktrees").canonicalize().ok()? {
         return None;
     }
-    let backlink = path_line(&fs::read(git_dir.join("gitdir")).ok()?)?;
-    if git_dir.join(backlink).canonicalize().ok()? != marker.canonicalize().ok()? {
+    let backlink = git_dir.join(path_line(&read_backlink(&git_dir.join("gitdir"))?)?);
+    // Canonicalize only the parent: following the final .git symlink would let
+    // an unregistered tree borrow another worktree's backlink.
+    if backlink.file_name()? != ".git"
+        || backlink.parent()?.canonicalize().ok()? != root
+        || !backlink.symlink_metadata().ok()?.is_file()
+    {
         return None;
     }
     Some(common)

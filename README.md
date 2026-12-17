@@ -91,10 +91,19 @@ The main tree, its nested directories, and genuine linked worktrees share this I
 their existing scope IDs still hash each canonical worktree root independently.
 Linked trees must be registered under the common directory's `worktrees/` directory,
 with a `gitdir` backlink to their own `.git` file. A forward pointer alone is insufficient.
+The backlink must name `.git`, its canonical parent must be the current worktree root,
+and the final file must be regular, not a symlink. The `gitdir` metadata itself must
+also be a regular file of at most 64 KiB; special files, symlinks, oversized files and
+malformed paths cannot establish sharing. Root directory symlink aliases still work.
 If Git is unavailable or linkage cannot be verified, the project ID instead hashes
 the canonical scope root in a separate namespace. Outside Git, that root is the current
-directory. Empty `.git` directories and separate clones (even with identical remotes)
-do not cause sharing. IDs contain only hashes, never raw paths; they are local path
+directory. An empty or invalid `.git` marker inside a repository blocks Project ID
+inheritance from that repository, including from directories below the marker.
+Each such current directory gets its own fallback Project ID, while its existing
+scope ID continues to follow Git's outer worktree root. Ordinary nested directories
+still share the repository's Project ID and scope ID. Empty `.git` directories and
+separate clones (even with identical remotes) do not cause sharing.
+IDs contain only hashes, never raw paths; they are local path
 identifiers, not credentials or portable repository IDs.
 
 Moving a linked worktree with `git worktree move` preserves its Project ID while
