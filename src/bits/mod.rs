@@ -45,6 +45,7 @@ pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Fi
 
 /// Counts the whole input and final output after successful writes and flush.
 /// Pass mode stays streaming and returns `Unmeasured::StreamingPass`.
+/// Lines or whitespace/slash runs over 64 KiB are unmeasured.
 pub fn filter_with_counter(
     mode: Mode,
     input: impl Read,
@@ -74,6 +75,7 @@ fn filter_with_limit(
             (n, Unmeasured::InputTooLarge)
         } else if let Ok(text) = std::str::from_utf8(&bytes) {
             let filtered = match mode {
+                Mode::Logs if !text.contains('\n') => Cow::Borrowed(text.as_bytes()),
                 Mode::Logs => {
                     let mut compact = Vec::with_capacity(bytes.len());
                     logs::write_runs(text, &mut compact)?;
@@ -87,6 +89,7 @@ fn filter_with_limit(
             let tokens = (|| {
                 let final_text =
                     std::str::from_utf8(&filtered).map_err(|_| Unmeasured::InvalidUtf8)?;
+                crate::tokens::check_token_spans(text, final_text)?;
                 Ok(Optimization {
                     input_tokens: counter(text)?,
                     output_tokens: counter(final_text)?,

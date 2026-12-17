@@ -5,6 +5,33 @@ use tiktoken_rs::CoreBPE;
 pub const TOKENIZER: &str = "o200k_base";
 pub const TOKENIZER_VERSION: &str = "tiktoken-rs 0.12.1";
 
+// ponytail: measured 64-128 KiB pieces peaked below 54 MiB RSS versus 52 MiB fixed; cap lines/runs at 64 KiB.
+const MAX_TOKEN_SPAN_BYTES: usize = 64 * 1024;
+
+pub(crate) fn check_token_spans(input: &str, output: &str) -> Result<(), Unmeasured> {
+    for text in [input, output] {
+        let mut line_bytes = 0;
+        let mut continuation_bytes = 0;
+        for c in text.chars() {
+            line_bytes = if c == '\n' {
+                0
+            } else {
+                line_bytes + c.len_utf8()
+            };
+            // o200k_base can span lines with whitespace or punctuation followed by CR/LF/slashes.
+            continuation_bytes = if c.is_whitespace() || c == '/' {
+                continuation_bytes + c.len_utf8()
+            } else {
+                0
+            };
+            if line_bytes > MAX_TOKEN_SPAN_BYTES || continuation_bytes > MAX_TOKEN_SPAN_BYTES {
+                return Err(Unmeasured::TokenSpanTooLong);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Optimization {
     pub input_tokens: u64,
@@ -22,6 +49,7 @@ pub enum Unmeasured {
     StreamingPass,
     InputTooLarge,
     InvalidUtf8,
+    TokenSpanTooLong,
     TokenizerUnavailable(String),
 }
 
@@ -31,6 +59,10 @@ impl std::fmt::Display for Unmeasured {
             Self::StreamingPass => write!(f, "pass mode streams without token measurement"),
             Self::InputTooLarge => write!(f, "input exceeds processing limit"),
             Self::InvalidUtf8 => write!(f, "invalid UTF-8"),
+            Self::TokenSpanTooLong => write!(
+                f,
+                "line or whitespace/slash run exceeds token counting limit ({MAX_TOKEN_SPAN_BYTES} bytes)"
+            ),
             Self::TokenizerUnavailable(why) => write!(f, "tokenizer unavailable: {why}"),
         }
     }
@@ -81,6 +113,10 @@ mod tests {
             ),
             (Unmeasured::InputTooLarge, "input exceeds processing limit"),
             (Unmeasured::InvalidUtf8, "invalid UTF-8"),
+            (
+                Unmeasured::TokenSpanTooLong,
+                "line or whitespace/slash run exceeds token counting limit (65536 bytes)",
+            ),
             (
                 Unmeasured::TokenizerUnavailable("test failure".into()),
                 "tokenizer unavailable: test failure",
