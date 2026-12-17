@@ -1,16 +1,14 @@
 name: AI review
 
-# Every pull request into main or develop gets an AI review. The `ai-review`
-# job is a required status check: it passes only when the review's verdict is
-# "pass", so a PR merges without bypass once this and CI are green.
+# Every pull request into main or develop gets an AI review, posted as one PR
+# comment. It is advisory, like most open-source projects run AI review: CI
+# (`check`) is the required check and the maintainer's merge is the approval.
 #
 # Pattern from mozilla-mobile/firefox-ios's ai-code-review.yml: the model
 # only reads the code (never builds or runs it), its job has a read-only
 # token, and a separate job holds the token that can comment.
 #
-# `pull_request`, not `pull_request_target`: fork PRs get no secret, so their
-# review fails and a maintainer must bypass. Switch triggers only with the
-# read-only checkout rules that firefox-ios documents.
+# `pull_request`, not `pull_request_target`: fork PRs get no secret and no review.
 
 on:
   pull_request:
@@ -70,9 +68,8 @@ jobs:
             --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","findings"],"properties":{"verdict":{"enum":["pass","fail"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","file","line","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":"integer"},"summary":{"type":"string"}}}}}}'
 
-  # Required status check. A separate job, so the token that can comment is
-  # never in the job running the model.
-  ai-review:
+  # A separate job, so the token that can comment is never in the job running the model.
+  comment:
     needs: review
     if: always()
     runs-on: ubuntu-latest
@@ -85,9 +82,9 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       OUTPUT: ${{ needs.review.outputs.review }}
     steps:
-      - name: Post the review and gate on its verdict
+      - name: Post the review
         run: |
-          # A skipped or failed review leaves no output; that must fail, not pass.
+          # No output means the review did not run (missing secret, error, timeout).
           if ! jq -e '.verdict' >/dev/null 2>&1 <<<"$OUTPUT"; then
             echo "::error::AI review produced no verdict"
             exit 1
@@ -96,4 +93,3 @@ jobs:
                  (.findings | map("- **\(.severity)** `\(.file):\(.line)` \(.summary)") | join("\n"))' \
             <<<"$OUTPUT" > review.md
           gh pr comment "$PR" --body-file review.md --edit-last --create-if-none
-          jq -e '.verdict == "pass"' >/dev/null <<<"$OUTPUT"
