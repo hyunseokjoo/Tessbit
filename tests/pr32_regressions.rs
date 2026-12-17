@@ -229,6 +229,23 @@ fn p2_legacy_overflow_stats_are_exact_and_keep_filter_statistics() {
         p.ok("projects/one", &["usage", "import"], &first),
         "Already imported\n"
     );
+    futures_executor::block_on(async {
+        let mut conn = SqliteConnectOptions::new()
+            .filename(p.0.join(".tessbit/tessbit.db"))
+            .connect()
+            .await
+            .unwrap();
+        for id in ["beyond-u64-one", "beyond-u64-two"] {
+            query("INSERT INTO usage(scope_id,response_id,occurred_at,provider,model,input_tokens,cached_tokens,output_tokens) VALUES (?,?,0,'p','m',9223372036854775807,9223372036854775807,9223372036854775807)")
+                .bind(&scope).bind(id).execute(&mut conn).await.unwrap();
+        }
+    });
+    for args in [vec!["stats"], vec!["stats", "--json"]] {
+        let output = p.ok("projects/one", &args, "");
+        assert!(output.contains("36893488147419103229"));
+    }
+    let daily = p.ok("projects/one", &["stats", "--daily", "--json"], "");
+    assert!(daily.contains("27670116110564327422"));
 }
 
 #[test]
@@ -370,4 +387,28 @@ fn p2_counter_limits_respect_groups_days_nulls_and_scopes() {
     p.ok("projects/two", &["init"], "");
     p.ok("projects/two", &["usage", "import"], null);
     assert_eq!(p.stats("projects/two", false)["usage"][0]["responses"], 1);
+}
+
+#[test]
+fn p2_concurrent_imports_cannot_bypass_the_total_check() {
+    let p = Project::new();
+    p.ok("projects/one", &["init"], "");
+    let a = response("a", 0, "p", "m", r#"{"input_tokens":9223372036854775807}"#);
+    let b = response("b", 0, "p", "m", r#"{"input_tokens":9223372036854775807}"#);
+    let outputs = std::thread::scope(|scope| {
+        let first = scope.spawn(|| p.call("projects/one", &["usage", "import"], &a));
+        let second = scope.spawn(|| p.call("projects/one", &["usage", "import"], &b));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(outputs.iter().filter(|o| o.status.success()).count(), 1);
+    let failure = outputs.iter().find(|o| !o.status.success()).unwrap();
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("usage counter total exceeds"));
+    let stats = p.stats("projects/one", false);
+    assert_eq!(stats["usage"][0]["responses"], 1);
+    assert_eq!(stats["usage"][0]["input_tokens"], i64::MAX);
+    let stored = if outputs[0].status.success() { &a } else { &b };
+    assert_eq!(
+        p.ok("projects/one", &["usage", "import"], stored),
+        "Already imported\n"
+    );
 }

@@ -26,7 +26,7 @@ pub fn stats(out: &mut impl Write, report: &Report) -> io::Result<()> {
     }
     for row in &report.usage {
         let tokens = &row.tokens;
-        let show = |n: Option<i64>| n.map_or_else(|| "-".to_owned(), |v| v.to_string());
+        let show = |n: Option<u128>| n.map_or_else(|| "-".to_owned(), |v| v.to_string());
         writeln!(
             out,
             "{} {} {}  responses={} input={} cached={} uncached={} output={}",

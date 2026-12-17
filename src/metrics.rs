@@ -77,10 +77,10 @@ impl ResponseUsage {
 #[derive(Debug, Serialize)]
 pub struct TokenStats {
     pub responses: u64,
-    pub input_tokens: Option<i64>,
-    pub cached_tokens: Option<i64>,
-    pub uncached_tokens: Option<i64>,
-    pub output_tokens: Option<i64>,
+    pub input_tokens: Option<u128>,
+    pub cached_tokens: Option<u128>,
+    pub uncached_tokens: Option<u128>,
+    pub output_tokens: Option<u128>,
 }
 
 #[derive(Debug, Serialize)]
