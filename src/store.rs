@@ -348,18 +348,9 @@ mod tests {
                 .execute(&mut conn)
                 .await
                 .unwrap();
-            ws.record(
-                crate::Mode::Logs,
-                crate::Filtered {
-                    bytes: crate::ByteCounts {
-                        input_bytes: 3,
-                        output_bytes: 1,
-                    },
-                    tokens: Err(crate::Unmeasured::StreamingPass),
-                },
-            )
-            .await
-            .unwrap();
+            let mode = crate::Mode::Pass;
+            let filtered = crate::filter(mode, &b"abc"[..], std::io::sink()).unwrap();
+            ws.record(mode, filtered).await.unwrap();
             let next: i64 = query_scalar("SELECT max(id) FROM filter_event")
                 .fetch_one(&mut conn)
                 .await

@@ -1,7 +1,7 @@
 mod json;
 mod logs;
 
-use crate::{Optimization, Unmeasured, count_tokens};
+use crate::{Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, count_tokens};
 use std::{
     borrow::Cow,
     io::{self, Read, Write},
@@ -17,6 +17,7 @@ pub struct ByteCounts {
 pub struct Filtered {
     pub bytes: ByteCounts,
     pub tokens: Result<Optimization, Unmeasured>,
+    pub(crate) tokenizer: Option<(&'static str, &'static str)>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -40,7 +41,11 @@ impl Mode {
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 
 pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Filtered> {
-    filter_with_counter(mode, input, output, count_tokens)
+    let mut result = filter_with_counter(mode, input, output, count_tokens)?;
+    if result.tokens.is_ok() {
+        result.tokenizer = Some((TOKENIZER, TOKENIZER_VERSION));
+    }
+    Ok(result)
 }
 
 /// Counts the whole input and final output after successful writes and flush.
@@ -101,6 +106,7 @@ fn filter_with_limit(
                     output_bytes: filtered.len() as u64,
                 },
                 tokens,
+                tokenizer: None,
             });
         } else {
             output.write_all(&bytes)?;
@@ -114,6 +120,7 @@ fn filter_with_limit(
             output_bytes: size,
         },
         tokens: Err(reason),
+        tokenizer: None,
     })
 }
 

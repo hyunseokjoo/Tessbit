@@ -1,8 +1,5 @@
 use super::Workspace;
-use crate::{
-    ByteCounts, FilterStats, Filtered, Mode, Report, Result, TOKENIZER, TOKENIZER_VERSION,
-    Unmeasured,
-};
+use crate::{ByteCounts, FilterStats, Filtered, Mode, Report, Result, Unmeasured};
 use sqlx_core::{connection::Connection, query::query, row::Row};
 
 impl Workspace {
@@ -10,13 +7,15 @@ impl Workspace {
         let Some(mut conn) = self.existing().await? else {
             return Ok(());
         };
-        let (input_tokens, output_tokens, unmeasured) = match filtered.tokens {
-            Ok(tokens) => (
+        let (input_tokens, output_tokens, unmeasured) = match (filtered.tokens, filtered.tokenizer)
+        {
+            (Ok(tokens), Some(_)) => (
                 Some(i64::try_from(tokens.input_tokens)?),
                 Some(i64::try_from(tokens.output_tokens)?),
                 None,
             ),
-            Err(reason) => (
+            (Ok(_), None) => (None, None, Some("custom_counter")),
+            (Err(reason), _) => (
                 None,
                 None,
                 Some(match reason {
@@ -40,20 +39,26 @@ impl Workspace {
         .bind(i64::try_from(filtered.bytes.output_bytes)?)
         .execute(&mut *tx)
         .await?;
-        query(
+        if call.rows_affected() != 1 {
+            return Err("filter event was not inserted".into());
+        }
+        let measurement = query(
             "INSERT INTO token_measurement(scope_id, call_id, tokenizer, tokenizer_version,
                                            input_tokens, output_tokens, unmeasured)
              VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&self.scope)
         .bind(call.last_insert_rowid())
-        .bind(input_tokens.map(|_| TOKENIZER))
-        .bind(input_tokens.map(|_| TOKENIZER_VERSION))
+        .bind(filtered.tokenizer.map(|(name, _)| name))
+        .bind(filtered.tokenizer.map(|(_, version)| version))
         .bind(input_tokens)
         .bind(output_tokens)
         .bind(unmeasured)
         .execute(&mut *tx)
         .await?;
+        if measurement.rows_affected() != 1 {
+            return Err("token measurement was not inserted".into());
+        }
         tx.commit().await?;
         Ok(())
     }

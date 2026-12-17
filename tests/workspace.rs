@@ -622,6 +622,54 @@ async fn storage_counts(conn: &mut SqliteConnection) -> (i64, i64) {
     (calls, measurements)
 }
 
+async fn assert_latest_unmeasured(
+    conn: &mut SqliteConnection,
+    input_bytes: usize,
+    output_bytes: usize,
+    reason: &str,
+) {
+    let row = query(
+        "SELECT f.input_bytes, f.output_bytes, m.* FROM filter_event f
+         JOIN token_measurement m ON m.scope_id = f.scope_id AND m.call_id = f.id
+         ORDER BY f.id DESC LIMIT 1",
+    )
+    .fetch_one(conn)
+    .await
+    .unwrap();
+    assert_eq!(row.get::<i64, _>("input_bytes"), input_bytes as i64);
+    assert_eq!(row.get::<i64, _>("output_bytes"), output_bytes as i64);
+    assert_eq!(row.get::<String, _>("unmeasured"), reason);
+    for column in ["tokenizer", "tokenizer_version"] {
+        assert!(row.get::<Option<String>, _>(column).is_none());
+    }
+    for column in ["input_tokens", "output_tokens"] {
+        assert!(row.get::<Option<i64>, _>(column).is_none());
+    }
+}
+
+#[test]
+fn anonymous_counter_results_are_not_attributed_to_the_builtin_tokenizer() {
+    let p = Project::new();
+    p.ok("a", &["init"], "");
+    let ws = tessbit::Workspace::new(&p.0.join("a"), &p.0).unwrap();
+    let input = b"hello world";
+    let mut output = Vec::new();
+    let filtered =
+        tessbit::filter_with_counter(tessbit::Mode::Logs, &input[..], &mut output, |text| {
+            Ok(text.len() as u64)
+        })
+        .unwrap();
+    assert_eq!(filtered.tokens.as_ref().unwrap().input_tokens, 11);
+    assert_eq!(output, input);
+    block_on(async {
+        ws.record(tessbit::Mode::Logs, filtered).await.unwrap();
+        let mut conn = p.db().await;
+        assert_eq!(storage_counts(&mut conn).await, (1, 1));
+        assert_latest_unmeasured(&mut conn, input.len(), output.len(), "custom_counter").await;
+        conn.close().await.unwrap();
+    });
+}
+
 #[test]
 fn logs_and_json_store_one_measurement_per_call_without_content_or_arguments() {
     let p = Project::new();
@@ -687,6 +735,8 @@ fn logs_and_json_store_one_measurement_per_call_without_content_or_arguments() {
 #[test]
 fn failed_call_measurement_and_commit_writes_roll_back_without_changing_stdout() {
     for setup in [
+        "CREATE TRIGGER fail_write BEFORE INSERT ON token_measurement BEGIN SELECT RAISE(IGNORE); END",
+        "CREATE TRIGGER fail_write BEFORE INSERT ON filter_event BEGIN SELECT RAISE(IGNORE); END",
         "CREATE TRIGGER fail_write BEFORE INSERT ON filter_event BEGIN SELECT RAISE(FAIL, 'injected write failure'); END",
         "CREATE TRIGGER fail_write BEFORE INSERT ON token_measurement BEGIN SELECT RAISE(FAIL, 'injected write failure'); END",
         "CREATE TRIGGER fail_write AFTER INSERT ON token_measurement BEGIN SELECT RAISE(FAIL, 'injected write failure'); END",
@@ -764,8 +814,9 @@ fn counter_failures_store_bytes_and_safe_unmeasured_reasons() {
                 for fail_on in [1, 2] {
                     let mut calls = 0;
                     let mut output = Vec::new();
+                    let input = b"[ 1, 2 ]";
                     let filtered =
-                        tessbit::filter_with_counter(mode, &b"[ 1, 2 ]"[..], &mut output, |_| {
+                        tessbit::filter_with_counter(mode, &input[..], &mut output, |_| {
                             calls += 1;
                             if calls == fail_on {
                                 Err(reason.clone())
@@ -776,19 +827,8 @@ fn counter_failures_store_bytes_and_safe_unmeasured_reasons() {
                         .unwrap();
                     assert_eq!(calls, fail_on);
                     assert_eq!(filtered.tokens, Err(reason.clone()));
-                    let bytes = filtered.bytes;
                     ws.record(mode, filtered).await.unwrap();
-                    let row = query("SELECT f.input_bytes, f.output_bytes, m.* FROM filter_event f JOIN token_measurement m ON m.call_id = f.id AND m.scope_id = f.scope_id ORDER BY f.id DESC LIMIT 1")
-                        .fetch_one(&mut conn).await.unwrap();
-                    assert_eq!(row.get::<i64, _>("input_bytes"), bytes.input_bytes as i64);
-                    assert_eq!(row.get::<i64, _>("output_bytes"), output.len() as i64);
-                    assert_eq!(row.get::<String, _>("unmeasured"), stored);
-                    for column in ["tokenizer", "tokenizer_version"] {
-                        assert!(row.get::<Option<String>, _>(column).is_none());
-                    }
-                    for column in ["input_tokens", "output_tokens"] {
-                        assert!(row.get::<Option<i64>, _>(column).is_none());
-                    }
+                    assert_latest_unmeasured(&mut conn, input.len(), output.len(), stored).await;
                 }
             }
         }
@@ -824,17 +864,7 @@ fn pass_and_filter_fallbacks_store_explicit_unmeasured_states() {
             .unwrap();
             assert_eq!(output, input);
             ws.record(mode, filtered).await.unwrap();
-            let row = query("SELECT f.input_bytes, f.output_bytes, m.* FROM filter_event f JOIN token_measurement m ON m.scope_id = f.scope_id AND m.call_id = f.id ORDER BY f.id DESC LIMIT 1")
-                .fetch_one(&mut conn).await.unwrap();
-            assert_eq!(row.get::<i64, _>("input_bytes"), input.len() as i64);
-            assert_eq!(row.get::<i64, _>("output_bytes"), output.len() as i64);
-            assert_eq!(row.get::<String, _>("unmeasured"), reason);
-            for column in ["tokenizer", "tokenizer_version"] {
-                assert!(row.get::<Option<String>, _>(column).is_none());
-            }
-            for column in ["input_tokens", "output_tokens"] {
-                assert!(row.get::<Option<i64>, _>(column).is_none());
-            }
+            assert_latest_unmeasured(&mut conn, input.len(), output.len(), reason).await;
         }
         assert_eq!(storage_counts(&mut conn).await, (4, 4));
         conn.close().await.unwrap();
