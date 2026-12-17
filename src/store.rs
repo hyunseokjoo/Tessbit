@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/001_scope.sql"),
     include_str!("store/002_filters.sql"),
     include_str!("store/003_usage.sql"),
+    include_str!("store/004_measurement.sql"),
 ];
 
 pub struct Workspace {
@@ -161,6 +162,194 @@ mod tests {
             assert_eq!(v, 99);
             conn.close().await.unwrap();
             fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    /// A v3 database holding two identical filter calls and one usage row.
+    async fn v3_home(name: &str) -> (PathBuf, Workspace, SqliteConnection) {
+        let home = std::env::temp_dir().join(format!("tessbit-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".tessbit")).unwrap();
+        fs::File::create(home.join(".tessbit/tessbit.db")).unwrap();
+        let ws = Workspace::new(&home, &home).unwrap();
+        let mut conn = ws.connect().await.unwrap();
+        for sql in &MIGRATIONS[..3] {
+            raw_sql(*sql).execute(&mut conn).await.unwrap();
+        }
+        for sql in [
+            "INSERT INTO scope VALUES (?1)",
+            "INSERT INTO filter_event VALUES (?1, 1700000000, 'logs', 100, 40)",
+            "INSERT INTO filter_event VALUES (?1, 1700000000, 'logs', 100, 40)",
+            "INSERT INTO usage VALUES (?1, 'resp_1', 1700000000, 'openai', 'm', 10, 2, 5)",
+        ] {
+            query(sql).bind(&ws.scope).execute(&mut conn).await.unwrap();
+        }
+        (home, ws, conn)
+    }
+
+    async fn snapshot(conn: &mut SqliteConnection) -> (Vec<i64>, i64, i64, String, i64) {
+        let ids = query_scalar("SELECT id FROM filter_event ORDER BY id")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        let (input, output): (i64, i64) = sqlx_core::query_as::query_as(
+            "SELECT sum(input_bytes), sum(output_bytes) FROM filter_event",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        let usage = query_scalar(
+            "SELECT group_concat(response_id||provider||model||input_tokens||cached_tokens||output_tokens) FROM usage",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        let measured = query_scalar("SELECT count(*) FROM token_measurement")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        (ids, input, output, usage, measured)
+    }
+
+    #[test]
+    fn v3_calls_get_distinct_ids_that_survive_reinit() {
+        futures_executor::block_on(async {
+            let (home, ws, mut conn) = v3_home("v4-ids").await;
+            ws.init().await.unwrap();
+            let first = snapshot(&mut conn).await;
+            assert_eq!(first.0.len(), 2);
+            assert_ne!(first.0[0], first.0[1]);
+            assert_eq!((first.1, first.2), (200, 80));
+            assert_eq!(first.3, "resp_1openaim1025");
+            assert_eq!(first.4, 0, "past calls stay unmeasured");
+
+            ws.init().await.unwrap();
+            assert_eq!(snapshot(&mut conn).await, first);
+
+            // New calls never reuse an ID, even after the newest call is gone.
+            let max = *first.0.last().unwrap();
+            query("DELETE FROM filter_event WHERE id = ?")
+                .bind(max)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            ws.record(
+                crate::Mode::Logs,
+                crate::ByteCounts {
+                    input_bytes: 3,
+                    output_bytes: 1,
+                },
+            )
+            .await
+            .unwrap();
+            let next: i64 = query_scalar("SELECT max(id) FROM filter_event")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            assert!(next > max);
+            conn.close().await.unwrap();
+            fs::remove_dir_all(home).unwrap();
+        });
+    }
+
+    #[test]
+    fn measurement_links_once_within_the_call_scope() {
+        futures_executor::block_on(async {
+            let (home, ws, mut conn) = v3_home("v4-links").await;
+            ws.init().await.unwrap();
+            let other = home.join("other");
+            fs::create_dir(&other).unwrap();
+            Workspace::new(&other, &home).unwrap().init().await.unwrap();
+            let other_scope = Workspace::new(&other, &home).unwrap().scope;
+            let call: i64 = query_scalar("SELECT min(id) FROM filter_event")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            let link = |scope: &str, tokens: Option<(i64, i64)>, unmeasured: Option<&str>| {
+                query(
+                    "INSERT INTO token_measurement VALUES (?, ?, 'o200k_base', 'tiktoken-rs 0.12.1', ?, ?, ?)",
+                )
+                .bind(scope.to_owned())
+                .bind(call)
+                .bind(tokens.map(|t| t.0))
+                .bind(tokens.map(|t| t.1))
+                .bind(unmeasured.map(str::to_owned))
+            };
+            // Half-measured rows are not a valid state.
+            assert!(
+                link(&ws.scope, None, None)
+                    .execute(&mut conn)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                link(&ws.scope, Some((9, 4)), Some("x"))
+                    .execute(&mut conn)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                link(&other_scope, Some((9, 4)), None)
+                    .execute(&mut conn)
+                    .await
+                    .is_err()
+            );
+            link(&ws.scope, Some((9, 4)), None)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert!(
+                link(&ws.scope, None, Some("tokenizer unavailable"))
+                    .execute(&mut conn)
+                    .await
+                    .is_err()
+            );
+            // A counting failure is stored without tokenizer metadata or counts.
+            query(
+                "INSERT INTO token_measurement(scope_id, call_id, unmeasured)
+                 SELECT ?, max(id), 'tokenizer unavailable' FROM filter_event",
+            )
+            .bind(&ws.scope)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            let rows: i64 = query_scalar("SELECT count(*) FROM token_measurement")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(rows, 2);
+            conn.close().await.unwrap();
+            fs::remove_dir_all(home).unwrap();
+        });
+    }
+
+    #[test]
+    fn failed_migration_keeps_v3() {
+        futures_executor::block_on(async {
+            let (home, ws, mut conn) = v3_home("v4-fail").await;
+            raw_sql("CREATE TABLE token_measurement(x)")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert!(ws.init().await.is_err());
+            assert_eq!(version(&mut conn).await.unwrap(), 3);
+            let rows: i64 = query_scalar("SELECT count(*) FROM filter_event")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(rows, 2);
+            assert!(
+                query("SELECT id FROM filter_event")
+                    .fetch_all(&mut conn)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                ws.initialized().await.is_err(),
+                "commands still ask for init"
+            );
+            conn.close().await.unwrap();
+            fs::remove_dir_all(home).unwrap();
         });
     }
 }
