@@ -95,6 +95,18 @@ on stderr without changing the filter result.
 - `tessbit stats --daily` groups by UTC day and mode.
 - `tessbit stats --daily --json` emits a versioned report with the current scope ID, filter rows, and an overall total.
 
+## Gateway listener
+
+Run `tessbit gateway` explicitly to open a foreground TCP listener on an ephemeral
+IPv4 loopback port. Use `tessbit gateway --listen 127.0.0.1:0` or
+`tessbit gateway --listen '[::1]:0'` to select a loopback address; a nonzero port
+selects a fixed port. The command prints the actual bound address and stays running
+until Ctrl-C. Shutdown releases the port.
+
+Only numeric loopback addresses are accepted. Wildcard and external addresses are
+rejected before binding. Connections are closed without handling or forwarding
+requests. Ordinary commands, including `filter` and `stats`, do not start Gateway.
+
 ## Model usage
 
 Import one Responses JSON object per invocation. No network request is made.

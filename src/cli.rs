@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use tessbit::Mode;
 
 #[derive(Debug, PartialEq)]
@@ -8,12 +9,18 @@ pub enum Command {
     Status,
     ImportUsage,
     Stats { daily: bool, json: bool },
+    Gateway(SocketAddr),
     Filter(Mode),
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
     let args = args.collect::<Vec<_>>();
     match args.as_slice() {
+        [arg] if arg == "gateway" => Ok(Command::Gateway(SocketAddr::from(([127, 0, 0, 1], 0)))),
+        [arg, flag, value] if arg == "gateway" && flag == "--listen" => {
+            let address = value.to_str().ok_or(())?.parse().map_err(|_| ())?;
+            Ok(Command::Gateway(address))
+        }
         [arg, flags @ ..] if arg == "stats" => {
             let (mut daily, mut json) = (false, false);
             for flag in flags {
