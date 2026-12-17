@@ -118,17 +118,8 @@ impl Running {
     }
 
     fn stop(&mut self) {
-        #[cfg(unix)]
-        {
-            let status = Command::new("/bin/kill")
-                .args(["-INT", &self.child.id().to_string()])
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-        #[cfg(not(unix))]
         self.child.kill().unwrap();
-        self.wait();
+        self.child.wait().unwrap();
     }
 }
 
