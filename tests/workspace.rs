@@ -7,6 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug, PartialEq, Eq)]
+struct WorkspaceIds {
+    project_id: String,
+    scope_id: String,
+}
+
 struct Project(PathBuf);
 impl Project {
     fn new() -> Self {
@@ -76,9 +82,12 @@ impl Project {
         assert!(out.status.success(), "{out:?}");
     }
 
-    fn identity(&self, dir: impl AsRef<Path>) -> (String, String) {
+    fn identity(&self, dir: impl AsRef<Path>) -> WorkspaceIds {
         let ws = tessbit::Workspace::new(&self.0.join(dir), &self.0).unwrap();
-        (ws.project_id().to_owned(), ws.scope_id().to_owned())
+        WorkspaceIds {
+            project_id: ws.project_id().to_owned(),
+            scope_id: ws.scope_id().to_owned(),
+        }
     }
 
     fn with_linked_worktree() -> Self {
@@ -111,10 +120,7 @@ impl Drop for Project {
     }
 }
 
-// Run API-level identity checks in a child with a temporary HOME, just like the
-// CLI fixtures. Never mutate this parallel test process's environment or read
-// the developer's Git configuration. Poisoned Git overrides must be ignored.
-fn isolated_identity_test(name: &str, run: impl FnOnce()) {
+fn run_with_isolated_git_env(name: &str, run: impl FnOnce()) {
     if std::env::var("TESSBIT_IDENTITY_TEST").as_deref() == Ok(name) {
         run();
         return;
@@ -175,7 +181,7 @@ fn fifo_backlink(p: &Project) {
 #[cfg(unix)]
 #[test]
 fn project_id_rejects_symlink_laundered_backlink() {
-    isolated_identity_test("project_id_rejects_symlink_laundered_backlink", || {
+    run_with_isolated_git_env("project_id_rejects_symlink_laundered_backlink", || {
         let p = Project::with_linked_worktree();
         fs::create_dir(p.0.join("fake")).unwrap();
         let marker = p.0.join("linked/.git");
@@ -184,7 +190,7 @@ fn project_id_rejects_symlink_laundered_backlink() {
         let fake = p.identity("fake");
         std::os::unix::fs::symlink(p.0.join("linked"), p.0.join("linked-alias")).unwrap();
         assert_eq!(p.identity("linked"), p.identity("linked-alias/sub"));
-        assert_ne!(root.0, fake.0);
+        assert_ne!(root.project_id, fake.project_id);
         fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink("../fake/.git", &marker).unwrap();
         assert_eq!(
@@ -192,7 +198,7 @@ fn project_id_rejects_symlink_laundered_backlink() {
             p.identity("fake"),
             "a final symlink cannot prove linkage"
         );
-        assert_ne!(root.0, p.identity("linked").0);
+        assert_ne!(root.project_id, p.identity("linked").project_id);
         std::os::unix::fs::symlink(p.0.join("a"), p.0.join("alias")).unwrap();
         assert_eq!(root, p.identity("alias/sub"), "root aliases remain valid");
     });
@@ -201,20 +207,20 @@ fn project_id_rejects_symlink_laundered_backlink() {
 #[cfg(unix)]
 #[test]
 fn project_id_rejects_fifo_backlink() {
-    isolated_identity_test("project_id_rejects_fifo_backlink", || {
+    run_with_isolated_git_env("project_id_rejects_fifo_backlink", || {
         let p = Project::with_linked_worktree();
         let original = p.identity("linked");
         fifo_backlink(&p);
         let isolated = p.identity("linked");
-        assert_ne!(original.0, isolated.0);
-        assert_eq!(original.1, isolated.1);
+        assert_ne!(original.project_id, isolated.project_id);
+        assert_eq!(original.scope_id, isolated.scope_id);
     });
 }
 
 #[cfg(unix)]
 #[test]
 fn status_rejects_fifo_backlink() {
-    isolated_identity_test("status_rejects_fifo_backlink", || {
+    run_with_isolated_git_env("status_rejects_fifo_backlink", || {
         let p = Project::with_linked_worktree();
         let original = p.ok("linked", &["status"], "");
         fifo_backlink(&p);
@@ -255,7 +261,7 @@ fn nested_empty_git_does_not_read_or_write_outer_records() {
 
 #[test]
 fn project_id_isolates_nested_empty_git() {
-    isolated_identity_test("project_id_isolates_nested_empty_git", || {
+    run_with_isolated_git_env("project_id_isolates_nested_empty_git", || {
         let p = Project::with_linked_worktree();
         for tree in ["a", "linked"] {
             let original = p.identity(tree);
@@ -263,15 +269,15 @@ fn project_id_isolates_nested_empty_git() {
             fs::create_dir(p.0.join(tree).join("empty/sub")).unwrap();
             let empty = p.identity(Path::new(tree).join("empty"));
             let nested = p.identity(Path::new(tree).join("empty/sub"));
-            assert_ne!(original.0, empty.0);
-            assert_ne!(original.0, nested.0);
+            assert_ne!(original.project_id, empty.project_id);
+            assert_ne!(original.project_id, nested.project_id);
             assert_ne!(
-                empty.0, nested.0,
+                empty.project_id, nested.project_id,
                 "unverified paths use their own directory"
             );
-            assert_ne!(original.1, empty.1);
-            assert_ne!(original.1, nested.1);
-            assert_ne!(empty.1, nested.1);
+            assert_ne!(original.scope_id, empty.scope_id);
+            assert_ne!(original.scope_id, nested.scope_id);
+            assert_ne!(empty.scope_id, nested.scope_id);
             assert_eq!(original, p.identity(Path::new(tree).join("sub")));
         }
     });
@@ -279,7 +285,7 @@ fn project_id_isolates_nested_empty_git() {
 
 #[test]
 fn project_id_rejects_malformed_or_oversized_backlinks() {
-    isolated_identity_test(
+    run_with_isolated_git_env(
         "project_id_rejects_malformed_or_oversized_backlinks",
         || {
             let p = Project::with_linked_worktree();
@@ -299,19 +305,19 @@ fn project_id_rejects_malformed_or_oversized_backlinks() {
             ] {
                 fs::write(&backlink, invalid).unwrap();
                 let isolated = p.identity("linked");
-                assert_ne!(original.0, isolated.0);
-                assert_eq!(original.1, isolated.1);
+                assert_ne!(original.project_id, isolated.project_id);
+                assert_eq!(original.scope_id, isolated.scope_id);
             }
             fs::remove_file(&backlink).unwrap();
             fs::create_dir(&backlink).unwrap();
-            assert_ne!(original.0, p.identity("linked").0);
+            assert_ne!(original.project_id, p.identity("linked").project_id);
             fs::remove_dir(&backlink).unwrap();
             #[cfg(unix)]
             {
                 let copy = backlink.with_file_name("gitdir-copy");
                 fs::write(&copy, &valid).unwrap();
                 std::os::unix::fs::symlink(&copy, &backlink).unwrap();
-                assert_ne!(original.0, p.identity("linked").0);
+                assert_ne!(original.project_id, p.identity("linked").project_id);
                 fs::remove_file(&backlink).unwrap();
             }
             fs::write(&backlink, valid).unwrap();
@@ -337,7 +343,7 @@ fn init_is_scoped_and_repeatable() {
 
 #[test]
 fn project_id_shares_verified_worktrees_without_changing_scope_ids() {
-    isolated_identity_test(
+    run_with_isolated_git_env(
         "project_id_shares_verified_worktrees_without_changing_scope_ids",
         || {
             use sha2::{Digest, Sha256};
@@ -347,16 +353,15 @@ fn project_id_shares_verified_worktrees_without_changing_scope_ids() {
             let linked = p.identity("linked");
             assert_eq!(root, p.identity("a/sub"));
             assert_eq!(linked, p.identity("linked/sub"));
-            assert_eq!(root.0, linked.0);
-            assert_ne!(root.1, linked.1);
-            for (dir, (project, scope)) in [("a", root), ("linked", linked)] {
+            assert_eq!(root.project_id, linked.project_id);
+            assert_ne!(root.scope_id, linked.scope_id);
+            for (dir, ids) in [("a", root), ("linked", linked)] {
                 let canonical = p.0.join(dir).canonicalize().unwrap();
-                // Preserve the exact pre-TB-47 scope algorithm, with no added namespace.
-                let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
-                assert_eq!(scope, format!("{digest:x}"));
-                assert_eq!(project.len(), 64);
-                assert!(project.bytes().all(|c| c.is_ascii_hexdigit()));
-                assert!(!project.contains(p.0.to_str().unwrap()));
+                let expected_scope = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+                assert_eq!(ids.scope_id, format!("{expected_scope:x}"));
+                assert_eq!(ids.project_id.len(), 64);
+                assert!(ids.project_id.bytes().all(|c| c.is_ascii_hexdigit()));
+                assert!(!ids.project_id.contains(p.0.to_str().unwrap()));
             }
             assert!(!p.0.join(".tessbit").exists(), "resolution is read-only");
         },
@@ -365,7 +370,7 @@ fn project_id_shares_verified_worktrees_without_changing_scope_ids() {
 
 #[test]
 fn submodule_shares_project_with_its_own_linked_tree() {
-    isolated_identity_test("submodule_shares_project_with_its_own_linked_tree", || {
+    run_with_isolated_git_env("submodule_shares_project_with_its_own_linked_tree", || {
         let p = Project::with_linked_worktree();
         p.git(
             "b",
@@ -387,16 +392,16 @@ fn submodule_shares_project_with_its_own_linked_tree() {
         let module = p.identity("b/module");
         let child = p.identity("child");
         assert_eq!(module, p.identity("b/module/sub"));
-        assert_eq!(module.0, child.0);
-        assert_ne!(module.1, child.1);
-        assert_ne!(module.0, p.identity("a").0);
-        assert_ne!(module.0, p.identity("b").0);
+        assert_eq!(module.project_id, child.project_id);
+        assert_ne!(module.scope_id, child.scope_id);
+        assert_ne!(module.project_id, p.identity("a").project_id);
+        assert_ne!(module.project_id, p.identity("b").project_id);
     });
 }
 
 #[test]
 fn separate_git_dir_checks_the_main_worktree_backlink() {
-    isolated_identity_test("separate_git_dir_checks_the_main_worktree_backlink", || {
+    run_with_isolated_git_env("separate_git_dir_checks_the_main_worktree_backlink", || {
         let p = Project::with_linked_worktree();
         p.git(
             "",
@@ -416,25 +421,25 @@ fn separate_git_dir_checks_the_main_worktree_backlink() {
         fs::copy(p.0.join("main tree/.git"), p.0.join("copy/.git")).unwrap();
         let child = p.identity("child");
         let unverified = p.identity("main tree");
-        assert_ne!(unverified.0, child.0);
-        assert_ne!(p.identity("copy").0, child.0);
+        assert_ne!(unverified.project_id, child.project_id);
+        assert_ne!(p.identity("copy").project_id, child.project_id);
         p.git(
             "main tree",
             &["config", "--local", "core.worktree", "../main tree"],
         );
         let main = p.identity("main tree");
-        assert_eq!(main.1, unverified.1);
-        assert_eq!(main.0, child.0);
-        assert_ne!(main.1, child.1);
+        assert_eq!(main.scope_id, unverified.scope_id);
+        assert_eq!(main.project_id, child.project_id);
+        assert_ne!(main.scope_id, child.scope_id);
         assert_eq!(p.identity("child"), child);
-        assert_ne!(p.identity("copy").0, main.0);
-        assert_ne!(p.identity("copy").1, main.1);
+        assert_ne!(p.identity("copy").project_id, main.project_id);
+        assert_ne!(p.identity("copy").scope_id, main.scope_id);
     });
 }
 
 #[test]
 fn project_id_does_not_join_clones_with_the_same_remote() {
-    isolated_identity_test(
+    run_with_isolated_git_env(
         "project_id_does_not_join_clones_with_the_same_remote",
         || {
             let p = Project::with_linked_worktree();
@@ -447,17 +452,17 @@ fn project_id_does_not_join_clones_with_the_same_remote() {
             let original = p.identity("a");
             let cloned = p.identity("clone");
             let separate = p.identity("b");
-            assert_ne!(original.0, cloned.0);
-            assert_ne!(original.0, separate.0);
-            assert_ne!(cloned.0, separate.0);
-            assert_ne!(original.1, cloned.1);
+            assert_ne!(original.project_id, cloned.project_id);
+            assert_ne!(original.project_id, separate.project_id);
+            assert_ne!(cloned.project_id, separate.project_id);
+            assert_ne!(original.scope_id, cloned.scope_id);
         },
     );
 }
 
 #[test]
 fn project_id_isolates_non_git_empty_git_and_unverified_links() {
-    isolated_identity_test(
+    run_with_isolated_git_env(
         "project_id_isolates_non_git_empty_git_and_unverified_links",
         || {
             let p = Project::with_linked_worktree();
@@ -470,7 +475,6 @@ fn project_id_isolates_non_git_empty_git_and_unverified_links() {
             ] {
                 fs::create_dir_all(p.0.join(dir)).unwrap();
             }
-            // Git accepts this forward pointer, but the repository never registered fake.
             fs::write(
                 p.0.join("fake/.git"),
                 format!("gitdir: {}\n", p.0.join("a/.git").display()),
@@ -484,40 +488,42 @@ fn project_id_isolates_non_git_empty_git_and_unverified_links() {
                 "empty/sub",
                 "fake",
             ];
-            let ids: Vec<_> = dirs.iter().map(|dir| p.identity(dir).0).collect();
+            let ids: Vec<_> = dirs.iter().map(|dir| p.identity(dir).project_id).collect();
             for (i, id) in ids.iter().enumerate() {
                 for other in &ids[i + 1..] {
                     assert_ne!(id, other);
                 }
             }
 
-            // A copied .git file also fails the registered worktree's backlink check.
             fs::copy(p.0.join("linked/.git"), p.0.join("fake/.git")).unwrap();
-            assert_ne!(p.identity("fake").0, p.identity("linked").0);
+            assert_ne!(
+                p.identity("fake").project_id,
+                p.identity("linked").project_id
+            );
             let backlink = p.0.join("a/.git/worktrees/linked/gitdir");
             let original = fs::read(&backlink).unwrap();
             fs::write(&backlink, "missing\n").unwrap();
-            assert_ne!(p.identity("linked").0, p.identity("a").0);
+            assert_ne!(p.identity("linked").project_id, p.identity("a").project_id);
             fs::remove_file(&backlink).unwrap();
-            assert_ne!(p.identity("linked").0, p.identity("a").0);
+            assert_ne!(p.identity("linked").project_id, p.identity("a").project_id);
             fs::write(&backlink, original).unwrap();
-            assert_eq!(p.identity("linked").0, p.identity("a").0);
+            assert_eq!(p.identity("linked").project_id, p.identity("a").project_id);
         },
     );
 }
 
 #[test]
 fn moving_a_linked_worktree_keeps_project_but_changes_scope() {
-    isolated_identity_test(
+    run_with_isolated_git_env(
         "moving_a_linked_worktree_keeps_project_but_changes_scope",
         || {
             let p = Project::with_linked_worktree();
             let original = p.identity("linked");
             p.git("a", &["worktree", "move", "../linked", "../moved tree"]);
             let moved = p.identity("moved tree");
-            assert_eq!(original.0, moved.0);
-            assert_eq!(moved.0, p.identity("a").0);
-            assert_ne!(original.1, moved.1);
+            assert_eq!(original.project_id, moved.project_id);
+            assert_eq!(moved.project_id, p.identity("a").project_id);
+            assert_ne!(original.scope_id, moved.scope_id);
             assert_eq!(moved, p.identity("moved tree/sub"));
         },
     );
@@ -525,7 +531,7 @@ fn moving_a_linked_worktree_keeps_project_but_changes_scope() {
 
 #[test]
 fn moving_the_common_directory_changes_project_and_requires_repair() {
-    isolated_identity_test(
+    run_with_isolated_git_env(
         "moving_the_common_directory_changes_project_and_requires_repair",
         || {
             let p = Project::with_linked_worktree();
@@ -533,14 +539,19 @@ fn moving_the_common_directory_changes_project_and_requires_repair() {
             let linked = p.identity("linked");
             fs::rename(p.0.join("a"), p.0.join("relocated")).unwrap();
             let moved = p.identity("relocated");
-            assert_ne!(original.0, moved.0);
-            assert_ne!(original.1, moved.1);
+            assert_ne!(original.project_id, moved.project_id);
+            assert_ne!(original.scope_id, moved.scope_id);
             let broken = p.identity("linked");
-            assert_ne!(broken.0, original.0);
-            assert_ne!(broken.0, moved.0, "stale pointers must not share");
-            assert_eq!(broken.1, linked.1);
+            assert_ne!(broken.project_id, original.project_id);
+            assert_ne!(
+                broken.project_id, moved.project_id,
+                "stale pointers must not share"
+            );
+            assert_eq!(broken.scope_id, linked.scope_id);
             p.git("relocated", &["worktree", "repair", "../linked"]);
-            assert_eq!(p.identity("linked"), (moved.0.clone(), linked.1));
+            let repaired = p.identity("linked");
+            assert_eq!(repaired.project_id, moved.project_id);
+            assert_eq!(repaired.scope_id, linked.scope_id);
             assert_eq!(moved, p.identity("relocated/sub"));
         },
     );
@@ -549,22 +560,21 @@ fn moving_the_common_directory_changes_project_and_requires_repair() {
 #[cfg(unix)]
 #[test]
 fn project_id_handles_symlinks_and_unusual_paths() {
-    isolated_identity_test("project_id_handles_symlinks_and_unusual_paths", || {
+    run_with_isolated_git_env("project_id_handles_symlinks_and_unusual_paths", || {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
         let p = Project::with_linked_worktree();
-        // Linux accepts arbitrary path bytes; macOS filesystems require valid UTF-8.
-        let name = if cfg!(target_os = "linux") {
+        let unusual_name = if cfg!(target_os = "linux") {
             OsString::from_vec(b"repository-\xff\n ".to_vec())
         } else {
             OsString::from("repository-한글\n ")
         };
-        fs::rename(p.0.join("a"), p.0.join(&name)).unwrap();
-        p.git(&name, &["worktree", "repair", "../linked"]);
-        std::os::unix::fs::symlink(p.0.join(&name), p.0.join("alias")).unwrap();
-        let root = p.identity(&name);
+        fs::rename(p.0.join("a"), p.0.join(&unusual_name)).unwrap();
+        p.git(&unusual_name, &["worktree", "repair", "../linked"]);
+        std::os::unix::fs::symlink(p.0.join(&unusual_name), p.0.join("alias")).unwrap();
+        let root = p.identity(&unusual_name);
         assert_eq!(root, p.identity("alias/sub"));
-        assert_eq!(root.0, p.identity("linked").0);
+        assert_eq!(root.project_id, p.identity("linked").project_id);
     });
 }
 #[test]
