@@ -304,11 +304,20 @@ mod tests {
                     .await
                     .is_err()
             );
+            // A counting failure is stored without tokenizer metadata or counts.
+            query(
+                "INSERT INTO token_measurement(scope_id, call_id, unmeasured)
+                 SELECT ?, max(id), 'tokenizer unavailable' FROM filter_event",
+            )
+            .bind(&ws.scope)
+            .execute(&mut conn)
+            .await
+            .unwrap();
             let rows: i64 = query_scalar("SELECT count(*) FROM token_measurement")
                 .fetch_one(&mut conn)
                 .await
                 .unwrap();
-            assert_eq!(rows, 1);
+            assert_eq!(rows, 2);
             conn.close().await.unwrap();
             fs::remove_dir_all(home).unwrap();
         });
