@@ -12,6 +12,7 @@ sha2 = "0.10"
 sqlx-core = { version = "=0.9.1", default-features = false }
 sqlx-sqlite = { version = "=0.9.1", default-features = false }
 futures-executor = "0.3"
+tiktoken-rs = "=0.12.1"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
