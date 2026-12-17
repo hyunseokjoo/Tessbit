@@ -9,47 +9,29 @@ pub const TOKENIZER_VERSION: &str = "tiktoken-rs 0.12.1";
 const MAX_TOKEN_SPAN_BYTES: usize = 64 * 1024;
 
 pub(crate) fn check_token_spans(input: &str, output: &str) -> Result<(), Unmeasured> {
-    static SCANNER: OnceLock<(regex::Regex, regex::Regex)> = OnceLock::new();
-    let (scanner, word_start) = SCANNER.get_or_init(|| {
-        let (words, rest) = tiktoken_rs::O200K_BASE_PAT_STR
-            .split_once(r"|\p{N}{1,3}|")
-            .expect("pinned o200k number branch");
-        let (symbols, _) = rest
-            .split_once(r"|\s*[\r\n]+|")
-            .expect("pinned o200k whitespace branch");
-        let pattern = format!(
-            r"(?P<word>{words})|\p{{N}}{{1,3}}|(?P<symbol>{symbols})|\s*[\r\n]+|(?P<space>\s+)"
-        );
-        (
-            regex::Regex::new(&pattern).expect("regular o200k branches"),
-            regex::Regex::new(r"^[\p{L}\p{M}]").expect("Unicode word start"),
-        )
-    });
+    static SCANNER: OnceLock<Result<fancy_regex::Regex, Unmeasured>> = OnceLock::new();
+    let scanner = SCANNER
+        .get_or_init(|| compile_pre_tokenizer(tiktoken_rs::O200K_BASE_PAT_STR))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    check_token_spans_with(scanner, input, output)
+}
+
+fn compile_pre_tokenizer(pattern: &str) -> Result<fancy_regex::Regex, Unmeasured> {
+    fancy_regex::Regex::new(pattern)
+        .map_err(|error| Unmeasured::PreTokenizationFailed(error.to_string()))
+}
+
+fn check_token_spans_with(
+    scanner: &fancy_regex::Regex,
+    input: &str,
+    output: &str,
+) -> Result<(), Unmeasured> {
     for text in [input, output] {
-        let mut pending_space: Option<char> = None;
-        for captures in scanner.captures_iter(text) {
-            let span = captures.get(0).expect("whole match");
-            let mut bytes = span.len();
-            if let Some(c) = pending_space.take()
-                && ((captures.name("word").is_some()
-                    && c != '\r'
-                    && c != '\n'
-                    && word_start.is_match(span.as_str()))
-                    || (captures.name("symbol").is_some() && c == ' '))
-            {
-                bytes += c.len_utf8();
-            }
-            // Emulate \s+(?!\S) without backtracking: leave its last space for the next piece.
-            if captures.name("space").is_some() && span.end() < text.len() {
-                let last = span
-                    .as_str()
-                    .chars()
-                    .next_back()
-                    .expect("nonempty whitespace");
-                bytes -= last.len_utf8();
-                pending_space = Some(last);
-            }
-            if bytes > MAX_TOKEN_SPAN_BYTES {
+        for span in scanner.find_iter(text) {
+            let span =
+                span.map_err(|error| Unmeasured::PreTokenizationFailed(error.to_string()))?;
+            if span.as_str().len() > MAX_TOKEN_SPAN_BYTES {
                 return Err(Unmeasured::TokenSpanTooLong);
             }
         }
@@ -75,6 +57,7 @@ pub enum Unmeasured {
     InputTooLarge,
     InvalidUtf8,
     TokenSpanTooLong,
+    PreTokenizationFailed(String),
     TokenizerUnavailable(String),
 }
 
@@ -88,6 +71,7 @@ impl std::fmt::Display for Unmeasured {
                 f,
                 "o200k pre-token span exceeds token counting limit ({MAX_TOKEN_SPAN_BYTES} bytes)"
             ),
+            Self::PreTokenizationFailed(why) => write!(f, "pre-tokenization failed: {why}"),
             Self::TokenizerUnavailable(why) => write!(f, "tokenizer unavailable: {why}"),
         }
     }
@@ -110,44 +94,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn span_guard_matches_the_pinned_o200k_regex() {
-        let reference = fancy_regex::Regex::new(tiktoken_rs::O200K_BASE_PAT_STR).unwrap();
-        let mut cases = vec![
-            "hello world ".repeat(8192),
-            "Ab".repeat(65536),
-            "1234567890".repeat(10000),
-            format!("{}\n{}", "!".repeat(65536), "/".repeat(65535)),
-            format!("!!{}", "\u{301}".repeat(32768)),
-            "!\n".repeat(65536),
-        ];
-        for value in [
-            "a", "A", "한", "\u{301}", "!", "/", " ", "\t", "\n", "\u{2003}", "Ⅷ", "ǅ", "ʰ",
+    fn whitespace_branch_boundaries_have_explicit_expected_results() {
+        for (text, allowed) in [
+            (format!("  !\u{301}{}", "!".repeat(65533)), false),
+            (format!("  !{}", "a".repeat(65536)), true),
+            (format!(" \t!{}", "a".repeat(65536)), false),
+            (format!("\t !{}", "a".repeat(65536)), true),
+            (format!("\u{2003}\u{2003}!{}", "a".repeat(65536)), false),
+            (format!("\n!{}", "a".repeat(65536)), false),
+            (format!("{}1", " ".repeat(65537)), true),
+            (" ".repeat(65537), false),
+            ("Ab".repeat(65536), true),
+            ("1234567890".repeat(10000), true),
         ] {
-            for delta in [-1isize, 0, 1] {
-                let count = (65536isize / value.len() as isize + delta) as usize;
-                cases.push(value.repeat(count));
-            }
+            assert_eq!(check_token_spans(&text, "").is_ok(), allowed);
+            assert_eq!(check_token_spans("", &text).is_ok(), allowed);
         }
-        for prefix in ["", " ", "  ", "\t", "\u{2003}", "!", "!!"] {
-            for suffix in ["a", "!", "1", "\n", "\u{301}"] {
-                cases.push(format!("{prefix}{}{suffix}", " ".repeat(65537)));
-                cases.push(format!("{prefix}{}{suffix}", "a".repeat(65536)));
-                cases.push(format!("{prefix}{}{suffix}", "\u{301}".repeat(32768)));
-            }
-        }
-        for text in cases {
-            let longest = reference
-                .find_iter(&text)
-                .map(|m| m.unwrap().as_str().len())
-                .max()
-                .unwrap_or(0);
-            assert_eq!(
-                check_token_spans(&text, "").is_ok(),
-                longest <= MAX_TOKEN_SPAN_BYTES,
-                "prefix {:?}, suffix {:?}, longest {longest}",
-                &text[..text.floor_char_boundary(12.min(text.len()))],
-                &text[text.ceil_char_boundary(text.len().saturating_sub(12))..]
-            );
+    }
+
+    #[test]
+    fn pre_tokenizer_compile_and_iteration_errors_are_unmeasured() {
+        assert!(matches!(
+            compile_pre_tokenizer("("),
+            Err(Unmeasured::PreTokenizationFailed(_))
+        ));
+        let scanner = fancy_regex::RegexBuilder::new("(x+x+)+(?>y)")
+            .backtrack_limit(1)
+            .build()
+            .unwrap();
+        for (input, output) in [("xxxxxxxxxxy", ""), ("", "xxxxxxxxxxy")] {
+            assert!(matches!(
+                check_token_spans_with(&scanner, input, output),
+                Err(Unmeasured::PreTokenizationFailed(_))
+            ));
         }
     }
 
@@ -180,6 +159,10 @@ mod tests {
             ),
             (Unmeasured::InputTooLarge, "input exceeds processing limit"),
             (Unmeasured::InvalidUtf8, "invalid UTF-8"),
+            (
+                Unmeasured::PreTokenizationFailed("injected".into()),
+                "pre-tokenization failed: injected",
+            ),
             (
                 Unmeasured::TokenSpanTooLong,
                 "o200k pre-token span exceeds token counting limit (65536 bytes)",

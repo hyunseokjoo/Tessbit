@@ -7,6 +7,61 @@ use tessbit::{
 };
 
 #[test]
+fn spaces_before_symbols_and_marks_must_not_bypass_the_limit() {
+    for text in [
+        format!("  !\u{301}{}", "!".repeat(65533)),
+        format!("\"  {}\"", "!\u{301}".repeat(21846)),
+    ] {
+        for mode in [Mode::Logs, Mode::Json] {
+            let mut output = vec![];
+            let mut calls = 0;
+            let filtered = filter_with_counter(mode, text.as_bytes(), &mut output, |_| {
+                calls += 1;
+                Ok(60)
+            })
+            .unwrap();
+            assert_eq!(output, text.as_bytes());
+            assert_eq!(calls, 0);
+            assert_eq!(filtered.tokens, Err(Unmeasured::TokenSpanTooLong));
+        }
+    }
+}
+
+#[test]
+fn spaces_before_symbol_then_boundary_word_are_measured() {
+    let text = format!("  !{}", "a".repeat(65536));
+    for mode in [Mode::Logs, Mode::Json] {
+        let mut output = vec![];
+        let mut calls = 0;
+        let filtered = filter_with_counter(mode, text.as_bytes(), &mut output, |_| {
+            calls += 1;
+            Ok(8194)
+        })
+        .unwrap();
+        assert_eq!(output, text.as_bytes());
+        assert_eq!(calls, 2);
+        assert_eq!(
+            filtered.tokens.unwrap(),
+            Optimization {
+                input_tokens: 8194,
+                output_tokens: 8194
+            }
+        );
+    }
+    let mut output = vec![];
+    assert_eq!(
+        filter(Mode::Logs, text.as_bytes(), &mut output)
+            .unwrap()
+            .tokens,
+        Ok(Optimization {
+            input_tokens: 8194,
+            output_tokens: 8194
+        })
+    );
+    assert_eq!(output, text.as_bytes());
+}
+
+#[test]
 fn long_single_line_json_is_measured_exactly() {
     let compact = format!(
         "[{}]",
@@ -184,22 +239,39 @@ fn separated_words_and_long_numbers_are_measured() {
 }
 
 #[test]
-fn eight_mib_word_skips_counting_and_preserves_output() {
-    let input = vec![b'a'; 8 * 1024 * 1024];
+fn eight_mib_words_and_symbols_skip_counting_and_preserve_output() {
+    for value in *b"a-" {
+        let input = vec![value; 8 * 1024 * 1024];
+        for mode in [Mode::Logs, Mode::Json] {
+            let mut output = vec![];
+            let filtered = filter_with_counter(mode, &input[..], &mut output, |_| {
+                panic!("8 MiB line must not load or call the tokenizer")
+            })
+            .unwrap();
+            assert_eq!(output, input);
+            assert_eq!(
+                filtered.bytes,
+                ByteCounts {
+                    input_bytes: input.len() as u64,
+                    output_bytes: input.len() as u64,
+                }
+            );
+            assert_eq!(filtered.tokens, Err(Unmeasured::TokenSpanTooLong));
+        }
+    }
+}
+
+#[test]
+fn eight_mib_space_symbol_mark_case_never_calls_the_counter() {
+    let input = format!("  {}", "!\u{301}".repeat(2_796_202));
+    assert_eq!(input.len(), 8 * 1024 * 1024);
     for mode in [Mode::Logs, Mode::Json] {
         let mut output = vec![];
-        let filtered = filter_with_counter(mode, &input[..], &mut output, |_| {
-            panic!("8 MiB line must not load or call the tokenizer")
+        let filtered = filter_with_counter(mode, input.as_bytes(), &mut output, |_| {
+            panic!("review's 8 MiB piece must not reach the counter")
         })
         .unwrap();
-        assert_eq!(output, input);
-        assert_eq!(
-            filtered.bytes,
-            ByteCounts {
-                input_bytes: input.len() as u64,
-                output_bytes: input.len() as u64,
-            }
-        );
+        assert_eq!(output, input.as_bytes());
         assert_eq!(filtered.tokens, Err(Unmeasured::TokenSpanTooLong));
     }
 }

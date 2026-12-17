@@ -1069,7 +1069,6 @@ dependencies = [
  "criterion",
  "fancy-regex",
  "futures-executor",
- "regex",
  "serde",
  "serde_json",
  "sha2",
