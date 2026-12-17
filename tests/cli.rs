@@ -38,14 +38,34 @@ fn check(args: &[&str], input: &[u8], expected: &[u8]) {
 }
 
 #[test]
-fn version_is_stable() {
-    for _ in 0..2 {
-        check(
-            &["--version"],
-            b"",
+fn version_is_stable_without_initialization() {
+    let home = std::env::temp_dir().join(format!("tessbit-version-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    for run in 1..=2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+            .arg("--version")
+            .env_clear()
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("XDG_DATA_HOME", &home)
+            .env("XDG_STATE_HOME", &home)
+            .env("XDG_CACHE_HOME", &home)
+            .env("APPDATA", &home)
+            .env("LOCALAPPDATA", &home)
+            .current_dir(&home)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "run {run}");
+        assert_eq!(
+            output.stdout,
             concat!("tessbit ", env!("CARGO_PKG_VERSION"), "\n").as_bytes(),
+            "run {run}"
         );
+        assert!(output.stderr.is_empty(), "run {run}: {:?}", output.stderr);
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "run {run}");
     }
+    fs::remove_dir(home).unwrap();
 }
 
 #[test]

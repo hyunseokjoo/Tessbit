@@ -52,11 +52,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_preserves_prerelease() {
+    fn version_request_is_parsed() {
         assert_eq!(
             parse(["--version".into()].into_iter()),
             Ok(Command::Version)
         );
+    }
+
+    #[test]
+    fn version_formats_release() {
+        assert_eq!(version("1.2.3"), "tessbit 1.2.3");
+    }
+
+    #[test]
+    fn version_preserves_prerelease() {
         assert_eq!(version("1.2.3-rc.1"), "tessbit 1.2.3-rc.1");
     }
 
