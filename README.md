@@ -17,6 +17,10 @@ printf '{ "name": "a b", "count": 2 }' | ./target/debug/tessbit filter --mode js
 
 The two transforming modes buffer up to 8 MiB plus one byte to check size. Larger inputs and invalid UTF-8 pass through unchanged. Invalid JSON passes through in JSON mode. Usage errors exit with status 2.
 
+The 8 MiB limit bounds the input buffer, not total process memory. Token counting
+also allocates tokenizer data and working memory. A long line without newlines
+can use hundreds of MiB, even when the filter leaves its bytes unchanged.
+
 See [issues](https://github.com/hyunseokjoo/Tessbit/issues) for planned integrations.
 
 ## Development
@@ -69,6 +73,28 @@ Xcode's `xctrace` on macOS or `perf` on Linux. On Linux with lld or mold, set
 `RUSTFLAGS="-C link-arg=-Wl,--no-rosegment"` when profiling. Required profiler
 permissions depend on the system. CI only smoke-tests benchmarks; performance
 measurements should run on a quiet local machine.
+
+The 8 MiB single-line case is opt-in because token counting needs substantial
+memory. Normal CI benchmark smoke tests omit it. Run it once per mode in release
+mode, or use Criterion for repeated latency measurements:
+
+```sh
+TESSBIT_BENCH_LONG_LINE=1 cargo test --release --locked --bench filters -- long_line_8mib
+TESSBIT_BENCH_LONG_LINE=1 cargo bench --bench filters -- long_line_8mib
+```
+
+To measure the release CLI's peak resident memory on macOS or Linux, run:
+
+```sh
+cargo build --release --locked
+python3 scripts/check-long-line.py target/release/tessbit
+```
+
+The script requires Python 3.9 or later and runs one `filter --mode logs` process with
+8,388,608 ASCII `a` bytes and no newline. It uses a temporary home and working
+directory, reports peak RSS in bytes, and checks the exit code and exact output.
+RSS covers the CLI process, including tokenizer initialization, but excludes the
+Python driver and input generation. It does not enforce a memory threshold.
 
 To compare changes on the same machine:
 

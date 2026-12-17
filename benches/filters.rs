@@ -29,6 +29,11 @@ fn filters(c: &mut Criterion) {
         .collect();
     let json = format!("[\n{}\n]", records.join(",\n"));
     compare(c, "json", json.as_bytes(), Mode::Json);
+
+    if std::env::var_os("TESSBIT_BENCH_LONG_LINE").is_some() {
+        let line = "a".repeat(8 * 1024 * 1024);
+        compare(c, "long_line_8mib", line.as_bytes(), Mode::Logs);
+    }
 }
 
 criterion_group!(benches, filters);
