@@ -1,0 +1,14 @@
+[package]
+name = "tessbit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+exclude = ["/docs/"]
+
+[dependencies]
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+sqlx-core = { version = "=0.9.1", default-features = false }
+sqlx-sqlite = { version = "=0.9.1", default-features = false }
+futures-executor = "0.3"

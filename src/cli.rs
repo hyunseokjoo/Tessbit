@@ -1,0 +1,76 @@
+use std::ffi::OsString;
+use tessbit::Mode;
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Version,
+    Init,
+    Status,
+    ImportUsage,
+    Stats { daily: bool, json: bool },
+    Filter(Mode),
+}
+
+pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
+    let args = args.collect::<Vec<_>>();
+    match args.as_slice() {
+        [arg, flags @ ..] if arg == "stats" => {
+            let (mut daily, mut json) = (false, false);
+            for flag in flags {
+                match flag.to_str() {
+                    Some("--daily") if !daily => daily = true,
+                    Some("--json") if !json => json = true,
+                    _ => return Err(()),
+                }
+            }
+            Ok(Command::Stats { daily, json })
+        }
+        [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
+        [arg] if arg == "init" => Ok(Command::Init),
+        [arg] if arg == "status" => Ok(Command::Status),
+        [arg] if arg == "--version" => Ok(Command::Version),
+        [arg] if arg == "filter" => Ok(Command::Filter(Mode::Pass)),
+        [arg, flag, value] if arg == "filter" && flag == "--mode" => {
+            let mode = match value.to_str() {
+                Some("pass") => Mode::Pass,
+                Some("logs") => Mode::Logs,
+                Some("json") => Mode::Json,
+                _ => return Err(()),
+            };
+            Ok(Command::Filter(mode))
+        }
+        _ => Err(()),
+    }
+}
+
+pub fn version(value: &str) -> String {
+    format!("tessbit {value}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_request_is_parsed() {
+        assert_eq!(
+            parse(["--version".into()].into_iter()),
+            Ok(Command::Version)
+        );
+    }
+
+    #[test]
+    fn version_formats_release() {
+        assert_eq!(version("1.2.3"), "tessbit 1.2.3");
+    }
+
+    #[test]
+    fn version_preserves_prerelease() {
+        assert_eq!(version("1.2.3-rc.1"), "tessbit 1.2.3-rc.1");
+    }
+
+    #[test]
+    fn reject_unknown_mode() {
+        assert!(parse(["filter", "--mode", "raw"].into_iter().map(Into::into)).is_err());
+    }
+}
