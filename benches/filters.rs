@@ -10,8 +10,8 @@ fn compare(c: &mut Criterion, name: &str, input: &[u8], mode: Mode) {
         group.bench_function(mode.name(), |b| {
             b.iter(|| {
                 let mut output = Vec::new();
-                let counts = filter(mode, black_box(input), &mut output).unwrap();
-                black_box((counts, output))
+                let filtered = filter(mode, black_box(input), &mut output).unwrap();
+                black_box((filtered, output))
             });
         });
     }

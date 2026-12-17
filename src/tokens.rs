@@ -5,14 +5,32 @@ use tiktoken_rs::CoreBPE;
 pub const TOKENIZER: &str = "o200k_base";
 pub const TOKENIZER_VERSION: &str = "tiktoken-rs 0.12.1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Optimization {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+impl Optimization {
+    pub fn saved_tokens(self) -> i128 {
+        i128::from(self.input_tokens) - i128::from(self.output_tokens)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum Unmeasured {
+    StreamingPass,
+    InputTooLarge,
+    InvalidUtf8,
     TokenizerUnavailable(String),
 }
 
 impl std::fmt::Display for Unmeasured {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::StreamingPass => write!(f, "pass mode streams without token measurement"),
+            Self::InputTooLarge => write!(f, "input exceeds processing limit"),
+            Self::InvalidUtf8 => write!(f, "invalid UTF-8"),
             Self::TokenizerUnavailable(why) => write!(f, "tokenizer unavailable: {why}"),
         }
     }
@@ -33,6 +51,44 @@ pub fn count_tokens(text: &str) -> Result<u64, Unmeasured> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn savings_preserve_the_full_signed_range() {
+        for (input_tokens, output_tokens, saved) in [
+            (100, 60, 40),
+            (60, 60, 0),
+            (60, 65, -5),
+            (u64::MAX, 0, i128::from(u64::MAX)),
+            (0, u64::MAX, -i128::from(u64::MAX)),
+        ] {
+            assert_eq!(
+                Optimization {
+                    input_tokens,
+                    output_tokens,
+                }
+                .saved_tokens(),
+                saved
+            );
+        }
+    }
+
+    #[test]
+    fn unmeasured_reasons_have_distinct_descriptions() {
+        for (reason, expected) in [
+            (
+                Unmeasured::StreamingPass,
+                "pass mode streams without token measurement",
+            ),
+            (Unmeasured::InputTooLarge, "input exceeds processing limit"),
+            (Unmeasured::InvalidUtf8, "invalid UTF-8"),
+            (
+                Unmeasured::TokenizerUnavailable("test failure".into()),
+                "tokenizer unavailable: test failure",
+            ),
+        ] {
+            assert_eq!(reason.to_string(), expected);
+        }
+    }
 
     #[test]
     fn matches_python_tiktoken_reference() {

@@ -108,6 +108,38 @@ fn counts_utf8_bytes_only_for_registered_worktrees() {
     p.ok("a", &["init"], "");
     let report = p.stats("a");
     let row = &report["total"];
+    assert_eq!(
+        report
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "daily",
+            "filters",
+            "schema_version",
+            "scope_id",
+            "total",
+            "usage"
+        ]
+    );
+    assert_eq!(
+        row.as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "calls",
+            "day",
+            "input_bytes",
+            "mode",
+            "output_bytes",
+            "saved_bytes",
+            "savings_percent"
+        ]
+    );
     let input_bytes = input.len() + "끝".len();
     let saved = input.len() - output.len();
     assert_eq!(row["calls"], 2);
