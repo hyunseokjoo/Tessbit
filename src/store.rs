@@ -350,9 +350,12 @@ mod tests {
                 .unwrap();
             ws.record(
                 crate::Mode::Logs,
-                crate::ByteCounts {
-                    input_bytes: 3,
-                    output_bytes: 1,
+                crate::Filtered {
+                    bytes: crate::ByteCounts {
+                        input_bytes: 3,
+                        output_bytes: 1,
+                    },
+                    tokens: Err(crate::Unmeasured::StreamingPass),
                 },
             )
             .await
