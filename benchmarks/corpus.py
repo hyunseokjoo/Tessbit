@@ -118,7 +118,7 @@ def cases():
     yield Case("javascript", "tsc", tsc, "tsc", dict(
         facts(code="TS2322", message="not assignable", path="src/panel.ts"),
         first=r"\(1,7\)|\b1:7\b|\bL1:", last=r"\(18,7\)|\b18:7\b|\bL18:",
-        column=r"\(\d+,7\)|\b\d+:7\b"), status=2)
+        column=r"\(\d+,7\)|\b\d+:7\b"), "summary:tsc", 2)
     data = {"results": [{"key": f"K{i:02}", "status": "ready", "ttl": i} for i in range(24)],
             "error": {"code": "E_AUTH_401", "detail": "keep  spaces"}}
     yield Case("json", "curl-json", json.dumps(data, indent=2)+"\n", "@json",
