@@ -44,15 +44,25 @@ fn numbers(line: &str) -> Vec<&str> {
 
 /// Lines holding an outlier in a mostly-constant number position, such as a
 /// 500 among 200s or exit code 1 among 0s. Positions that only increase
-/// (timestamps, counters) or take many values (IDs) vary freely.
+/// (timestamps, counters) or take many values (IDs) vary freely, except for a
+/// spike over 10x the median.
 fn outliers(run: &[&str]) -> Vec<bool> {
     let columns: Vec<_> = run.iter().map(|line| numbers(line)).collect();
     let mut out = vec![false; run.len()];
     for p in 0..columns[0].len() {
         let column: Vec<_> = columns.iter().map(|numbers| numbers[p]).collect();
         let parsed: Option<Vec<u128>> = column.iter().map(|n| n.parse().ok()).collect();
-        if parsed.is_some_and(|v| v.is_sorted()) {
+        if parsed.as_ref().is_some_and(|v| v.is_sorted()) {
             continue;
+        }
+        // A spike over 10x the median (a 9000 ms request among 20s) stays.
+        if let Some(values) = parsed {
+            let mut sorted = values.clone();
+            sorted.sort_unstable();
+            let median = sorted[sorted.len() / 2];
+            for (flag, value) in out.iter_mut().zip(values) {
+                *flag |= median > 0 && value / 10 > median;
+            }
         }
         let mut counts = std::collections::HashMap::new();
         for value in &column {
@@ -170,6 +180,15 @@ mod tests {
             .collect();
         let (out, _) = summarize(&exits).unwrap();
         assert!(out.contains("worker 12 exited with code 1\n"), "{out}");
+        let latency: String = (0..30)
+            .map(|i| format!("req {i} took {} ms\n", if i == 20 { 9000 } else { 10 + i }))
+            .collect();
+        assert!(
+            summarize(&latency)
+                .unwrap()
+                .0
+                .contains("req 20 took 9000 ms\n")
+        );
         // Alternating categories never fold away the minority value.
         let mixed: String = (0..12)
             .map(|i| format!("GET /a/{i} {}\n", if i % 2 == 0 { 200 } else { 304 }))
