@@ -33,7 +33,7 @@ const handlers = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => {
 }));
 child.once('error', (error) => {
   fail(`damaged platform package: cannot execute ${packageName}/bin/tessbit (${error.code}).`,
-    'A normal npm install may leave this damaged package unchanged.\nFrom the project with package.json and a matching package-lock.json, run: npm ci --ignore-scripts --include=optional\nThis replaces all of node_modules, not just tessbit. Every locked dependency must be available from its registry, cache, or local archive.\nAdd --offline only when every locked dependency is cached or its local archive is accessible; otherwise npm may report ENOTCACHED.\nWithout a matching lockfile, restore the project lockfile or reinstall the project dependencies from their original sources.');
+    'A normal npm install may leave this damaged package unchanged.\nFrom the project with package.json and a matching package-lock.json, run: npm ci --ignore-scripts --include=optional\nThis replaces all of node_modules, not just tessbit. Every dependency needed for this locked install must be available from its registry, cache, or local archive.\nAdd --offline only when every needed dependency is cached or its local archive is accessible; otherwise npm may report ENOTCACHED.\nWithout a matching lockfile, restore the project lockfile or reinstall the project dependencies from their original sources.');
 });
 child.once('close', (status, signal) => {
   for (const [name, handler] of handlers) process.removeListener(name, handler);

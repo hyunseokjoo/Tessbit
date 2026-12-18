@@ -44,7 +44,7 @@ npm ci --ignore-scripts --include=optional
 packages and local edits there. It requires a lockfile that matches the manifest
 and the target platform dependencies. Restore or generate that lockfile from the
 project's declared dependencies first if it is absent or out of sync.
-Every dependency in the lockfile must be accessible through its registry, npm
+Every dependency needed for this OS/CPU must be accessible through its registry, npm
 cache, or referenced local archive. `--ignore-scripts` is sufficient for Tessbit;
 other project dependencies that need install scripts may need their usual setup.
 
@@ -57,7 +57,7 @@ npm ci --offline --ignore-scripts --include=optional
 ./node_modules/.bin/tessbit --version
 ```
 
-Add `--offline` only when **every** locked dependency is cached or available as a
+Add `--offline` only when **every needed** locked dependency is cached or available as a
 local archive. It does not retrieve missing packages and may fail `ENOTCACHED`.
 
 ## Local archives
