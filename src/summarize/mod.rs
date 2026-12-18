@@ -1,4 +1,5 @@
 //! Explicit summaries for a human or agent. The full input must be recoverable.
+mod pytest;
 mod rust;
 
 use std::{
@@ -11,6 +12,7 @@ const LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Debug, PartialEq)]
 pub enum Kind {
     CargoTest,
+    Pytest,
     Diff,
 }
 
@@ -18,6 +20,7 @@ impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "cargo-test" => Some(Self::CargoTest),
+            "pytest" => Some(Self::Pytest),
             "diff" => Some(Self::Diff),
             _ => None,
         }
@@ -26,6 +29,7 @@ impl Kind {
     fn summarize(self, text: &str) -> Option<(String, usize)> {
         match self {
             Self::CargoTest => rust::tests(text),
+            Self::Pytest => pytest::summarize(text),
             Self::Diff => tessbit::diff_summary(text),
         }
     }

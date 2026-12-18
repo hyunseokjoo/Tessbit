@@ -3,6 +3,7 @@ mod engine;
 mod json;
 mod logs;
 mod matches;
+mod paths;
 mod spool;
 
 pub use diff::summary as diff_summary;
@@ -32,6 +33,7 @@ pub enum Mode {
     Logs,
     Json,
     Matches,
+    Paths,
     Diff,
 }
 
@@ -42,6 +44,7 @@ impl Mode {
             Self::Logs => "logs",
             Self::Json => "json",
             Self::Matches => "matches",
+            Self::Paths => "paths",
             Self::Diff => "diff",
         }
     }
@@ -85,6 +88,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Logs => &[&LogBit],
         Mode::Json => &[&JsonBit],
         Mode::Matches => &[&matches::MatchesBit],
+        Mode::Paths => &[&paths::PathsBit],
         Mode::Diff => &[&diff::DiffBit],
     }
 }

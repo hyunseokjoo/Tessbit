@@ -53,7 +53,7 @@ def cases():
         yield Case("search", name, matches, name, checks, "matches")
     paths = [f"{prefix}panels/shortcut_{i:02}.rs" for i in range(40)]
     yield Case("paths", "find", "\n".join(paths)+"\n", "find",
-               facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"))
+               facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"), "paths")
     names = [f"panel_{i:02}.rs" for i in range(32)]
     yield Case("paths", "ls", "\n".join(names)+"\n", "@ls",
                facts(first=names[0], middle=names[16], last=names[-1]))
@@ -101,7 +101,7 @@ def cases():
               "================= 1 failed, 30 passed, 2 warnings in 0.20s =================\n")
     yield Case("python", "pytest", pytest, "pytest",
                facts(failure="test_empty", location="tests/test_api.py:42", error="missing uid",
-                     passed="30 passed", failed="1 failed", warnings="2 warnings"), "logs", 1)
+                     passed="30 passed", failed="1 failed", warnings="2 warnings"), "summary:pytest", 1)
     vitest = (" RUN  v3.0.0\n" + "".join(f" ✓ src/tab{i}.test.ts (2 tests) 4ms\n" for i in range(25))
               + " ❯ src/panel.test.ts (1 test | 1 failed) 12ms\n"
               " FAIL  src/panel.test.ts > panel > rejects missing key\n"
