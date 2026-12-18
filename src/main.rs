@@ -82,7 +82,9 @@ fn run(command: Command) -> Result<()> {
                     Ok(reference) => {
                         let filtered = tessbit::filter(mode, &input[..], &mut out)?;
                         out.flush()?;
-                        eprintln!("tessbit: stored original {reference}");
+                        eprintln!(
+                            "tessbit: original stored; restore with: tessbit recall {reference}"
+                        );
                         filtered
                     }
                     // Fail open with the complete original; nothing was stored or recorded.
@@ -103,6 +105,7 @@ fn run(command: Command) -> Result<()> {
                 );
             }
         }
+        Command::Recall(reference) => out.write_all(&block_on(workspace()?.recall(&reference))?)?,
         Command::Stats { daily, json } => {
             let report = block_on(workspace()?.stats(daily))?;
             if json {
@@ -154,7 +157,7 @@ fn run(command: Command) -> Result<()> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] [--store] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
