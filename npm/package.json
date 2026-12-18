@@ -1,0 +1,18 @@
+{
+  "name": "tessbit",
+  "version": "0.1.0",
+  "description": "The Tessbit Rust CLI, with a platform-selected executable",
+  "license": "UNLICENSED",
+  "repository": { "type": "git", "url": "https://github.com/hyunseokjoo/Tessbit.git", "directory": "npm" },
+  "bin": { "tessbit": "bin/tessbit.cjs" },
+  "files": ["bin/tessbit.cjs"],
+  "engines": { "node": ">=18" },
+  "optionalDependencies": {
+    "tessbit-darwin-arm64": "0.1.0",
+    "tessbit-linux-x64": "0.1.0"
+  },
+  "scripts": {
+    "test": "node --test test/launcher.test.cjs",
+    "test:integration": "node --test test/install.test.mjs"
+  }
+}

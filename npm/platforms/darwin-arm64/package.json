@@ -1,0 +1,9 @@
+{
+  "name": "tessbit-darwin-arm64",
+  "version": "0.1.0",
+  "description": "Tessbit executable for macOS arm64",
+  "license": "UNLICENSED",
+  "os": ["darwin"],
+  "cpu": ["arm64"],
+  "files": ["bin/tessbit"]
+}
