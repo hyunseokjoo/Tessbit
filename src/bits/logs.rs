@@ -1,7 +1,26 @@
 use std::io::{self, Write};
 
 mod large;
-pub(super) use large::filter as large;
+/// Consecutive duplicate log lines, preserving line endings and byte size.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LogBit;
+
+impl super::Bit for LogBit {
+    fn filter(&self, input: &[u8], mut output: &mut dyn Write) -> io::Result<()> {
+        match std::str::from_utf8(input) {
+            Ok(text) => {
+                write_runs(text, &mut output)?;
+            }
+            Err(_) => output.write_all(input)?,
+        }
+        Ok(())
+    }
+
+    fn filter_large(&self, input: &mut dyn io::Read, mut output: &mut dyn Write) -> io::Result<()> {
+        large::filter(input, &mut output)?;
+        Ok(())
+    }
+}
 
 fn split_line(line: &str) -> (&str, &str) {
     if let Some(body) = line.strip_suffix("\r\n") {

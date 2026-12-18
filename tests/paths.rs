@@ -1,9 +1,11 @@
-//! This source-linked suite runs before the shared mode registry is integrated.
 //! The independent decoder is deliberately separate from the encoder.
 use tessbit::count_tokens;
 
-#[path = "../src/bits/paths.rs"]
-mod paths;
+fn compact(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    tessbit::filter(tessbit::Mode::Paths, input.as_bytes(), &mut out).unwrap();
+    out
+}
 
 fn restore(encoded: &[u8]) -> Vec<u8> {
     let text = std::str::from_utf8(encoded).unwrap();
@@ -38,9 +40,9 @@ fn restore(encoded: &[u8]) -> Vec<u8> {
 }
 
 fn round_trip(input: &str) -> String {
-    let output = paths::compact(input);
+    let output = compact(input);
     assert_ne!(
-        output.as_ref(),
+        output,
         input.as_bytes(),
         "fixture must exercise compression"
     );
@@ -48,7 +50,7 @@ fn round_trip(input: &str) -> String {
     assert!(
         count_tokens(std::str::from_utf8(&output).unwrap()).unwrap() < count_tokens(input).unwrap()
     );
-    String::from_utf8(output.into_owned()).unwrap()
+    String::from_utf8(output).unwrap()
 }
 
 #[test]
@@ -141,11 +143,7 @@ fn paths_nul_ansi_ls_ambiguous_and_no_gain_pass_byte_for_byte() {
         "a/b",
         "a/b\n",
     ] {
-        assert_eq!(
-            paths::compact(input).as_ref(),
-            input.as_bytes(),
-            "{input:?}"
-        );
+        assert_eq!(compact(input), input.as_bytes(), "{input:?}");
     }
 }
 
@@ -178,7 +176,7 @@ fn paths_byte_savings_without_token_savings_pass_through() {
         "@paths/1\n/long/project/packages/editor/preferences/group_0/{\nname_0.rs\nname_1.rs\n}";
     assert!(candidate.len() < input.len());
     assert!(count_tokens(candidate).unwrap() >= count_tokens(input).unwrap());
-    assert_eq!(paths::compact(input).as_ref(), input.as_bytes());
+    assert_eq!(compact(input), input.as_bytes());
 }
 
 #[test]

@@ -4,7 +4,10 @@ mod metrics;
 mod store;
 mod tokens;
 
-pub use bits::{ByteCounts, Filtered, Mode, filter, filter_with_counter};
+pub use bits::{
+    Bit, ByteCounts, FilterEngine, Filtered, JsonBit, LogBit, Mode, OutputGuard, filter,
+    filter_with_counter,
+};
 pub use metrics::{
     FilterStats, InputDetails, MeasurementStats, OptimizationStats, Report, ResponseUsage,
     TokenStats, Usage, UsageStats,

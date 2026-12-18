@@ -90,7 +90,7 @@ def cases():
             "0 filtered out; finished in 0.01s\n")
     yield Case("rust", "cargo-test", rust, "cargo-test",
                facts(failure="panel::test_bounds", location="src/panel.rs:72:5",
-                     assertion="max < 8", passed="40 passed", failed="1 failed"), "logs", 101)
+                     assertion="max < 8", passed="40 passed", failed="1 failed"), "summary:cargo-test", 101)
     pytest = ("============================= test session starts ==============================\n"
               "collected 31 items\n\n"
               + "".join(f"tests/test_api.py::test_param[{i}] PASSED\n" for i in range(30))

@@ -34,7 +34,11 @@ def prepare(case, directory, tessbit, rtk):
     raw = case.raw.encode()
     path = directory / ("input.json" if case.rtk == "@json" else "input.ts")
     path.write_bytes(raw)
-    commands = {"tessbit": ([tessbit, "filter", "--mode", case.mode], raw)}
+    if case.mode.startswith("summary:"):
+        argv = [tessbit, "summarize", case.mode.removeprefix("summary:"), "--keep", "full.log"]
+    else:
+        argv = [tessbit, "filter", "--mode", case.mode]
+    commands = {"tessbit": (argv, raw)}
     if case.rtk == "@ls":
         listing = directory / "listing"
         listing.mkdir()
@@ -52,6 +56,21 @@ def prepare(case, directory, tessbit, rtk):
 
 
 def execute(argv, data, cwd, env):
+    if argv[-2:] == ["--keep", "full.log"]:
+        # Every timed process must incur the write and sync. Verify recovery
+        # outside the timer, including when the command is wrapped by Bash.
+        with tempfile.TemporaryDirectory(dir=cwd) as tmp:
+            result = invoke(argv, data, tmp, env)
+            if result[0] != data:
+                original = Path(tmp) / "full.log"
+                if (not result[0].endswith(b" omitted | cat -- full.log]\n")
+                        or original.read_bytes() != data):
+                    raise ValueError("summary is not recoverable")
+            return result
+    return invoke(argv, data, cwd, env)
+
+
+def invoke(argv, data, cwd, env):
     start = time.perf_counter_ns()
     proc = subprocess.run(argv, input=data, cwd=cwd, env=env, capture_output=True, timeout=30)
     elapsed = (time.perf_counter_ns() - start) / 1e6

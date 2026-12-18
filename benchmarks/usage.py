@@ -228,7 +228,8 @@ def read_overlap(value, spans):
     return len(lines), covered
 
 
-def profile(home, measure, until=None):
+def profile(home, measure, until=None, candidates=None):
+    candidates = candidates or {}
     report = {}
     for provider, folder in (("claude", ".claude/projects"), ("codex", ".codex/sessions")):
         seen = set()
@@ -247,11 +248,18 @@ def profile(home, measure, until=None):
                         if label in ("cat", "sed", "head", "tail"):
                             lines_read, overlap = read_overlap(value, spans)
                             row.update(lines=lines_read, overlap=overlap)
-                        size = measure(value, route(label, compound, value))
+                        selected = candidates.get(label) if focused else None
+                        size = measure(value, selected or route(label, compound, value))
                         if size is None:
                             row["unmeasured"] += 1
+                            if selected:
+                                row["candidate_unmeasured"] += 1
                             continue
                         before, after = size
+                        if selected:
+                            row.update(candidate_calls=1, candidate_tokens=before,
+                                       candidate_saved=before-after, reduced=int(after < before),
+                                       expanded=int(after > before), unchanged=int(after == before))
                         digest = (label, hashlib.sha256(raw).digest())
                         row.update(tokens=before, saved=before-after,
                                    focused_tokens=before if focused else 0,

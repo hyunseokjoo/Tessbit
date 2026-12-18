@@ -9,6 +9,19 @@
 //! pass through. All validation and token counting happen before returning data.
 
 use std::borrow::Cow;
+use std::io::{self, Write};
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PathsBit;
+
+impl super::Bit for PathsBit {
+    fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+        match std::str::from_utf8(input) {
+            Ok(text) => output.write_all(&compact(text)),
+            Err(_) => output.write_all(input),
+        }
+    }
+}
 
 const HEADER: &str = "@paths/1\n";
 
