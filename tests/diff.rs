@@ -6,6 +6,11 @@ fn compact(input: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
+// `summarize diff` display: context runs become `=N`.
+fn summary(input: &str) -> String {
+    tessbit::diff_summary(input).unwrap().0
+}
+
 fn git_file(name: &str, body: &str) -> String {
     format!(
         "diff --git a/{name} b/{name}\nindex 9ac712a..bf544b2 100644\n--- a/{name}\n+++ b/{name}\n{body}"
@@ -53,7 +58,7 @@ fn diff_two_hunks_keep_full_headers_and_count_context_separately() {
         "src/panel.rs",
         "@@ -4,3 +4,3 @@ fn setup() {\n long leading context();\n-old\n+new\n long trailing context();\n@@ -82,2 +82,2 @@ fn close() {\n long second context();\n-old2\n+new2\n",
     );
-    let output = compact(&input);
+    let output = summary(&input);
     assert!(output.contains("@@ -4,3 +4,3 @@ fn setup() {\n"));
     assert!(output.contains("@@ -82,2 +82,2 @@ fn close() {\n"));
     assert_eq!(output.matches("=1\n").count(), 3);
@@ -72,7 +77,7 @@ fn diff_corpus_93_preserves_both_complete_hunks_and_all_changes() {
         "@@ -82,7 +82,7 @@ fn close() {\n     stop();\n     check();\n     flush();\n",
         "-    timeout(90);\n+    timeout(120);\n     wait();\n     reset();\n }\n",
     );
-    let output = compact(input);
+    let output = summary(input);
     assert_eq!(input.len(), 384);
     for required in [
         "--- a/src/panel.rs\n+++ b/src/panel.rs\n",
@@ -84,7 +89,13 @@ fn diff_corpus_93_preserves_both_complete_hunks_and_all_changes() {
     }
     assert_eq!(changes(&output), changes(input));
     assert_eq!(output.matches("=3\n").count(), 4);
+    assert_eq!(tessbit::diff_summary(input).unwrap().1, 12);
     assert!(count_tokens(&output).unwrap() <= count_tokens(input).unwrap());
+    // The filter Bit is lossless: only the redundant git header goes.
+    assert_eq!(
+        compact(input),
+        input.replacen("diff --git a/src/panel.rs b/src/panel.rs\n", "", 1)
+    );
 }
 
 #[test]
@@ -129,7 +140,7 @@ fn diff_context_with_no_newline_marker_is_kept_with_its_line() {
 #[test]
 fn diff_plain_unified_input_keeps_both_path_headers() {
     let input = "--- src/panel.rs\n+++ src/panel.rs\n@@ -1,3 +1,3 @@ section\n a very long leading context line();\n-old\n+new\n a very long trailing context line();\n";
-    let output = compact(input);
+    let output = summary(input);
     assert_eq!(
         output,
         "--- src/panel.rs\n+++ src/panel.rs\n@@ -1,3 +1,3 @@ section\n=1\n-old\n+new\n=1\n"
@@ -140,7 +151,7 @@ fn diff_plain_unified_input_keeps_both_path_headers() {
 fn diff_plain_git_paths_and_repeated_file_sections_are_preserved() {
     let body = "@@ -1,2 +1,2 @@\n a very long unchanged context line();\n-old\n+new\n";
     let input = format!("--- a/file\n+++ b/file\n{body}--- a/file\n+++ b/file\n{body}");
-    let output = compact(&input);
+    let output = summary(&input);
     assert_ne!(input, output);
     assert_eq!(output.matches("--- a/file\n+++ b/file\n").count(), 2);
     assert_eq!(output.matches("@@ -1,2 +1,2 @@\n").count(), 2);
@@ -389,4 +400,43 @@ fn diff_short_input_and_second_compaction_are_byte_exact() {
     let output = compact(&input);
     assert_ne!(input, output);
     unchanged(&output);
+}
+
+#[cfg(unix)]
+#[test]
+fn summarize_diff_keeps_the_original_and_prints_a_recovery_line() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("tessbit-diff-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let context: String = (0..8)
+        .map(|i| format!(" unchanged line {i}();\n"))
+        .collect();
+    let input = git_file(
+        "src/panel.rs",
+        &format!("@@ -1,9 +1,9 @@\n{context}-old\n+new\n"),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        .args(["summarize", "diff", "--keep", "full.log"])
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let original = std::fs::read(dir.join("full.log")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(original, input.as_bytes());
+    assert_eq!(
+        out,
+        "index 9ac712a..bf544b2 100644\n--- a/src/panel.rs\n+++ b/src/panel.rs\n\
+         @@ -1,9 +1,9 @@\n=8\n-old\n+new\n[8 omitted | cat -- full.log]\n"
+    );
 }

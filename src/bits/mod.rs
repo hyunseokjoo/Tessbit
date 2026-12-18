@@ -5,6 +5,7 @@ mod logs;
 mod matches;
 mod spool;
 
+pub use diff::summary as diff_summary;
 pub use engine::FilterEngine;
 pub use json::JsonBit;
 pub use logs::LogBit;

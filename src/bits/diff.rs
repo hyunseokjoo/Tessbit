@@ -1,6 +1,7 @@
-//! Conservative display compaction for an explicitly selected diff Bit.
-//! This output is a reading aid, not a patch. Registration belongs to the caller.
-//! In this display, `=N` means N unchanged context lines were omitted.
+//! Conservative display compaction for unified diffs. Output is a reading aid,
+//! not a patch. The `diff` Bit only drops redundant `diff --git` headers and is
+//! lossless. `summary` also folds unchanged context runs into `=N` (N lines
+//! omitted); its caller must keep the original and print a recovery reference.
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -23,14 +24,10 @@ const NO_NEWLINE: &str = "\\ No newline at end of file";
 /// Unrecognized metadata, incomplete hunks and unmeasurable savings pass through.
 pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     let original = Cow::Borrowed(text.as_bytes());
-    if text.len() > MAX_INPUT
-        || text
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\t')
-    {
+    if unsupported(text) {
         return original;
     }
-    let Some(candidate) = parse(text) else {
+    let Some(candidate) = parse(text, false, &mut 0) else {
         return original;
     };
     if candidate.len() >= text.len() || crate::tokens::check_token_spans(text, &candidate).is_err()
@@ -46,7 +43,24 @@ pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     }
 }
 
-fn parse(text: &str) -> Option<String> {
+/// `(display, omitted context lines)`, or None when the diff is not fully valid.
+pub fn summary(text: &str) -> Option<(String, usize)> {
+    let mut omitted = 0;
+    if unsupported(text) {
+        return None;
+    }
+    let display = parse(text, true, &mut omitted)?;
+    Some((display, omitted))
+}
+
+fn unsupported(text: &str) -> bool {
+    text.len() > MAX_INPUT
+        || text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+fn parse(text: &str, fold: bool, omitted: &mut usize) -> Option<String> {
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     let mut at = 0;
     let mut out = String::with_capacity(text.len());
@@ -54,7 +68,9 @@ fn parse(text: &str) -> Option<String> {
     while at < lines.len() {
         let start = at;
         let mut section = String::new();
-        if file(&lines, &mut at, &mut section).is_some() {
+        let mut section_omitted = 0;
+        if file(&lines, &mut at, &mut section, fold, &mut section_omitted).is_some() {
+            *omitted += section_omitted;
             out.push_str(&section);
             compacted = true;
             continue;
@@ -78,7 +94,13 @@ fn parse(text: &str) -> Option<String> {
 }
 
 /// One complete file section, or None if any part is unsupported.
-fn file(lines: &[&str], at: &mut usize, out: &mut String) -> Option<()> {
+fn file(
+    lines: &[&str],
+    at: &mut usize,
+    out: &mut String,
+    fold: bool,
+    omitted: &mut usize,
+) -> Option<()> {
     let git = lines[*at].starts_with("diff --git ");
     let header = if git {
         let header = lines[*at];
@@ -179,7 +201,7 @@ fn file(lines: &[&str], at: &mut usize, out: &mut String) -> Option<()> {
         ];
         out.push_str(header);
         *at += 1;
-        hunk(lines, at, counts, &mut closed, out)?;
+        hunk(lines, at, counts, &mut closed, out, fold, omitted)?;
         hunks += 1;
     }
     (hunks > 0).then_some(())
@@ -262,6 +284,8 @@ fn hunk(
     mut remaining: [usize; 2],
     closed: &mut [bool; 2],
     out: &mut String,
+    fold: bool,
+    omitted: &mut usize,
 ) -> Option<()> {
     let mut context = 0;
     let mut changed = false;
@@ -286,10 +310,10 @@ fn hunk(
         let marker = lines
             .get(*at)
             .filter(|line| line.strip_suffix('\n').unwrap_or(line) == NO_NEWLINE);
-        if consumed == [1, 1] && marker.is_none() {
+        if fold && consumed == [1, 1] && marker.is_none() {
             context += 1;
         } else {
-            flush_context(&mut context, out);
+            flush_context(&mut context, out, omitted);
             out.push_str(line);
             changed |= consumed != [1, 1];
         }
@@ -308,13 +332,14 @@ fn hunk(
             *at += 1;
         }
     }
-    flush_context(&mut context, out);
+    flush_context(&mut context, out, omitted);
     changed.then_some(())
 }
 
-fn flush_context(count: &mut usize, out: &mut String) {
+fn flush_context(count: &mut usize, out: &mut String, omitted: &mut usize) {
     if *count > 0 {
         out.push_str(&format!("={count}\n"));
+        *omitted += *count;
         *count = 0;
     }
 }
