@@ -47,7 +47,75 @@ advisory database (requires network access):
 cargo audit --file Cargo.lock
 ```
 
-### Performance
+### Offline filter evaluation
+
+Run the fixed synthetic examples without models, credentials, or a Tessbit database:
+
+```sh
+cargo run --locked --offline --example filter_eval > /tmp/filter-eval.json
+cargo run --locked --offline --example filter_eval -- --negative-control > /tmp/filter-eval-control.json
+```
+
+Build dependencies must already be cached for `--offline`. The first command exits
+with status 0. The negative control exits with status 1 and reports
+`connection_error` in `missing_required_ids`. It deliberately replaces the real
+`E_CONN_042` code in the logs output with `[removed]` after filtering. The pass
+output still contains that code. This corruption is outside the filter timer.
+Unknown arguments and execution errors exit with status 2.
+
+The fixed example table in [examples/filter_eval.rs](examples/filter_eval.rs)
+contains each ID, complete input, designated mode, exact expected output, and
+required `(ID, string)` pairs. Each example runs both `pass` and its designated mode:
+
+| Example ID | Input | Designated mode | Required `(ID, string)` pairs |
+| --- | --- | --- | --- |
+| `repeated_logs` | Three identical retries, then an error | `logs` | `connection_error`: `E_CONN_042`; `retry`: `retrying connection` |
+| `timestamp_logs` | Two retries with different timestamps, then an error | `logs` | `first_time`: `2026-01-01T00:00:01Z`; `second_time`: `2026-01-01T00:00:02Z`; `timeout_error`: `E_TIMEOUT_504` |
+| `json` | Indented JSON with string spaces and an exponent literal | `json` | `message`: `keep this space`; `auth_error`: `E_AUTH_401`; `number_literal`: `1.00E-2` |
+| `rust_tests` | One passing test, one failing test, panic location, and summary | `logs` | `passing_test`: `test tests::happy ... ok`; `failing_test`: `test tests::broken ... FAILED`; `assertion_error`: `E_ASSERT_007`; `source_location`: `src/lib.rs:8:5`; `summary`: `1 passed; 1 failed` |
+| `code` | Rust code with indentation and a double space inside a string | `logs` | `code_exact`: the entire original code including its final newline |
+
+The JSON report has `schema_version`, `tokenizer`, `tokenizer_version`, and
+`results`. Each result contains the example ID, mode, actual final `output`,
+`negative_control`, `tokens`, `missing_required_ids`, `matches_expected_output`,
+and `timing`. Token counts use the existing embedded `o200k_base` tokenizer from
+`tiktoken-rs 0.12.1` on the whole input and actual final output separately,
+including pass output. No tokenizer download or runtime external call occurs.
+
+`tokens.status = "measured"` supplies `input_tokens`, `output_tokens`, and
+`saved_tokens = input_tokens - output_tokens`. An increase is negative savings.
+`tokens.status = "unmeasured"` supplies a reason and omits numeric counts and
+savings. A counting failure never becomes zero savings or a successful check.
+
+`timing` contains 100 repetitions, unit `ns`, and nearest-rank `p50` and `p95`.
+Each sample times only the existing filter call with internal token counting
+disabled. Its buffering, validation, pre-token span check, and writes remain
+inside the call. Buffer reset, final-output tokenization, preservation checks,
+control corruption, JSON serialization, and process startup are outside it.
+There is no timing threshold. Tiny inputs and host load can dominate timings;
+these samples do not establish a performance advantage.
+
+Status 0 means that these synthetic checks match the exact expected outputs,
+preserve all required strings, and have measured counts. String preservation
+alone does not establish task success. Token savings do not estimate cost or
+change policy. Adoption also needs task success, retrieval behavior, actual
+cost, missing information, and latency evidence from separate evaluations.
+
+Run the example module tests and CLI integration tests explicitly:
+
+```sh
+cargo test --locked --offline --example filter_eval
+cargo test --locked --offline --test filter_eval
+```
+
+The CLI tests build the example offline, then run it twice with a cleared
+environment and temporary home and working directories. They compare every JSON
+field except `timing.p50` and `timing.p95`, verify exit codes, and check database
+and history sentinels for writes. On macOS, the child also runs in an OS sandbox
+that denies network access, process creation, and all reads and writes under
+those temporary home and working directories.
+
+### Filter benchmarks
 
 Criterion compares each transforming filter with passthrough on the same input,
 reporting processing latency and byte throughput.
