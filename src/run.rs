@@ -68,11 +68,17 @@ fn execute<W: Write>(
     process_stdout: impl FnOnce(ChildStdout, W) -> Result<()>,
 ) -> Result<i32> {
     // No shell command string, retry, or second invocation is constructed.
+    #[cfg(unix)]
+    forward::install();
     let mut child = match command.stdout(Stdio::piped()).spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(127),
+        // Match the shell: found but not executable.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(126),
         Err(error) => return Err(error.into()),
     };
+    #[cfg(unix)]
+    forward::to(child.id());
     let stdout = child.stdout.take().expect("stdout was piped");
     // Drain stdout while the child runs. stderr never shares this pipe.
     if let Err(error) = process_stdout(stdout, output) {
@@ -83,6 +89,55 @@ fn execute<W: Write>(
         return Err(error);
     }
     Ok(exit_code(child.wait()?))
+}
+
+/// Termination signals go to the child instead of killing tessbit, so the
+/// child's output still reaches EOF, gets filtered, and is delivered.
+// ponytail: forwards to the child pid only. A grandchild the child leaves behind
+// can keep stdout open until it exits; a process group would fix that but would
+// also take the child off the terminal's foreground group.
+#[cfg(unix)]
+mod forward {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static CHILD: AtomicI32 = AtomicI32::new(0);
+    static PENDING: AtomicI32 = AtomicI32::new(0);
+    const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+    extern "C" fn handle(signal: libc::c_int) {
+        // Only atomics and kill(2): both are async-signal-safe.
+        match CHILD.load(Ordering::SeqCst) {
+            0 => PENDING.store(signal, Ordering::SeqCst),
+            pid => unsafe {
+                libc::kill(pid, signal);
+            },
+        }
+    }
+
+    pub(super) fn install() {
+        for signal in SIGNALS {
+            // SAFETY: installs a handler that only touches atomics and calls kill.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = handle as extern "C" fn(libc::c_int) as usize;
+                action.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut action.sa_mask);
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
+
+    pub(super) fn to(pid: u32) {
+        let pid = pid as i32;
+        CHILD.store(pid, Ordering::SeqCst);
+        // A signal that arrived before the spawn finished is delivered now.
+        let signal = PENDING.swap(0, Ordering::SeqCst);
+        if signal != 0 {
+            unsafe {
+                libc::kill(pid, signal);
+            }
+        }
+    }
 }
 
 fn exit_code(status: ExitStatus) -> i32 {

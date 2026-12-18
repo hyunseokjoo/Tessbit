@@ -242,3 +242,58 @@ fn corrupt_database_still_delivers_child_output_and_exit_code() {
         "{stderr}"
     );
 }
+
+#[test]
+fn termination_signal_still_delivers_filtered_output_and_child_status() {
+    let sandbox = Sandbox::new();
+    let marker = sandbox.root.join("executions");
+    let program =
+        sandbox.script("printf 'first\\nfirst\\n'\n: > \"$TB_RUN_MARKER\"\nexec sleep 30");
+    for signal in ["TERM", "INT", "HUP"] {
+        let _ = fs::remove_file(&marker);
+        let child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+            .args([OsStr::new("run"), OsStr::new("--"), program.as_os_str()])
+            .env_clear()
+            .env("HOME", &sandbox.home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TB_RUN_MARKER", &marker)
+            .current_dir(&sandbox.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !marker.exists() {
+            assert!(std::time::Instant::now() < deadline, "child never started");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let kill = Command::new("kill")
+            .args([format!("-{signal}"), child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(kill.success());
+        let output = child.wait_with_output().unwrap();
+        let number = match signal {
+            "TERM" => 15,
+            "INT" => 2,
+            _ => 1,
+        };
+        assert_eq!(
+            output.status.code(),
+            Some(128 + number),
+            "{signal}: {output:?}"
+        );
+        assert_eq!(output.stdout, "first ×2\n".as_bytes(), "{signal}");
+    }
+}
+
+#[test]
+fn non_executable_program_returns_126() {
+    let sandbox = Sandbox::new();
+    let program = sandbox.script("echo never");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = sandbox.run(&program, &[], b"");
+    assert_eq!(output.status.code(), Some(126), "{output:?}");
+    assert!(output.stdout.is_empty());
+}
