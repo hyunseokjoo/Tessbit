@@ -121,8 +121,9 @@ client explicitly sets `redirect::Policy::none()`, `retry::never()` and
 environment variables nor a `Location` header can supply a second destination.
 Configured paths that the HTTP URL parser would normalize (literal or encoded
 dot segments) are refused before I/O, rather than silently changing the target.
-Connect timeout is five seconds; the whole upstream exchange has a 30-second
-timeout. Certificate-chain and hostname verification remain enabled.
+Connect timeout is five seconds; the whole upstream exchange has a 600-second
+timeout, because non-streaming model calls can run for minutes and a premature
+502 would make client SDKs retry an already billed request. Certificate-chain and hostname verification remain enabled.
 
 Gateway refuses every 300–399 response and returns a fixed `502 Bad Gateway`.
 Transport failures and an absent provider also return that fixed response.

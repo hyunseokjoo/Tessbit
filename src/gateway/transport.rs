@@ -4,15 +4,20 @@ use std::time::Duration;
 
 pub(crate) struct Transport(Client);
 
+// Non-streaming model calls can run for minutes (Anthropic allows 10). A shorter
+// limit returns 502 after the provider has done and billed the work, and client
+// SDKs retry 502, so one prompt would be billed twice.
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(600);
+
 impl Transport {
     pub(crate) fn new() -> Result<Self, ProviderError> {
-        Self::builder()
+        Self::builder(UPSTREAM_TIMEOUT)
             .build()
             .map(Self)
             .map_err(|_| ProviderError::Transport)
     }
 
-    fn builder() -> reqwest::blocking::ClientBuilder {
+    fn builder(total: Duration) -> reqwest::blocking::ClientBuilder {
         Client::builder()
             .redirect(redirect::Policy::none())
             .retry(retry::never())
@@ -20,7 +25,7 @@ impl Transport {
             .http1_only()
             .pool_max_idle_per_host(0)
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(30))
+            .timeout(total)
             .no_gzip()
             .no_brotli()
             .no_deflate()

@@ -133,7 +133,7 @@ fn actual_tls_transport_verifies_certificate_chain_and_hostname() {
             ))
             .unwrap();
             Transport(
-                Transport::builder()
+                Transport::builder(UPSTREAM_TIMEOUT)
                     .add_root_certificate(root)
                     .build()
                     .unwrap(),
@@ -166,5 +166,46 @@ fn actual_tls_transport_verifies_certificate_chain_and_hostname() {
             assert_eq!(result, Err(ProviderError::Transport));
         }
         mock.finish();
+    }
+}
+
+#[test]
+fn slow_upstream_relays_within_the_total_limit_and_fails_past_it() {
+    use std::io::{Read, Write};
+    assert!(UPSTREAM_TIMEOUT >= Duration::from_secs(600));
+    // Shortened limits: the first stands in for the new limit, the second for the old one.
+    for (limit, relays) in [
+        (Duration::from_secs(5), true),
+        (Duration::from_millis(300), false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            thread::sleep(Duration::from_millis(1200));
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        let transport = Transport(Transport::builder(limit).build().unwrap());
+        let provider =
+            ModelProvider::new(&format!("http://{address}/fixed"), "synthetic-TB27-token").unwrap();
+        let prepared = provider
+            .prepare(b"POST /local HTTP/1.1\r\nHost: localhost\r\n\r\n{\"stream\":false}")
+            .unwrap();
+        let result = prepared.send_once(|prepared| transport.exchange(prepared));
+        if relays {
+            assert_eq!(
+                result.unwrap(),
+                ProviderResponse {
+                    status: 200,
+                    body: b"ok".to_vec()
+                }
+            );
+        } else {
+            assert_eq!(result, Err(ProviderError::Transport));
+        }
+        server.join().unwrap();
     }
 }
