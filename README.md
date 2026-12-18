@@ -123,9 +123,14 @@ continue to use scope IDs.
 
 ## Filter statistics
 
-After `init`, each successful filter records the mode, UTC timestamp, and byte counts.
-The database omits commands and input text. A database error can produce a warning
-on stderr without changing the filter result.
+After `init`, each successful filter records the mode, UTC timestamp, byte counts
+and token measurement in one transaction. A measurement contains the tokenizer
+name, version and counts, or a reason the counts were unavailable. The Rust API
+returns counts from `filter_with_counter` to its caller but records `custom_counter`
+instead of attributing those counts to the built-in tokenizer.
+
+The database omits commands, input and output text, and counter error details.
+A database error can produce a warning on stderr without changing the filter result.
 
 - `tessbit stats` shows totals by mode. Savings equal total bytes saved divided by total input bytes.
 - `tessbit stats --daily` groups by UTC day and mode.
