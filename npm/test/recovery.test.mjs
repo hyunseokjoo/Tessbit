@@ -140,7 +140,7 @@ test('local archives and a matching lock recover offline with an empty npm cache
   works(path);
 });
 
-test('an empty installed executable fails both commands and the same local archives repair it offline', async () => {
+test('an empty or zeroed installed executable fails both commands and the same local archives repair it offline', async () => {
   const path = project('empty-executable');
   await npm(path, ['install', '--offline', '--include=optional', join(archives, `tessbit-${version}.tgz`), join(archives, `${name}-${version}.tgz`)]);
   const executable = join(path, 'node_modules', name, 'bin/tessbit');
@@ -148,32 +148,35 @@ test('an empty installed executable fails both commands and the same local archi
   const lock = readFileSync(join(path, 'package-lock.json'));
   const mode = statSync(executable).mode;
   assert.ok(mode & 0o111, 'the original binary must be executable');
-  writeFileSync(executable, '');
-  assert.equal(statSync(executable).size, 0);
-  assert.equal(statSync(executable).mode, mode, 'corruption must preserve permissions');
-  for (const args of [['filter', '--mode', 'pass'], ['--version']]) {
-    const broken = spawnSync(command, args, { cwd: path, env: env(path), input: Buffer.from('abc') });
-    assert.ifError(broken.error);
-    assert.equal(broken.status, 1);
-    assert.equal(broken.signal, null);
-    assert.equal(broken.stdout.length, 0);
-    const diagnostic = broken.stderr.toString();
-    assert.match(diagnostic, /damaged platform package/);
-    assert.match(diagnostic, /empty executable/);
-    assert.match(diagnostic, /macOS arm64 and Linux x64/);
-    assert.match(diagnostic, /npm ci --ignore-scripts --include=optional/);
-    assert.match(diagnostic, /all of node_modules/);
-    assert.match(diagnostic, /--offline/);
-    assert.doesNotMatch(diagnostic, /\n\s+at |node:internal|Error: spawn/);
+  // A zeroed executable is the Linux case that exited 0 through the /bin/sh fallback.
+  for (const corrupt of [Buffer.alloc(0), Buffer.alloc(4096)]) {
+    writeFileSync(executable, corrupt);
+    assert.equal(statSync(executable).size, corrupt.length);
+    assert.equal(statSync(executable).mode, mode, 'corruption must preserve permissions');
+    for (const args of [['filter', '--mode', 'pass'], ['--version']]) {
+      const broken = spawnSync(command, args, { cwd: path, env: env(path), input: Buffer.from('abc') });
+      assert.ifError(broken.error);
+      assert.equal(broken.status, 1);
+      assert.equal(broken.signal, null);
+      assert.equal(broken.stdout.length, 0);
+      const diagnostic = broken.stderr.toString();
+      assert.match(diagnostic, /damaged platform package/);
+      assert.match(diagnostic, /not a \S+ executable/);
+      assert.match(diagnostic, /macOS arm64 and Linux x64/);
+      assert.match(diagnostic, /npm ci --ignore-scripts --include=optional/);
+      assert.match(diagnostic, /all of node_modules/);
+      assert.match(diagnostic, /--offline/);
+      assert.doesNotMatch(diagnostic, /\n\s+at |node:internal|Error: spawn/);
+    }
+    await npm(path, ['ci', '--offline', '--ignore-scripts', '--include=optional'], { cache: join(path, 'empty-cache') });
+    assert.deepEqual(readFileSync(join(path, 'package-lock.json')), lock);
+    assert.deepEqual(readFileSync(executable), readFileSync(binary));
+    works(path);
+    const passed = spawnSync(command, ['filter', '--mode', 'pass'], { cwd: path, env: env(path), input: Buffer.from('abc') });
+    assert.ifError(passed.error);
+    assert.equal(passed.status, 0);
+    assert.equal(passed.signal, null);
+    assert.deepEqual(passed.stdout, Buffer.from('abc'));
+    assert.equal(passed.stderr.length, 0);
   }
-  await npm(path, ['ci', '--offline', '--ignore-scripts', '--include=optional'], { cache: join(path, 'empty-cache') });
-  assert.deepEqual(readFileSync(join(path, 'package-lock.json')), lock);
-  assert.deepEqual(readFileSync(executable), readFileSync(binary));
-  works(path);
-  const passed = spawnSync(command, ['filter', '--mode', 'pass'], { cwd: path, env: env(path), input: Buffer.from('abc') });
-  assert.ifError(passed.error);
-  assert.equal(passed.status, 0);
-  assert.equal(passed.signal, null);
-  assert.deepEqual(passed.stdout, Buffer.from('abc'));
-  assert.equal(passed.stderr.length, 0);
 });

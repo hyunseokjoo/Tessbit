@@ -17,7 +17,11 @@ function launch(platform, arch, options = {}) {
   const proc = new EventEmitter();
   const load = (name) => {
     if (name === 'node:path') return require(name);
-    if (name === 'node:fs') return { statSync: () => ({ size: options.size ?? 1 }) };
+    if (name === 'node:fs') return {
+      openSync: () => 3,
+      closeSync: () => {},
+      readSync: (fd, bytes) => Buffer.from(options.header ?? (platform === 'linux' ? '7f454c46' : 'cffaedfe'), 'hex').copy(bytes),
+    };
     if (name === '../package.json') return manifest;
     if (name === 'node:child_process') return {
       spawn(binary, args, opts) {
@@ -39,6 +43,7 @@ function launch(platform, arch, options = {}) {
   try {
     runInNewContext(source, {
       require: load,
+      Buffer,
       console: { error: (line) => { result.stderr += `${line}\n`; } },
       process: Object.assign(proc, {
         platform, arch, argv: ['node', 'tessbit', 'filter', '--mode', 'a b;$(x)', '한글'], pid: 123,
@@ -127,19 +132,23 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   });
 }
 
-test('mocked empty executable fails before spawn with damaged-package recovery', () => {
-  for (const [platform, arch] of [['darwin', 'arm64'], ['linux', 'x64']]) {
-    const result = launch(platform, arch, { size: 0 });
+test('mocked empty, zeroed or foreign executable fails before spawn with damaged-package recovery', () => {
+  for (const [platform, arch, header] of [
+    ['darwin', 'arm64', ''], ['linux', 'x64', ''],
+    ['darwin', 'arm64', '00000000'], ['linux', 'x64', '00000000'],
+    ['darwin', 'arm64', '7f454c46'], ['linux', 'x64', 'cffaedfe'],
+  ]) {
+    const result = launch(platform, arch, { header });
     recovery(result);
     assert.equal(result.spawned, false);
     assert.match(result.stderr, /damaged platform package/);
-    assert.match(result.stderr, /empty executable/);
+    assert.match(result.stderr, new RegExp(`not a ${platform}-${arch} executable`));
     assert.match(result.stderr, /npm ci --ignore-scripts --include=optional/);
   }
 });
 test('mocked synchronous ENOEXEC on a nonempty executable uses asynchronous error recovery', () => {
   const error = Object.assign(new Error('spawn ENOEXEC'), { code: 'ENOEXEC' });
-  const synchronous = launch('darwin', 'arm64', { size: 1, spawnError: error });
+  const synchronous = launch('darwin', 'arm64', { spawnError: error });
   const asynchronous = launch('darwin', 'arm64', { child: { error } });
   recovery(synchronous);
   assert.equal(synchronous.spawned, true);

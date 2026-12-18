@@ -2,11 +2,16 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
-const { statSync } = require('node:fs');
+const { closeSync, openSync, readSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const packages = {
   'darwin-arm64': 'tessbit-darwin-arm64',
   'linux-x64': 'tessbit-linux-x64',
+};
+// Leading bytes of a runnable file: 64-bit Mach-O or universal, ELF, or a #! script.
+const magic = {
+  'darwin-arm64': ['cffaedfe', 'cafebabe', '2321'],
+  'linux-x64': ['7f454c46', '2321'],
 };
 const platform = `${process.platform}-${process.arch}`;
 const packageName = packages[platform];
@@ -31,9 +36,21 @@ function damaged(error) {
     'A normal npm install may leave this damaged package unchanged.\nFrom the project with package.json and a matching package-lock.json, run: npm ci --ignore-scripts --include=optional\nThis replaces all of node_modules, not just tessbit. Every dependency needed for this locked install must be available from its registry, cache, or local archive.\nAdd --offline only when every needed dependency is cached or its local archive is accessible; otherwise npm may report ENOTCACHED.\nWithout a matching lockfile, restore the project lockfile or reinstall the project dependencies from their original sources.');
 }
 
+// Linux runs a non-ELF executable through /bin/sh, so a zeroed binary exits 0 and drops stdin.
+function header(path) {
+  const fd = openSync(path, 'r');
+  try {
+    const bytes = Buffer.alloc(4);
+    return bytes.subarray(0, readSync(fd, bytes, 0, 4, 0)).toString('hex');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 let child;
 try {
-  if (statSync(binary).size === 0) throw new Error('empty executable');
+  const start = header(binary);
+  if (!magic[platform].some((bytes) => start.startsWith(bytes))) throw new Error(`not a ${platform} executable`);
   child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' });
 } catch (error) {
   damaged(error);
