@@ -1,4 +1,5 @@
 mod filters;
+mod gateway;
 mod memory;
 mod original;
 mod recall;
@@ -33,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/008_memory_note.sql"),
     include_str!("store/009_stored_original.sql"),
     include_str!("store/010_bit_policy.sql"),
+    include_str!("store/011_gateway_request.sql"),
 ];
 
 /// Git detection spawns subprocesses, so ids are computed on first use.
@@ -94,12 +96,16 @@ impl Workspace {
     }
 
     async fn connect(&self) -> Result<SqliteConnection> {
+        self.connect_waiting(Duration::from_secs(5)).await
+    }
+
+    async fn connect_waiting(&self, busy: Duration) -> Result<SqliteConnection> {
         let conn = SqliteConnectOptions::new()
             .filename(&self.db)
             .foreign_keys(true)
             // Concurrent hook processes share this file; a peer's commit on a slow
             // disk can hold the lock well past a few hundred milliseconds.
-            .busy_timeout(Duration::from_secs(5))
+            .busy_timeout(busy)
             .connect()
             .await?;
         Ok(conn)
@@ -175,10 +181,19 @@ impl Workspace {
     }
 
     pub(crate) async fn existing(&self) -> Result<Option<SqliteConnection>> {
+        self.existing_waiting(Duration::from_secs(5)).await
+    }
+
+    /// Like `existing`, but every query on the connection, including the
+    /// version check, waits at most `busy` for another writer's lock.
+    pub(crate) async fn existing_waiting(
+        &self,
+        busy: Duration,
+    ) -> Result<Option<SqliteConnection>> {
         if !self.db.try_exists()? {
             return Ok(None);
         }
-        let mut conn = self.connect().await?;
+        let mut conn = self.connect_waiting(busy).await?;
         if version(&mut conn).await? != MIGRATIONS.len() {
             return Err("run tessbit init to upgrade the database".into());
         }

@@ -47,7 +47,16 @@ fn mock_upstream(
     (address, seen, mock)
 }
 
-type Outcomes = thread::JoinHandle<Vec<Option<gateway::Relay>>>;
+type Outcomes = thread::JoinHandle<Vec<Option<gateway::Finished>>>;
+
+// A fixed clock: every request starts at a multiple of 200 ms and ends 200 ms later.
+fn ended(relay: gateway::Relay, status: Option<u16>) -> Option<gateway::Finished> {
+    Some(gateway::Finished {
+        relay,
+        status,
+        total: Duration::from_millis(200),
+    })
+}
 
 // One Gateway serving `count` connections in turn, reporting how each ended.
 fn serve(upstream: SocketAddr, count: usize) -> (SocketAddr, Outcomes) {
@@ -58,14 +67,24 @@ fn serve(upstream: SocketAddr, count: usize) -> (SocketAddr, Outcomes) {
             gateway::ModelProvider::new(&format!("http://{upstream}/v1/fixed"), UPSTREAM_TOKEN)
                 .unwrap();
         let transport = gateway::Transport::new().unwrap();
+        let ticks = std::cell::Cell::new(0);
+        let clock = || {
+            ticks.set(ticks.get() + 1);
+            Duration::from_millis(200 * ticks.get())
+        };
         (0..count)
             .map(|_| {
                 let (mut stream, _) = local.accept().unwrap();
-                gateway::serve_connection(&mut stream, Some(CONFIGURED), &mut |authenticated| {
-                    provider
-                        .prepare(authenticated)?
-                        .send_once(|prepared| transport.exchange(prepared))
-                })
+                gateway::serve_connection(
+                    &mut stream,
+                    Some(CONFIGURED),
+                    &clock,
+                    &mut |authenticated| {
+                        provider
+                            .prepare(authenticated)?
+                            .send_once(|prepared| transport.exchange(prepared))
+                    },
+                )
             })
             .collect()
     });
@@ -129,7 +148,10 @@ fn sse_events_reach_the_client_in_order_before_upstream_finishes() {
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     assert!(complete);
     assert_eq!(body, [FIRST, &REST.concat()].concat());
-    assert_eq!(server.join().unwrap(), [Some(gateway::Relay::Completed)]);
+    assert_eq!(
+        server.join().unwrap(),
+        [ended(gateway::Relay::Completed, Some(200))]
+    );
     assert_no_connection(&mock.join().unwrap());
 }
 
@@ -149,7 +171,7 @@ fn stream_failure_after_partial_relay_is_left_incomplete_and_not_retried() {
     assert_eq!(body, [FIRST, REST[0]].concat());
     assert_eq!(
         server.join().unwrap(),
-        [Some(gateway::Relay::UpstreamFailed)]
+        [ended(gateway::Relay::UpstreamFailed, Some(200))]
     );
     assert_no_connection(&mock.join().unwrap());
 }
@@ -197,9 +219,35 @@ fn client_disconnect_closes_the_upstream_stream_once_and_the_next_request_comple
     assert_eq!(
         server.join().unwrap(),
         [
-            Some(gateway::Relay::ClientGone),
-            Some(gateway::Relay::Completed)
+            ended(gateway::Relay::ClientGone, Some(200)),
+            ended(gateway::Relay::Completed, Some(200))
         ]
     );
     assert_no_connection(&mock.join().unwrap());
+}
+
+#[test]
+fn each_outcome_is_recorded_once_and_a_repeated_end_event_adds_nothing() {
+    let project = Project::new();
+    project.ok(&["init"], b"");
+    let workspace = tessbit::Workspace::new(&project.0, &project.0).unwrap();
+    let cases = [
+        ("a", gateway::Relay::Completed, Some(200)),
+        ("b", gateway::Relay::UpstreamFailed, None),
+        ("c", gateway::Relay::ClientGone, Some(200)),
+    ];
+    for (id, relay, status) in cases {
+        assert!(gateway::record(&workspace, id, ended(relay, status).unwrap()).unwrap());
+    }
+    let repeated = ended(gateway::Relay::ClientGone, Some(500)).unwrap();
+    assert!(!gateway::record(&workspace, "a", repeated).unwrap());
+    let rows = super::forwarding::gateway_rows(&project.0.join(".tessbit/tessbit.db"));
+    assert_eq!(
+        rows,
+        [
+            ("a".into(), "completed".into(), Some(200), 200),
+            ("b".into(), "upstream_failed".into(), None, 200),
+            ("c".into(), "client_gone".into(), Some(200), 200),
+        ]
+    );
 }

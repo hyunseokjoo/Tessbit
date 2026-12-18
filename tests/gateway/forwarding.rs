@@ -58,6 +58,21 @@ pub(super) fn dechunk(mut bytes: &[u8]) -> (Vec<u8>, bool) {
     (body, false)
 }
 
+pub(super) fn gateway_rows(database: &std::path::Path) -> Vec<(String, String, Option<i64>, i64)> {
+    use sqlx_core::{connection::ConnectOptions, query_as::query_as};
+    futures_executor::block_on(async {
+        let mut conn = sqlx_sqlite::SqliteConnectOptions::new()
+            .filename(database)
+            .connect()
+            .await
+            .unwrap();
+        query_as("SELECT request_id, outcome, status, total_ms FROM gateway_request ORDER BY rowid")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap()
+    })
+}
+
 fn read_body(response: gateway::ProviderResponse) -> (u16, Vec<u8>) {
     let mut body = Vec::new();
     let status = response.status;
@@ -176,14 +191,21 @@ fn rust_path_preserves_success_and_429_bytes_once_and_rejects_before_transport()
         )
         .unwrap();
         let transport = gateway::Transport::new().unwrap();
-        for _ in 0..count {
-            let (mut stream, _) = local.accept().unwrap();
-            gateway::serve_connection(&mut stream, Some(CONFIGURED), &mut |authenticated| {
-                provider
-                    .prepare(authenticated)?
-                    .send_once(|prepared| transport.exchange(prepared))
-            });
-        }
+        (0..count)
+            .map(|_| {
+                let (mut stream, _) = local.accept().unwrap();
+                gateway::serve_connection(
+                    &mut stream,
+                    Some(CONFIGURED),
+                    &|| Duration::ZERO,
+                    &mut |authenticated| {
+                        provider
+                            .prepare(authenticated)?
+                            .send_once(|prepared| transport.exchange(prepared))
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
     });
     let injected = request(&format!("X-Tessbit-Token: {CONFIGURED}\r\nAuthorization: Bearer {INJECTED_TOKEN}\r\nProxy-Authorization: {INJECTED_TOKEN}\r\nX-Api-Key: {INJECTED_TOKEN}\r\nX-Provider-Url: http://{forbidden_address}\r\nForwarded: host={forbidden_address}\r\n"), MODEL_BODY)
         .replace("POST /local", &format!("PUT //{forbidden_address}/evil"));
@@ -206,7 +228,17 @@ fn rust_path_preserves_success_and_429_bytes_once_and_rejects_before_transport()
             401
         );
     }
-    server.join().unwrap();
+    // Only the two requests that reached the provider have an outcome.
+    let outcomes = server.join().unwrap();
+    assert_eq!(
+        outcomes[..2],
+        [200, 429].map(|status| Some(gateway::Finished {
+            relay: gateway::Relay::Completed,
+            status: Some(status),
+            total: Duration::ZERO,
+        }))
+    );
+    assert!(outcomes[2..].iter().all(Option::is_none));
     assert_no_connection(&mock.join().unwrap());
     assert_no_connection(&forbidden);
 }
@@ -216,7 +248,6 @@ fn cli_relays_once_ignores_environment_proxies_and_keeps_logs_and_database_clean
     let project = Project::new();
     project.ok(&["init"], b"");
     let database = project.0.join(".tessbit/tessbit.db");
-    let before = fs::read(&database).unwrap();
     let selected = TcpListener::bind("127.0.0.1:0").unwrap();
     let selected_address = selected.local_addr().unwrap();
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -275,7 +306,16 @@ fn cli_relays_once_ignores_environment_proxies_and_keeps_logs_and_database_clean
     );
     assert_no_connection(&mock.join().unwrap());
     assert_no_connection(&proxy);
-    assert_eq!(fs::read(database).unwrap(), before);
+    // One record per provider request, none for rejected ones. assert_clean
+    // below proves no request body or credential reached the database.
+    let rows = gateway_rows(&database);
+    assert_eq!(
+        rows.iter()
+            .map(|(_, outcome, status, _)| (outcome.as_str(), *status))
+            .collect::<Vec<_>>(),
+        [("completed", Some(200)), ("completed", Some(429))]
+    );
+    assert_ne!(rows[0].0, rows[1].0);
     assert_clean(&project.0);
 }
 
@@ -372,5 +412,89 @@ fn transport_never_normalizes_the_configured_path_into_a_different_target() {
             .send_once(|prepared| transport.exchange(prepared));
         assert_eq!(result.err(), Some(gateway::ProviderError::Transport));
         assert_no_connection(&selected);
+    }
+}
+
+#[test]
+fn record_failure_changes_neither_the_response_nor_the_listener() {
+    use sqlx_core::{connection::ConnectOptions, raw_sql::raw_sql};
+    #[derive(Clone, Copy)]
+    enum Failure {
+        Garbage,
+        DroppedTable,
+        Locked,
+    }
+    for failure in [Failure::Garbage, Failure::DroppedTable, Failure::Locked] {
+        let project = Project::new();
+        project.ok(&["init"], b"");
+        let database = project.0.join(".tessbit/tessbit.db");
+        // Held until the end of this case: another process's exclusive lock.
+        let mut holder = None;
+        let connect = || {
+            futures_executor::block_on(
+                sqlx_sqlite::SqliteConnectOptions::new()
+                    .filename(&database)
+                    .connect(),
+            )
+            .unwrap()
+        };
+        match failure {
+            Failure::Garbage => fs::write(&database, [b'x'; 4096].as_slice()).unwrap(),
+            Failure::DroppedTable => {
+                futures_executor::block_on(
+                    raw_sql("DROP TABLE gateway_request").execute(&mut connect()),
+                )
+                .unwrap();
+            }
+            Failure::Locked => {
+                let mut conn = connect();
+                futures_executor::block_on(raw_sql("BEGIN EXCLUSIVE").execute(&mut conn)).unwrap();
+                holder = Some(conn);
+            }
+        }
+        let selected = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1/fixed", selected.local_addr().unwrap());
+        let mock = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = receive_mock_request(&selected);
+                reply(&mut stream, 200, "", REPLY);
+            }
+            selected
+        });
+        let mut running = project.spawn_environment_command(
+            &mut Command::new(env!("CARGO_BIN_EXE_tessbit")),
+            &["gateway"],
+            Some(CONFIGURED),
+            &[
+                ("TESSBIT_PROVIDER_ENDPOINT", endpoint.as_ref()),
+                ("TESSBIT_PROVIDER_TOKEN", UPSTREAM_TOKEN.as_ref()),
+            ],
+        );
+        let address = running.address();
+        let started = Instant::now();
+        for _ in 0..2 {
+            assert_eq!(
+                roundtrip(address, valid_request(MODEL_BODY).as_bytes()),
+                (200, REPLY.to_vec())
+            );
+        }
+        // Requests are served in turn, so this one waits for the second record.
+        assert_eq!(
+            roundtrip(address, request("", MODEL_BODY).as_bytes()).0,
+            401
+        );
+        // A locked database is given up on well before the 5 s busy timeout
+        // that other commands use, so it never stalls the next request long.
+        assert!(started.elapsed() < Duration::from_secs(4));
+        running.stop();
+        drop(holder);
+        let error = running.error();
+        assert_eq!(
+            error.matches("tessbit: statistics unavailable: ").count(),
+            2,
+            "{error}"
+        );
+        assert_no_connection(&mock.join().unwrap());
+        assert_clean(&project.0);
     }
 }
