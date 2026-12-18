@@ -91,7 +91,9 @@ impl Workspace {
         let conn = SqliteConnectOptions::new()
             .filename(&self.db)
             .foreign_keys(true)
-            .busy_timeout(Duration::from_millis(250))
+            // Concurrent hook processes share this file; a peer's commit on a slow
+            // disk can hold the lock well past a few hundred milliseconds.
+            .busy_timeout(Duration::from_secs(5))
             .connect()
             .await?;
         Ok(conn)
