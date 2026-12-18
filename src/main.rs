@@ -1,6 +1,7 @@
 mod cli;
 mod display;
 mod gateway;
+mod hook_claude;
 mod run;
 mod summarize;
 
@@ -127,6 +128,14 @@ fn run(command: Command) -> Result<u8> {
                 );
             }
         }
+        Command::HookClaude => {
+            // A hook must never break the tool call: any failure leaves the result untouched.
+            if let Err(err) =
+                workspace().and_then(|ws| hook_claude::run(&ws, io::stdin().lock(), &mut out))
+            {
+                eprintln!("tessbit: hook skipped: {err}");
+            }
+        }
         Command::Run(program, args) => {
             let code = run::run(&program, &args, &workspace()?, &mut out)?;
             out.flush()?;
@@ -184,7 +193,7 @@ fn run(command: Command) -> Result<u8> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | run -- <program> [args...] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
