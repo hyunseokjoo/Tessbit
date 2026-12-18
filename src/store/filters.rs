@@ -127,9 +127,9 @@ impl Workspace {
                     mode,
                     ..Default::default()
                 });
-            group.add(1, bytes);
+            group.add(1, bytes)?;
             group.tokens.add(measurement);
-            report.total.add(1, bytes);
+            report.total.add(1, bytes)?;
             report.total.tokens.add(measurement);
         }
         report.filters = filters.into_values().collect();

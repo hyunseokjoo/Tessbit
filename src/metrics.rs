@@ -14,13 +14,22 @@ pub struct FilterStats {
 }
 
 impl FilterStats {
-    pub(crate) fn add(&mut self, calls: u64, bytes: ByteCounts) {
+    pub(crate) fn add(&mut self, calls: u64, bytes: ByteCounts) -> Result<()> {
+        let input = u128::from(self.bytes.input_bytes) + u128::from(bytes.input_bytes);
+        let output = u128::from(self.bytes.output_bytes) + u128::from(bytes.output_bytes);
+        let input_bytes =
+            u64::try_from(input).map_err(|_| "filter input byte total exceeds u64::MAX")?;
+        let output_bytes =
+            u64::try_from(output).map_err(|_| "filter output byte total exceeds u64::MAX")?;
         self.calls += calls;
-        self.bytes.input_bytes += bytes.input_bytes;
-        self.bytes.output_bytes += bytes.output_bytes;
+        self.bytes = ByteCounts {
+            input_bytes,
+            output_bytes,
+        };
         self.saved_bytes = self.bytes.input_bytes - self.bytes.output_bytes;
         self.savings_percent =
             100.0 * self.saved_bytes as f64 / self.bytes.input_bytes.max(1) as f64;
+        Ok(())
     }
 }
 
@@ -151,22 +160,26 @@ mod tests {
     #[test]
     fn weighted_savings() {
         let mut stats = FilterStats::default();
-        stats.add(1, ByteCounts::default());
+        stats.add(1, ByteCounts::default()).unwrap();
         assert_eq!(stats.savings_percent, 0.0);
-        stats.add(
-            1,
-            ByteCounts {
-                input_bytes: 10,
-                output_bytes: 5,
-            },
-        );
-        stats.add(
-            1,
-            ByteCounts {
-                input_bytes: 90,
-                output_bytes: 90,
-            },
-        );
+        stats
+            .add(
+                1,
+                ByteCounts {
+                    input_bytes: 10,
+                    output_bytes: 5,
+                },
+            )
+            .unwrap();
+        stats
+            .add(
+                1,
+                ByteCounts {
+                    input_bytes: 90,
+                    output_bytes: 90,
+                },
+            )
+            .unwrap();
         assert_eq!(stats.savings_percent, 5.0);
     }
 
