@@ -8,7 +8,7 @@ use futures_executor::block_on;
 use serde::Serialize;
 use std::{
     env,
-    io::{self, Write},
+    io::{self, Read, Write},
     process::ExitCode,
 };
 use tessbit::{MeasurementStats, OptimizationStats, Report, Result, Workspace};
@@ -111,6 +111,12 @@ fn run(command: Command) -> Result<()> {
             block_on(ws.init())?;
             writeln!(out, "Initialized {}", ws.scope_id())?;
         }
+        Command::MemoryAdd => {
+            let mut body = Vec::new();
+            io::stdin().lock().read_to_end(&mut body)?;
+            let body = String::from_utf8(body).map_err(|_| "memory note must be UTF-8 text")?;
+            writeln!(out, "{}", block_on(workspace()?.add_note(&body))?)?;
+        }
         Command::Status => {
             let ws = workspace()?;
             writeln!(
@@ -128,7 +134,7 @@ fn run(command: Command) -> Result<()> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
