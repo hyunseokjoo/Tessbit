@@ -17,7 +17,16 @@ class Case:
 
 
 def facts(**items):
-    return {k: re.escape(v) for k, v in items.items()}
+    return {k: (r"(?<!\d)" if v[0].isdigit() else "") + re.escape(v)
+            + (r"(?!\d)" if v[-1].isdigit() else "") for k, v in items.items()}
+
+
+def search_hit(path, line):
+    # Raw path:line:body, or a file header followed only by numbered hits.
+    # A second header ends the group even when it contains the same numbers.
+    header = rf"(?m)^(?:\[file\] )?{re.escape(path)}"
+    grouped = r"(?: \(\d+\))?:?\n(?:[ \t]*\d+:[^\n]*\n)*[ \t]*"
+    return header + rf"(?::|{grouped}){line}:[ \t]*validate\({line}\)\?;$"
 
 
 def cases():
@@ -39,9 +48,9 @@ def cases():
             f"{prefix}{file}.rs:{i}:    validate({i})?;\n"
             for file in ("shortcuts", "layout") for i in range(21, 39)
         )
-        yield Case("search", name, matches, name, facts(
-            path=prefix+"shortcuts.rs", path2=prefix+"layout.rs",
-            first="21:", last="38:", body="validate(29)?;"))
+        checks = {f"{file}_{line}": search_hit(prefix+file+".rs", line)
+                  for file in ("shortcuts", "layout") for line in (21, 29, 38)}
+        yield Case("search", name, matches, name, checks)
     paths = [f"{prefix}panels/shortcut_{i:02}.rs" for i in range(40)]
     yield Case("paths", "find", "\n".join(paths)+"\n", "find",
                facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"))
@@ -101,7 +110,7 @@ def cases():
     yield Case("javascript", "vitest", vitest, "vitest",
                dict(facts(failure="rejects missing key", location="src/panel.test.ts:17:4",
                           error="expected 403 to be 401"),
-                    passed=r"50 passed|PASS \(50\)", failed=r"1 failed|FAIL \(1\)"), "logs", 1)
+                    passed=r"\b50 passed|PASS \(50\)", failed=r"\b1 failed|FAIL \(1\)"), "logs", 1)
     tsc = "".join(f"src/panel.ts({i},7): error TS2322: Type 'string' is not assignable to type 'number'.\n"
                   for i in range(1, 19))
     yield Case("javascript", "tsc", tsc, "tsc", dict(
@@ -115,7 +124,7 @@ def cases():
     repeated = ("INFO waiting for worker 14\n"*50 + "WARN 3 warnings\nERROR E_IO at src/io.rs:19\n")
     yield Case("logs", "repeated", repeated, "log", dict(
         facts(error="E_IO", location="src/io.rs:19", warnings="3 warnings", event="worker 14"),
-        count=r"(?:INFO waiting for worker 14\n){50}|\b50\b|×50|x50"), "logs", 7)
+        count=r"\A(?:INFO waiting for worker 14\n){50}(?!INFO)|(?:\b|×|x)50\b"), "logs", 7)
     timed = "".join(f"2026-01-01T00:00:{i:02}Z INFO waiting for worker 14\n" for i in range(45))
     yield Case("logs", "timed", timed + "ERROR E_TIMEOUT\n", "log",
                facts(first="00:00:00", last="00:00:44", error="E_TIMEOUT"), "logs", 1)

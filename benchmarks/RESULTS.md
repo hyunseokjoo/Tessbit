@@ -1,6 +1,6 @@
 # Tessbit vs rtk
 
-**Baseline, 18 December 2026.** Tessbit saved **668 of 8,162 tokens (8.18%)** and rtk saved **5,081 (62.25%)**. Tessbit kept 88 of 88 required facts, rtk kept 76. Tessbit trails on raw savings and latency. No overall win.
+**Baseline, 18 December 2026.** Tessbit saved **668 of 8,162 tokens (8.18%)** and rtk saved **5,081 (62.25%)**. Tessbit kept 90 of 90 required facts, rtk kept 76. Tessbit trails on raw savings and latency. No overall win.
 
 [Method and commands](README.md) · [Case definitions](corpus.py) · [Tracking issue #93](https://github.com/hyunseokjoo/Tessbit/issues/93)
 
@@ -13,7 +13,7 @@ Values in pairs are Tessbit / rtk. “Credited” removes positive savings for a
 | Category | Input | Saved | Credited | Kept T / R / possible | p50 ms | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|
 | Reads | 1,207 | 0 / 0 | 0 / 0 | 8 / 8 / 8 | 13.81 / 6.14 | 35.67 / 15.71 |
-| Search | 1,080 | 0 / 620 | 0 / 0 | 12 / 10 / 12 | 11.53 / 5.82 | 11.97 / 6.59 |
+| Search | 1,080 | 0 / 620 | 0 / 0 | 14 / 10 / 14 | 11.53 / 5.82 | 11.97 / 6.59 |
 | Paths | 680 | 0 / 437 | 0 / 0 | 8 / 7 / 8 | 11.12 / 6.22 | 11.71 / 8.00 |
 | Git | 1,310 | 0 / 892 | 0 / 33 | 16 / 15 / 16 | 11.40 / 4.37 | 12.39 / 4.91 |
 | Rust | 535 | 0 / 417 | 0 / 417 | 6 / 6 / 6 | 59.64 / 4.86 | 65.22 / 5.73 |
@@ -22,13 +22,17 @@ Values in pairs are Tessbit / rtk. “Credited” removes positive savings for a
 | JSON | 659 | 327 / 602 | 327 / 0 | 5 / 4 / 5 | 63.71 / 6.41 | 81.13 / 7.29 |
 | Logs | 1,269 | 341 / 1,168 | 341 / 0 | 10 / 7 / 10 | 60.38 / 5.55 | 65.60 / 6.28 |
 | Opaque control | 8 | 0 / 0 | 0 / 0 | 3 / 3 / 3 | 12.00 / 5.67 | 12.92 / 6.11 |
-| **Total** | **8,162** | **668 / 5,081** | **668 / 450** | **88 / 76 / 88** | **12.26 / 5.64** | **74.42 / 10.23** |
+| **Total** | **8,162** | **668 / 5,081** | **668 / 450** | **90 / 76 / 90** | **12.26 / 5.64** | **74.42 / 10.23** |
 
-rtk omitted the last grep and rg hits, last find path, last git-log subject, pytest warning count, Vitest location and error, TypeScript column, last JSON record, repeated log message and both log time endpoints. Both preserved the tested pipeline exits. The shell provided `pipefail`. Native wrapper and hook validation is pending.
+rtk omitted the last hit in each of two files for both grep and rg, last find path, last git-log subject, pytest warning count, Vitest location and error, TypeScript column, last JSON record, repeated log message and both log time endpoints. Both preserved the tested pipeline exits. The shell provided `pipefail`. Native wrapper and hook validation is pending.
+
+### Review correction
+
+The original 88 checks accepted a line number from the wrong file and matched numeric suffixes in counts. The updated 90 checks require the exact file, line and body for three hits per file, plus numeric boundaries. Removing just the last line in either search case now saves 14 raw tokens and earns zero credit. The table retains the initial timing samples because these changes affect only untimed scoring. A fresh 21-run check under higher load gave identical inputs, token counts and exits, with p50 of 37.18 / 11.44 ms and p95 of 166.49 / 27.42 ms.
 
 ## Local workload
 
-The UTC cutoff was 2026-12-18 13:57. Claude contributed 7,917 matched results, 17,292,251 bytes and 4,374,041 tokens. Codex contributed 708 results, 1,978,863 bytes and 554,120 tokens. The scan excluded 106 duplicate IDs, 511 ambiguous nested calls and 10 unavailable results. These are observed output sizes, independent of provider billing.
+The private snapshot used the first parser. Review subsequently corrected a potential undercount for native Codex commands returning JSON shaped like a tool envelope. The correction was verified on synthetic data only. The UTC cutoff was 2026-12-18 13:57. Claude contributed 7,917 matched results, 17,292,251 bytes and 4,374,041 tokens. Codex contributed 708 results, 1,978,863 bytes and 554,120 tokens. The scan excluded 106 duplicate IDs, 511 ambiguous nested calls and 10 unavailable results. These are observed output sizes, independent of provider billing.
 
 Of **8,625 results and 4,928,161 tokens**, 8,304 results had compound shell syntax. Whole-result assignment can overstate an individual command's opportunity. The focused subset contains **618 results and 464,202 tokens**. Unknown executables are pooled to avoid disclosing names. Counts below are selected leading commands.
 

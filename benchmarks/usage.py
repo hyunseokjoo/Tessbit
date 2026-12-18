@@ -103,13 +103,13 @@ def result_text(value):
     return value
 
 
-def codex_text(value):
+def codex_text(value, *, nested):
     value = result_text(value)
     if value is None:
         return None
     if "Output:\n" in value[:500] and ("Wall time:" in value[:500] or "Script " in value[:500]):
         value = value.split("Output:\n", 1)[1]
-    if value.startswith("{"):
+    if nested and value.startswith("{"):
         try:
             obj = json.loads(value)
             if isinstance(obj.get("output"), str) and ("exit_code" in obj or "chunk_id" in obj):
@@ -145,7 +145,7 @@ def events(row, provider):
                 cmd = cmd[-1] if "-c" in cmd or "-lc" in cmd else shlex.join(cmd)
             yield "call", key, cmd
         if kind in ("function_call_output", "custom_tool_call_output"):
-            yield "out", key, codex_text(a.get("output"))
+            yield "out", key, codex_text(a.get("output"), nested=kind == "custom_tool_call_output")
 
 
 def pairs(lines, provider, seen, stats, until=None):

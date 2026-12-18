@@ -66,6 +66,19 @@ class Privacy(unittest.TestCase):
         self.assertEqual(list(usage.pairs([a, b], "claude", seen, stats)),
                          [("git diff", True, False, "output")])
 
+    def test_codex_command_output_is_not_a_second_envelope(self):
+        body = '{"output": "ok", "exit_code": 0, "detail": "keep"}'
+        rows = [
+            dict(type="function_call", name="exec_command", call_id="a",
+                 arguments=json.dumps({"cmd": "jq ."})),
+            dict(type="function_call_output", call_id="a",
+                 output="Wall time: 0.1s\nOutput:\n"+body),
+        ]
+        lines = [json.dumps(dict(type="response_item", payload=item)) for item in rows]
+        got = list(usage.pairs(lines, "codex", set(), collections.Counter()))
+        self.assertEqual(got, [("jq", False, True, body)])
+        self.assertEqual(len(got[0][-1].encode()), 50)
+
     def test_overlap_is_disjoint(self):
         spans = set()
         block = "a\nb\nc\nd\ne\nf\ng\n"
@@ -74,6 +87,35 @@ class Privacy(unittest.TestCase):
 
 
 class Scoring(unittest.TestCase):
+    def test_missing_hit_is_specific_to_its_file(self):
+        for case in cases():
+            if case.category != "search":
+                continue
+            lines = case.raw.splitlines(keepends=True)
+            grouped = "".join(f"[file] {chunk[0].split(':')[0]} (18):\n"
+                              + "".join("  " + line.split(":", 1)[1] for line in chunk)
+                              for chunk in (lines[:18], lines[18:]))
+            self.assertFalse(compare.missing(case, grouped, case.status))
+            self.assertEqual(compare.missing(case, grouped.replace("  38:    validate(38)?;\n", "", 1),
+                                             case.status), ["shortcuts_38"])
+            for index, key in [(0, "shortcuts_21"), (17, "shortcuts_38"),
+                               (18, "layout_21"), (-1, "layout_38")]:
+                broken = case.raw.replace(lines[index], "")
+                lost = compare.missing(case, broken, case.status)
+                self.assertEqual(lost, [key])
+                result = dict(output=526, missing=lost, times=[1])
+                row = dict(input=540, checks=len(case.checks)+1,
+                           results={name: result for name in compare.TOOLS})
+                self.assertEqual(compare.summary([row])["tessbit"]["credited"], 0)
+
+    def test_numeric_suffix_is_not_the_count(self):
+        for case in cases():
+            for key, value in [("failed", "1 failed"), ("warnings", "2 warnings"),
+                               ("passed", "50 passed"), ("warnings", "3 warnings")]:
+                if value in case.raw:
+                    corrupted = case.raw.replace(value, "1"+value)
+                    self.assertIn(key, compare.missing(case, corrupted, case.status))
+
     def test_corruption_and_status(self):
         for case in cases():
             self.assertEqual(compare.missing(case, case.raw, case.status), [])
