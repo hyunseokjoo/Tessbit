@@ -1,0 +1,123 @@
+"""Synthetic, public inputs. Check IDs name facts, regex alternatives allow reformatting."""
+from dataclasses import dataclass
+import json
+import re
+
+
+@dataclass(frozen=True)
+class Case:
+    category: str
+    name: str
+    raw: str
+    rtk: str  # pipe filter, or @ for a native command
+    checks: dict[str, str]
+    mode: str = "pass"
+    status: int = 0
+    exact: bool = False
+
+
+def facts(**items):
+    return {k: re.escape(v) for k, v in items.items()}
+
+
+def cases():
+    prefix = "packages/editor/src/preferences/"
+    source = "".join(
+        f'export const shortcut{i:02} = register("editor.shortcut.{i:02}", {i});\n'
+        for i in range(36)
+    )
+    source += 'export const label = "한글  spacing"; // keep both spaces\n'
+    yield Case("reads", "cat", source, "@read",
+               facts(first="shortcut00", last="shortcut35", value="한글  spacing"))
+    excerpt = "".join(
+        f"    {i:4}\t    assert_eq!(normalize({i}), {i});\n" for i in range(104, 148)
+    )
+    yield Case("reads", "sed-numbered", excerpt, "@read",
+               facts(start="104", end="147", code="normalize(132), 132"))
+    for name in ("grep", "rg"):
+        matches = "".join(
+            f"{prefix}{file}.rs:{i}:    validate({i})?;\n"
+            for file in ("shortcuts", "layout") for i in range(21, 39)
+        )
+        yield Case("search", name, matches, name, facts(
+            path=prefix+"shortcuts.rs", path2=prefix+"layout.rs",
+            first="21:", last="38:", body="validate(29)?;"))
+    paths = [f"{prefix}panels/shortcut_{i:02}.rs" for i in range(40)]
+    yield Case("paths", "find", "\n".join(paths)+"\n", "find",
+               facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"))
+    names = [f"panel_{i:02}.rs" for i in range(32)]
+    yield Case("paths", "ls", "\n".join(names)+"\n", "@ls",
+               facts(first=names[0], middle=names[16], last=names[-1]))
+    diff = (
+        "diff --git a/src/panel.rs b/src/panel.rs\nindex 9ac712a..bf544b2 100644\n"
+        "--- a/src/panel.rs\n+++ b/src/panel.rs\n"
+        "@@ -4,7 +4,7 @@ fn setup() {\n     read();\n     check();\n     prepare();\n"
+        "-    retries(2);\n+    retries(3);\n     save();\n     clear();\n }\n"
+        "@@ -82,7 +82,7 @@ fn close() {\n     stop();\n     check();\n     flush();\n"
+        "-    timeout(90);\n+    timeout(120);\n     wait();\n     reset();\n }\n"
+    )
+    yield Case("git", "git-diff", diff, "git-diff",
+               facts(file="src/panel.rs", hunk1="@@ -4,7 +4,7 @@", hunk2="@@ -82,7 +82,7 @@",
+                     old1="-    retries(2)", new1="+    retries(3)",
+                     old2="-    timeout(90)", new2="+    timeout(120)"),
+               status=1)
+    status = ("On branch develop\nChanges not staged for commit:\n"
+              + "".join(f"\tmodified:   {p}\n" for p in paths[:14])
+              + "\tdeleted:    src/legacy.rs\n\nUntracked files:\n\tsrc/new.rs\n")
+    yield Case("git", "git-status", status, "git-status",
+               dict(facts(branch="develop", changed="shortcut_13.rs", new="src/new.rs"),
+                    deletion=r"(?:deleted:|D\b|-)\s*src/legacy\.rs"))
+    log = "".join(f"commit {i:040x}\nAuthor: Sam <sam@example.org>\n"
+                  f"Date:   Mon Jan 5 10:00:00 2026 +0000\n\n    Fix panel {i:02}\n\n"
+                  for i in range(18, 0, -1))
+    yield Case("git", "git-log", log, "git-log",
+               facts(first="Fix panel 18", last="Fix panel 01"))
+    rust = ("running 41 tests\n"
+            + "".join(f"test panel::test_shortcut_{i} ... ok\n" for i in range(40))
+            + "test panel::test_bounds ... FAILED\n\nfailures:\n\n---- panel::test_bounds stdout ----\n"
+            "thread 'panel::test_bounds' panicked at src/panel.rs:72:5:\n"
+            "assertion failed: max < 8\n\nfailures:\n    panel::test_bounds\n\n"
+            "test result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; "
+            "0 filtered out; finished in 0.01s\n")
+    yield Case("rust", "cargo-test", rust, "cargo-test",
+               facts(failure="panel::test_bounds", location="src/panel.rs:72:5",
+                     assertion="max < 8", passed="40 passed", failed="1 failed"), "logs", 101)
+    pytest = ("============================= test session starts ==============================\n"
+              "collected 31 items\n\n"
+              + "".join(f"tests/test_api.py::test_param[{i}] PASSED\n" for i in range(30))
+              + "tests/test_api.py::test_empty FAILED\n\n================ FAILURES ================\n"
+              "________________ test_empty ________________\nE   AssertionError: missing uid\n"
+              "tests/test_api.py:42: AssertionError\n================ short test summary info ================\n"
+              "FAILED tests/test_api.py::test_empty - AssertionError: missing uid\n"
+              "================= 1 failed, 30 passed, 2 warnings in 0.20s =================\n")
+    yield Case("python", "pytest", pytest, "pytest",
+               facts(failure="test_empty", location="tests/test_api.py:42", error="missing uid",
+                     passed="30 passed", failed="1 failed", warnings="2 warnings"), "logs", 1)
+    vitest = (" RUN  v3.0.0\n" + "".join(f" ✓ src/tab{i}.test.ts (2 tests) 4ms\n" for i in range(25))
+              + " ❯ src/panel.test.ts (1 test | 1 failed) 12ms\n"
+              " FAIL  src/panel.test.ts > panel > rejects missing key\n"
+              "AssertionError: expected 403 to be 401\n ❯ src/panel.test.ts:17:4\n"
+              " Test Files  1 failed | 25 passed (26)\n      Tests  1 failed | 50 passed (51)\n")
+    yield Case("javascript", "vitest", vitest, "vitest",
+               dict(facts(failure="rejects missing key", location="src/panel.test.ts:17:4",
+                          error="expected 403 to be 401"),
+                    passed=r"50 passed|PASS \(50\)", failed=r"1 failed|FAIL \(1\)"), "logs", 1)
+    tsc = "".join(f"src/panel.ts({i},7): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+                  for i in range(1, 19))
+    yield Case("javascript", "tsc", tsc, "tsc", dict(
+        facts(code="TS2322", message="not assignable", path="src/panel.ts"),
+        first=r"\(1,7\)|\b1:7\b|\bL1:", last=r"\(18,7\)|\b18:7\b|\bL18:",
+        column=r"\(\d+,7\)|\b\d+:7\b"), status=2)
+    data = {"results": [{"key": f"K{i:02}", "status": "ready", "ttl": i} for i in range(24)],
+            "error": {"code": "E_AUTH_401", "detail": "keep  spaces"}}
+    yield Case("json", "curl-json", json.dumps(data, indent=2)+"\n", "@json",
+               facts(first="K00", last="K23", code="E_AUTH_401", detail="keep  spaces"), "json")
+    repeated = ("INFO waiting for worker 14\n"*50 + "WARN 3 warnings\nERROR E_IO at src/io.rs:19\n")
+    yield Case("logs", "repeated", repeated, "log", dict(
+        facts(error="E_IO", location="src/io.rs:19", warnings="3 warnings", event="worker 14"),
+        count=r"(?:INFO waiting for worker 14\n){50}|\b50\b|×50|x50"), "logs", 7)
+    timed = "".join(f"2026-01-01T00:00:{i:02}Z INFO waiting for worker 14\n" for i in range(45))
+    yield Case("logs", "timed", timed + "ERROR E_TIMEOUT\n", "log",
+               facts(first="00:00:00", last="00:00:44", error="E_TIMEOUT"), "logs", 1)
+    yield Case("control", "unknown", "opaque\tdata  你好\nEND\n", "@read",
+               facts(value="data  你好"), exact=True)
