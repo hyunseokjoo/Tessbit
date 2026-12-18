@@ -35,6 +35,9 @@ impl Workspace {
 
 const SEARCH_LIMIT: i64 = 5;
 const EXCERPT_CHARS: usize = 240;
+/// `snippet` wraps each hit in these, so the excerpt can be cut around it.
+const HIT_START: char = '\u{1}';
+const HIT_END: char = '\u{2}';
 
 impl Workspace {
     /// Up to five notes of this worktree's selected space that match `query`
@@ -66,7 +69,7 @@ impl Workspace {
     ) -> Result<Vec<(i64, String)>> {
         // Space filter comes before LIMIT, so other spaces never push results out.
         Ok(query_as(
-            "SELECT note.id, snippet(memory_note_fts, 0, '', '', '…', 64)
+            "SELECT note.id, snippet(memory_note_fts, 0, char(1), char(2), '…', 64)
              FROM memory_note_fts
              JOIN memory_note AS note ON note.id = memory_note_fts.rowid
              JOIN scope_memory_space AS chosen
@@ -83,13 +86,33 @@ impl Workspace {
     }
 }
 
-/// Whitespace collapsed to single spaces; longer text ends in `…` within the limit.
-fn excerpt(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(EXCERPT_CHARS - 1) {
-        Some((cut, _)) if line[cut..].chars().count() > 1 => format!("{}…", &line[..cut]),
-        _ => line,
+/// One line of at most 240 characters that keeps the first hit, with `…`
+/// marking text cut on either side.
+fn excerpt(marked: &str) -> String {
+    let line = marked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hit = line.chars().position(|c| c == HIT_START).unwrap_or(0);
+    let chars: Vec<char> = line
+        .chars()
+        .filter(|&c| c != HIT_START && c != HIT_END)
+        .collect();
+    if chars.len() <= EXCERPT_CHARS {
+        return chars.into_iter().collect();
     }
+    // A third of the window is context before the hit, unless the note ends sooner.
+    let start = hit
+        .saturating_sub(EXCERPT_CHARS / 3)
+        .min(chars.len() - EXCERPT_CHARS);
+    let end = start + EXCERPT_CHARS;
+    let (from, to) = (
+        start + usize::from(start > 0),
+        end - usize::from(end < chars.len()),
+    );
+    let mut text = String::from(if start > 0 { "…" } else { "" });
+    text.extend(&chars[from..to]);
+    if end < chars.len() {
+        text.push('…');
+    }
+    text
 }
 
 #[cfg(test)]
@@ -98,11 +121,27 @@ mod tests {
 
     #[test]
     fn excerpt_is_one_line_and_cut_on_char_boundaries() {
-        assert_eq!(excerpt("a\n  b\tc "), "a b c");
+        assert_eq!(excerpt("a\n  \u{1}b\u{2}\tc "), "a b c");
         let exact = "가".repeat(EXCERPT_CHARS);
         assert_eq!(excerpt(&exact), exact);
         let long = excerpt(&"가".repeat(EXCERPT_CHARS + 1));
         assert_eq!(long.chars().count(), EXCERPT_CHARS);
         assert!(long.ends_with("가…"));
+    }
+
+    #[test]
+    fn excerpt_keeps_a_hit_far_into_the_note() {
+        for (before, after) in [(1000, 1000), (1000, 3), (3, 1000)] {
+            let marked = format!(
+                "{} \u{1}needle\u{2} {}",
+                "앞".repeat(before),
+                "뒤".repeat(after)
+            );
+            let text = excerpt(&marked);
+            assert!(text.contains("needle"), "{before}/{after}: {text}");
+            assert_eq!(text.chars().count(), EXCERPT_CHARS);
+            assert_eq!(text.starts_with('…'), before > 100);
+            assert_eq!(text.ends_with('…'), after > 200);
+        }
     }
 }

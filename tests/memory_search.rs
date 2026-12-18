@@ -215,3 +215,61 @@ fn excerpt_is_one_line_within_240_characters() {
     assert!(found[0].1.chars().count() <= 240);
     assert!(found[0].1.ends_with('…'));
 }
+
+#[test]
+fn excerpt_shows_a_hit_past_the_first_240_characters() {
+    let home = Home::new();
+    let filler = |word: &str, n| vec![word; n].join(" ");
+    let english = home.add(
+        "main",
+        &format!(
+            "{} needlehit {}",
+            filler("configuration", 150),
+            filler("configuration", 150)
+        ),
+    );
+    let paths = home.add(
+        "main",
+        &format!("{} pathhit", filler("src/store/memory.rs", 20)),
+    );
+    let korean = home.add("main", &format!("{} 끝단어", filler("가나다라", 61)));
+    for (id, query) in [
+        (english, "needlehit"),
+        (paths, "pathhit"),
+        (korean, "끝단어"),
+    ] {
+        let found = block_on(home.workspace("main").search_notes(query)).unwrap();
+        assert_eq!(found.len(), 1, "{query}");
+        assert_eq!(found[0].0, id);
+        assert!(found[0].1.contains(query), "{query}: {}", found[0].1);
+        assert!(found[0].1.chars().count() <= 240);
+    }
+}
+
+#[test]
+fn deleted_and_edited_notes_leave_the_index() {
+    let home = Home::new();
+    let gone = home.add("main", "obsolete decision");
+    let edited = home.add("main", "draft wording");
+    block_on(async {
+        let mut conn = SqliteConnectOptions::new()
+            .filename(home.0.join(".tessbit/tessbit.db"))
+            .connect()
+            .await
+            .unwrap();
+        query("DELETE FROM memory_note WHERE id = ?")
+            .bind(gone)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        query("UPDATE memory_note SET body = 'final wording' WHERE id = ?")
+            .bind(edited)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    });
+    assert!(home.search("main", "obsolete").is_empty());
+    assert!(home.search("main", "draft").is_empty());
+    assert_eq!(home.search("main", "final"), [edited]);
+}
