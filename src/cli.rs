@@ -41,6 +41,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                 Some("pass") => Mode::Pass,
                 Some("logs") => Mode::Logs,
                 Some("json") => Mode::Json,
+                Some("matches") => Mode::Matches,
                 _ => return Err(()),
             };
             Ok(Command::Filter(mode))
