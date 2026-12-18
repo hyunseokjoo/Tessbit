@@ -1,0 +1,44 @@
+FAIL __tests__/panel.test.js
+  ● panel › rejects missing key
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 401
+    Received: 403
+
+      2 | describe("panel", () => {
+      3 |   test("rejects missing key", () => {
+    > 4 |     expect(status()).toBe(401);
+        |                      ^
+      5 |   });
+      6 |   test("accepts key", () => {
+      7 |     expect(status("k")).toBe(200);
+
+      at Object.toBe (__tests__/panel.test.js:4:22)
+
+
+Summary of all failing tests
+FAIL __tests__/panel.test.js
+  ● panel › rejects missing key
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 401
+    Received: 403
+
+      2 | describe("panel", () => {
+      3 |   test("rejects missing key", () => {
+    > 4 |     expect(status()).toBe(401);
+        |                      ^
+      5 |   });
+      6 |   test("accepts key", () => {
+      7 |     expect(status("k")).toBe(200);
+
+      at Object.toBe (__tests__/panel.test.js:4:22)
+
+
+Test Suites: 1 failed, 26 passed, 27 total
+Tests:       1 failed, 1 skipped, 1 todo, 52 passed, 55 total
+Snapshots:   0 total
+Time:        0.949 s
+Ran all test suites.
