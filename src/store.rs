@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/003_usage.sql"),
     include_str!("store/004_measurement.sql"),
     include_str!("store/005_project.sql"),
+    include_str!("store/006_memory_space.sql"),
 ];
 
 pub struct Workspace {
@@ -125,6 +126,23 @@ impl Workspace {
             if project != self.project {
                 return Err("scope already belongs to another project".into());
             }
+            query(
+                "INSERT INTO memory_space(project_id, name) VALUES (?, 'default')
+                 ON CONFLICT(project_id, name) DO NOTHING",
+            )
+            .bind(&self.project)
+            .execute(&mut *tx)
+            .await?;
+            query(
+                "INSERT INTO scope_memory_space(scope_id, project_id, space_id)
+                 SELECT ?, project_id, id FROM memory_space
+                 WHERE project_id = ? AND name = 'default'
+                 ON CONFLICT(scope_id) DO NOTHING",
+            )
+            .bind(&self.scope)
+            .bind(&self.project)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())
