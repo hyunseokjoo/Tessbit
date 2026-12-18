@@ -6,6 +6,7 @@ publish = false
 exclude = ["/docs/"]
 
 [dependencies]
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

@@ -50,7 +50,7 @@ def cases():
         )
         checks = {f"{file}_{line}": search_hit(prefix+file+".rs", line)
                   for file in ("shortcuts", "layout") for line in (21, 29, 38)}
-        yield Case("search", name, matches, name, checks)
+        yield Case("search", name, matches, name, checks, "matches")
     paths = [f"{prefix}panels/shortcut_{i:02}.rs" for i in range(40)]
     yield Case("paths", "find", "\n".join(paths)+"\n", "find",
                facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"))

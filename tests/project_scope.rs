@@ -265,6 +265,8 @@ fn v4_upgrade_links_only_the_current_scope_and_preserves_history() {
 fn unknown_git_membership_stays_unlinked_until_repair() {
     let fixture = Fixture::linked();
     let original = fixture.workspace("linked");
+    // Ids resolve lazily; pin them before the backlink breaks.
+    let _ = original.project_id();
     block_on(async {
         let mut conn = fixture.v4(&[original.scope_id()]).await;
         let before = history(&mut conn).await;

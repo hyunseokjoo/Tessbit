@@ -37,7 +37,7 @@ impl Workspace {
             "INSERT INTO filter_event(scope_id, mode, input_bytes, output_bytes)
              VALUES (?, ?, ?, ?)",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(mode.name())
         .bind(i64::try_from(filtered.bytes.input_bytes)?)
         .bind(i64::try_from(filtered.bytes.output_bytes)?)
@@ -51,7 +51,7 @@ impl Workspace {
                                            input_tokens, output_tokens, unmeasured)
              VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(call.last_insert_rowid())
         .bind(filtered.tokenizer.map(|(name, _)| name))
         .bind(filtered.tokenizer.map(|(_, version)| version))
@@ -70,7 +70,7 @@ impl Workspace {
     pub async fn stats(&self, daily: bool) -> Result<Report> {
         let mut report = Report {
             schema_version: 1,
-            scope_id: self.scope.clone(),
+            scope_id: self.scope_id().to_owned(),
             daily,
             total: FilterStats {
                 mode: "all".into(),
@@ -93,7 +93,7 @@ impl Workspace {
              WHERE f.scope_id = ?",
         )
         .bind(daily)
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .fetch_all(&mut *tx)
         .await?;
         let mut filters = BTreeMap::new();

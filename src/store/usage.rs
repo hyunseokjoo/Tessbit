@@ -12,7 +12,7 @@ impl Workspace {
         let duplicate: bool = query_scalar(
             "SELECT EXISTS(SELECT 1 FROM usage WHERE scope_id = ? AND response_id = ?)",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(&response.id)
         .fetch_one(&mut *tx)
         .await?;
@@ -25,7 +25,7 @@ impl Workspace {
             "SELECT input_tokens, cached_tokens, output_tokens FROM usage
              WHERE scope_id = ? AND provider IS ? AND model IS ?",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(&response.provider)
         .bind(&response.model)
         .fetch_all(&mut *tx)
@@ -51,7 +51,7 @@ impl Workspace {
              VALUES (?, ?, coalesce(?, CAST(strftime('%s','now') AS INTEGER)), ?, ?, ?, ?, ?)
              ON CONFLICT(scope_id, response_id) DO NOTHING",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(&response.id)
         .bind(response.created_at)
         .bind(&response.provider)
@@ -77,7 +77,7 @@ impl Workspace {
              FROM usage WHERE scope_id = ?",
         )
         .bind(daily)
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .fetch_all(conn)
         .await?;
         let mut groups = BTreeMap::new();
