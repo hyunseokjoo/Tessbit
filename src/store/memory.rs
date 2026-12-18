@@ -230,21 +230,58 @@ impl Workspace {
         let Some(mut conn) = self.existing().await? else {
             return Ok(None);
         };
-        let pinned: Option<(i64, String)> = query_as(
-            "SELECT note.id, note.body
-             FROM scope_memory_space AS chosen
-             JOIN memory_pin AS pin
-               ON pin.project_id = chosen.project_id AND pin.space_id = chosen.space_id
-             JOIN memory_note AS note
-               ON note.project_id = pin.project_id AND note.space_id = pin.space_id
-              AND note.id = pin.note_id
-             WHERE chosen.scope_id = ?",
-        )
-        .bind(self.scope_id())
-        .fetch_optional(&mut conn)
-        .await?;
+        let pinned = pinned_note(&mut conn, self.scope_id()).await?;
         Ok(pinned.map(|(id, body)| render_pinned(id, &body)))
     }
+}
+
+impl Workspace {
+    /// SessionStart: returns the pinned note rendered as by `pinned_context`
+    /// only for the first start event of this agent's session in this scope.
+    /// Concurrent or repeated events, a later space switch, a missing session
+    /// ID or no pin all return `None`; nothing is claimed until a note is sent.
+    pub async fn deliver_pinned(
+        &self,
+        agent: Option<&str>,
+        external_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        let Some(session) = self.local_session(agent, external_id).await? else {
+            return Ok(None);
+        };
+        let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        let Some((id, body)) = pinned_note(&mut tx, self.scope_id()).await? else {
+            return Ok(None);
+        };
+        let claimed = query(
+            "INSERT INTO memory_delivery(session_id, note_id) VALUES (?, ?)
+             ON CONFLICT(session_id) DO NOTHING",
+        )
+        .bind(session)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        // A failed commit returns the error, so no body leaves without a claim.
+        tx.commit().await?;
+        Ok((claimed == 1).then(|| render_pinned(id, &body)))
+    }
+}
+
+async fn pinned_note(conn: &mut SqliteConnection, scope_id: &str) -> Result<Option<(i64, String)>> {
+    Ok(query_as(
+        "SELECT note.id, note.body
+         FROM scope_memory_space AS chosen
+         JOIN memory_pin AS pin
+           ON pin.project_id = chosen.project_id AND pin.space_id = chosen.space_id
+         JOIN memory_note AS note
+           ON note.project_id = pin.project_id AND note.space_id = pin.space_id
+          AND note.id = pin.note_id
+         WHERE chosen.scope_id = ?",
+    )
+    .bind(scope_id)
+    .fetch_optional(conn)
+    .await?)
 }
 
 /// Frames the note between an opening and a closing line that share a tag
