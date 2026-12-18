@@ -2,6 +2,19 @@
 //! This output is a reading aid, not a patch. Registration belongs to the caller.
 //! In this display, `=N` means N unchanged context lines were omitted.
 use std::borrow::Cow;
+use std::io::{self, Write};
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DiffBit;
+
+impl super::Bit for DiffBit {
+    fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+        match std::str::from_utf8(input) {
+            Ok(text) => output.write_all(&compact(text)),
+            Err(_) => output.write_all(input),
+        }
+    }
+}
 
 const MAX_INPUT: usize = 8 * 1024 * 1024;
 const NO_NEWLINE: &str = "\\ No newline at end of file";

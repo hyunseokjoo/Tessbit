@@ -1,13 +1,9 @@
-// Stage-one tests exercise the real Bit without changing the shared registry.
-// The temporary harness (or this integration target) uses the real tokenizer too.
-#[path = "../src/bits/diff.rs"]
-mod diff;
-#[allow(dead_code)]
-#[path = "../src/tokens.rs"]
-mod tokens;
+use tessbit::count_tokens;
 
 fn compact(input: &str) -> String {
-    String::from_utf8(diff::compact(input).into_owned()).unwrap()
+    let mut out = Vec::new();
+    tessbit::filter(tessbit::Mode::Diff, input.as_bytes(), &mut out).unwrap();
+    String::from_utf8(out).unwrap()
 }
 
 fn git_file(name: &str, body: &str) -> String {
@@ -21,9 +17,7 @@ fn basic() -> String {
 }
 
 fn unchanged(input: &str) {
-    let output = diff::compact(input);
-    assert!(matches!(output, std::borrow::Cow::Borrowed(_)));
-    assert_eq!(output.as_ref(), input.as_bytes());
+    assert_eq!(compact(input), input);
 }
 
 fn changes(text: &str) -> Vec<&str> {
@@ -90,7 +84,7 @@ fn diff_corpus_93_preserves_both_complete_hunks_and_all_changes() {
     }
     assert_eq!(changes(&output), changes(input));
     assert_eq!(output.matches("=3\n").count(), 4);
-    assert!(tokens::count_tokens(&output).unwrap() <= tokens::count_tokens(input).unwrap());
+    assert!(count_tokens(&output).unwrap() <= count_tokens(input).unwrap());
 }
 
 #[test]
@@ -324,7 +318,7 @@ fn diff_token_increase_with_fewer_bytes_keeps_original() {
     let input = "--- file\n+++ file\n@@ -1,2 +1,2 @@\n information\n-old\n+new\n";
     let candidate = input.replace(" information\n", "=1\n");
     assert!(candidate.len() < input.len());
-    assert!(tokens::count_tokens(&candidate).unwrap() > tokens::count_tokens(input).unwrap());
+    assert!(count_tokens(&candidate).unwrap() > count_tokens(input).unwrap());
     unchanged(input);
 }
 

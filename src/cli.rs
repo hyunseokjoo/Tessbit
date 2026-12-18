@@ -1,3 +1,4 @@
+use crate::summarize;
 use std::{ffi::OsString, net::SocketAddr};
 use tessbit::Mode;
 
@@ -10,11 +11,16 @@ pub enum Command {
     Stats { daily: bool, json: bool },
     Gateway(SocketAddr),
     Filter(Mode),
+    Summarize(summarize::Kind, OsString),
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
     let args = args.collect::<Vec<_>>();
     match args.as_slice() {
+        [cmd, kind, keep, file] if cmd == "summarize" && keep == "--keep" => {
+            let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
+            Ok(Command::Summarize(kind, file.clone()))
+        }
         [arg] if arg == "gateway" => Ok(Command::Gateway(SocketAddr::from(([127, 0, 0, 1], 0)))),
         [arg, flag, value] if arg == "gateway" && flag == "--listen" => {
             let address = value.to_str().ok_or(())?.parse().map_err(|_| ())?;
