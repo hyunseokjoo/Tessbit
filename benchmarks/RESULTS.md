@@ -1,0 +1,93 @@
+# Tessbit vs rtk
+
+**Baseline, 18 December 2026.** Tessbit saved **668 of 8,162 tokens (8.18%)** and rtk saved **5,081 (62.25%)**. Tessbit kept 90 of 90 required facts, rtk kept 76. Tessbit trails on raw savings and latency. No overall win.
+
+[Method and commands](README.md) · [Case definitions](corpus.py) · [Tracking issue #93](https://github.com/hyunseokjoo/Tessbit/issues/93)
+
+## Fixed synthetic inputs
+
+Tessbit `2edc5fe`, release profile, rtk 1.4.0, macOS arm64, Python 3.12.10, Cargo 1.99.1. Each CLI ran 21 times per case after validation. All 17 cases used the default adapters in `corpus.py`. Both tools saw the same bytes per case. A second run matched all hashes, output token counts, missing IDs and exit codes.
+
+Values in pairs are Tessbit / rtk. “Credited” removes positive savings for any case missing a required fact. Raw savings and retention remain separate gates for a win. The control must stay exact.
+
+| Category | Input | Saved | Credited | Kept T / R / possible | p50 ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Reads | 1,207 | 0 / 0 | 0 / 0 | 8 / 8 / 8 | 13.81 / 6.14 | 35.67 / 15.71 |
+| Search | 1,080 | 0 / 620 | 0 / 0 | 14 / 10 / 14 | 11.53 / 5.82 | 11.97 / 6.59 |
+| Paths | 680 | 0 / 437 | 0 / 0 | 8 / 7 / 8 | 11.12 / 6.22 | 11.71 / 8.00 |
+| Git | 1,310 | 0 / 892 | 0 / 33 | 16 / 15 / 16 | 11.40 / 4.37 | 12.39 / 4.91 |
+| Rust | 535 | 0 / 417 | 0 / 417 | 6 / 6 / 6 | 59.64 / 4.86 | 65.22 / 5.73 |
+| Python | 487 | 0 / 421 | 0 / 0 | 7 / 6 / 7 | 64.84 / 5.75 | 71.82 / 8.34 |
+| JavaScript | 927 | 0 / 524 | 0 / 0 | 13 / 10 / 13 | 38.41 / 5.85 | 103.39 / 10.67 |
+| JSON | 659 | 327 / 602 | 327 / 0 | 5 / 4 / 5 | 63.71 / 6.41 | 81.13 / 7.29 |
+| Logs | 1,269 | 341 / 1,168 | 341 / 0 | 10 / 7 / 10 | 60.38 / 5.55 | 65.60 / 6.28 |
+| Opaque control | 8 | 0 / 0 | 0 / 0 | 3 / 3 / 3 | 12.00 / 5.67 | 12.92 / 6.11 |
+| **Total** | **8,162** | **668 / 5,081** | **668 / 450** | **90 / 76 / 90** | **12.26 / 5.64** | **74.42 / 10.23** |
+
+rtk omitted the last hit in each of two files for both grep and rg, last find path, last git-log subject, pytest warning count, Vitest location and error, TypeScript column, last JSON record, repeated log message and both log time endpoints. Both preserved the tested pipeline exits. The shell provided `pipefail`. Native wrapper and hook validation is pending.
+
+### Review correction
+
+The original 88 checks accepted a line number from the wrong file and matched numeric suffixes in counts. The updated 90 checks require the exact file, line and body for three hits per file, plus numeric boundaries. Removing just the last line in either search case now saves 14 raw tokens and earns zero credit. The table retains the initial timing samples because these changes affect only untimed scoring. A fresh 21-run check under higher load gave identical inputs, token counts and exits, with p50 of 37.18 / 11.44 ms and p95 of 166.49 / 27.42 ms.
+
+## Local workload
+
+The private snapshot used the first parser. Review subsequently corrected a potential undercount for native Codex commands returning JSON shaped like a tool envelope. The correction was verified on synthetic data only. The UTC cutoff was 2026-12-18 13:57. Claude contributed 7,917 matched results, 17,292,251 bytes and 4,374,041 tokens. Codex contributed 708 results, 1,978,863 bytes and 554,120 tokens. The scan excluded 106 duplicate IDs, 511 ambiguous nested calls and 10 unavailable results. These are observed output sizes, independent of provider billing.
+
+Of **8,625 results and 4,928,161 tokens**, 8,304 results had compound shell syntax. Whole-result assignment can overstate an individual command's opportunity. The focused subset contains **618 results and 464,202 tokens**. Unknown executables are pooled to avoid disclosing names. Counts below are selected leading commands.
+
+| Leading command | Calls | Bytes | Tokens | Focused calls | Focused tokens |
+|---|---:|---:|---:|---:|---:|
+| cat | 808 | 4,946,365 | 1,209,211 | 143 | 222,579 |
+| sed | 1,047 | 2,863,221 | 684,236 | 126 | 63,656 |
+| Other | 1,506 | 2,312,625 | 612,619 | 0 | 0 |
+| grep | 1,126 | 2,047,664 | 508,103 | 137 | 49,735 |
+| Python interpreter | 947 | 1,223,171 | 335,045 | 33 | 35,011 |
+| git diff | 270 | 838,499 | 217,849 | 30 | 34,345 |
+| ls | 300 | 564,974 | 169,012 | 8 | 1,026 |
+| git status | 181 | 411,718 | 101,851 | 2 | 364 |
+| gh pr | 241 | 309,917 | 91,572 | 23 | 11,360 |
+| git fetch | 187 | 293,618 | 80,426 | 0 | 0 |
+| git show | 94 | 327,381 | 77,467 | 4 | 9,438 |
+| git log | 112 | 224,185 | 59,250 | 1 | 51 |
+| find | 78 | 239,941 | 54,712 | 0 | 0 |
+| rg | 70 | 167,119 | 45,951 | 18 | 10,131 |
+| curl | 14 | 25,137 | 8,968 | 1 | 1,280 |
+| cargo test | 9 | 16,073 | 5,897 | 0 | 0 |
+
+Conservative offline routing saved **0 tokens** on the matched sample. Read, search and diff have no dedicated filter on this revision. Identical results for the same command label within a transcript account for only 3,659 tokens. Across cat, sed, head and tail, 4,412 of 161,201 lines overlap a prior block of six or more lines. Cross-call deduplication alone offers limited leverage here.
+
+## Live commands in this checkout
+
+`python3 -B benchmarks/dogfood.py` on `2edc5fe` measured release CLI stdout. The JSON evaluation contains timing numbers and may vary. The diff covers that commit against its parent.
+
+| Command | Mode | Input | Output | Saved |
+|---|---|---:|---:|---:|
+| cat | pass | 1,610 | 1,610 | 0 |
+| sed | pass | 1,339 | 1,339 | 0 |
+| rg | pass | 1,452 | 1,452 | 0 |
+| git ls-files | pass | 96 | 96 | 0 |
+| git diff | pass | 6,334 | 6,334 | 0 |
+| cargo test --lib | logs | 343 | 343 | 0 |
+| filter_eval | json | 1,689 | 1,157 | 532 |
+
+## Decision log and intended features
+
+The first review covered the README, Gateway notes, 77 earlier issue bodies, PR descriptions through #100, and local architecture, domain, memory, schema and TB-01–30 design notes. The implementation snapshot is pinned above. Later PRs are tracked separately.
+
+| Decision | Evidence and next check |
+|---|---|
+| [#95](https://github.com/hyunseokjoo/Tessbit/issues/95) Group search paths | 59,866 focused tokens. Repeated paths can be factored without hiding the last hit. Require all file, line and body triples in order. |
+| [#96](https://github.com/hyunseokjoo/Tessbit/issues/96) Factor read prefixes | 286,235 focused tokens, the largest opportunity. Test reversibility before exposing any source transformation to agents. |
+| [#97](https://github.com/hyunseokjoo/Tessbit/issues/97) Group directories | rtk saved 437 on find by omitting names. Retain every path, including the tail. |
+| [#98](https://github.com/hyunseokjoo/Tessbit/issues/98) Reduce startup cost | The p95 gap exceeds 64 ms. Profile fresh process startup and counting while preserving token guards. |
+| [#99](https://github.com/hyunseokjoo/Tessbit/issues/99) Compact diffs | 34,345 focused tokens. Keep every hunk coordinate and signed change. |
+| Keep arbitrary Python and mixed commands unchanged | No reliable output contract for arbitrary scripts. Restrict experiments to recognized output structures. No shell evaluation of transcript data. |
+
+### Existing work already assigned
+
+- Filter storage, byte-exact recall, deletion, cache, bit settings, pipelines and search are covered by #7–9, #14–15, #26 and #43–46. Large logs and final token, byte and flush guards belong to #85–86.
+- A single execution with exit and stderr preservation, Claude and Codex registration, detach, events and accounting belong to #16–20 and #40–42. #76 and #77 add explicit Cargo and timed-log modes. These do not cover automatic selection for read and search commands.
+- CLI and JSON token reports, npm and Python launchers, and offline evaluation work are tracked by #37–39, #23–24 and #78–83. No package publication is needed.
+- Project linkage, memory spaces, session observations, summaries, pins and one-time delivery are covered by #11–13, #21, #25 and #48–58. The local listener alone does not provide authenticated forwarding, cancellation, request metrics or evidence linkage. Those are in #27–30 and #60–67.
+- Outside those issues, automatic routing for the dominant commands, hook-level access to recall, numbered reads, Git history and status, structured PR output, pytest, Vitest and TypeScript diagnostics still need evaluation. The sample had no leading pytest, Vitest or tsc calls. Their priority comes from benchmark losses. Dashboard/API, cross-agent handoff, automatic memory lifecycle, repository indexing and semantic or graph search remain design questions with no measured savings here.
