@@ -46,3 +46,18 @@ Omit the timestamp for a fresh snapshot. This optional scan walks local Claude C
 Match Claude Bash tool IDs and Codex response call IDs within one JSONL file. Suppress repeated result IDs across files per provider. Accept native shell calls and a single literal nested `tools.exec_command` in a Codex exec event. Unwrap an outer result object only for a direct `text(await tools.exec_command(...))` call. Preserve JSON printed via `.output` even if it has an `output` key. Skip ambiguous scripts, unavailable results and compression placeholders. Count observed result text, which may already have been truncated, merged with stderr or formatted by the client. Nested calls can include surrounding tool text. The parser is a workload estimate, unsuitable for deciding which commands may be executed.
 
 A compound result is charged once to its first executable after setup. The narrower “focused” column permits a leading `cd &&` and simple output pipes such as `head` or `sort`. It excludes unknown commands, multiline scripts, redirects and mixed producers. These are shell heuristics. Only non-compound build/test output is routed to `logs` and recognizable jq, curl or gh api JSON to `json`. Other results pass through. The report separates exact same-label repeated output tokens from six-line overlap across reads within one file. Neither is counted as saved.
+
+### Comparing a candidate mode
+
+Use a release build you have reviewed locally. The optional candidate runner submits only **focused** result text to the selected stdin filter. It runs the repository binary with fixed arguments in a temporary, uninitialized directory. It never runs an executable named in a transcript or sends text to rtk. Empty-input probes must succeed before reading any records. Unsupported filters abort the run.
+
+After the corresponding filters land, compare them using the same cutoff.
+
+```sh
+python3 -B benchmarks/candidate.py --until 2026-12-18T13:57:00.000Z --mode matches --mode paths
+python3 -B benchmarks/dogfood.py --diff-rev 2edc5fe --mode rg=matches --mode paths=paths
+```
+
+`candidate_calls` and `candidate_tokens` are the measured subset. `candidate_saved` is signed and already included in `saved`. `reduced`, `unchanged` and `expanded` count individual results by token delta. `candidate_unmeasured` counts selected results without a token measurement. A label can be selected by one candidate per run. For example, test `read-blocks` and `numbered` separately because both target cat and sed. Report their results separately to avoid double counting. A decrease in this replay is an explicit-mode opportunity. Automatic hook coverage and information retention require separate evidence.
+
+`--diff-rev` pins the actual Git diff to one commit and its first parent. The other dogfood inputs reflect the current checkout. For a build with Rust test summaries use `--mode "cargo test=summary:cargo-test"` on the repository commands. This option includes the recovery trailer and writes the original to a temporary directory. The optional local usage runner accepts stdin filters only. `reference.json` records the original case-level token counts, missing facts and a fingerprint of each input, adapter, exit and checklist. Changing a mode under test leaves that fingerprint alone. Changing the corpus requires a separate comparison with a new baseline.
