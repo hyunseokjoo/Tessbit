@@ -1,5 +1,20 @@
 use serde_json::value::RawValue;
 use std::borrow::Cow;
+use std::io::{self, Write};
+
+/// JSON whitespace compaction without normalizing literals or object order.
+/// Inputs over the engine's processing limit stream unchanged.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JsonBit;
+
+impl super::Bit for JsonBit {
+    fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+        match std::str::from_utf8(input) {
+            Ok(text) => output.write_all(&compact(text)),
+            Err(_) => output.write_all(input),
+        }
+    }
+}
 
 pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     // Validate without materializing a map or normalizing numeric literals.
