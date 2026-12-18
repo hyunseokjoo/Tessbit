@@ -428,6 +428,8 @@ const UNAUTHORIZED: &str =
     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nUnauthorized\n";
 const BAD_REQUEST: &str =
     "HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n";
+const BAD_GATEWAY: &str =
+    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Gateway\n";
 const ACCEPTED: &str = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
 
 const UPSTREAM_TOKEN: &str = "synthetic-upstream-secret-TB61";
@@ -442,10 +444,28 @@ fn assert_no_connection(listener: &TcpListener) {
     );
 }
 
+// Authentication-only tests share the production gate with a synthetic handler.
+fn serve_authenticated_connection(
+    connection: &mut TcpStream,
+    token: Option<&str>,
+    handler: &mut impl FnMut(&[u8]),
+) {
+    gateway::serve_connection(connection, token, &mut |request| {
+        handler(request);
+        Ok(gateway::ProviderResponse {
+            status: 204,
+            body: Vec::new(),
+        })
+    });
+}
+
 // This adapter consumes only Gateway's constructed destination and wire bytes.
 // It performs one raw exchange and returns the actual status, including 3xx.
 // Routing, credentials and redirect policy are all owned by src/gateway.rs.
-fn loopback_exchange(authority: &str, tls: bool, bytes: &[u8]) -> Result<u16, ()> {
+fn loopback_exchange(
+    prepared: &gateway::ProviderRequest<'_>,
+) -> Result<gateway::ProviderResponse, ()> {
+    let (authority, tls, bytes) = prepared.wire_parts();
     let address: SocketAddr = authority.parse().map_err(|_| ())?;
     assert!(address.ip().is_loopback());
     assert!(!tls, "these tests never use external or TLS services");
@@ -467,13 +487,17 @@ fn loopback_exchange(authority: &str, tls: bool, bytes: &[u8]) -> Result<u16, ()
         stream.read_exact(&mut byte).map_err(|_| ())?;
         head.push(byte[0]);
     }
-    std::str::from_utf8(&head)
+    let status = std::str::from_utf8(&head)
         .map_err(|_| ())?
         .split_whitespace()
         .nth(1)
         .ok_or(())?
         .parse()
-        .map_err(|_| ())
+        .map_err(|_| ())?;
+    Ok(gateway::ProviderResponse {
+        status,
+        body: Vec::new(),
+    })
 }
 
 fn receive_mock_request(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
@@ -508,7 +532,11 @@ fn receive_mock_request(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
     let length: usize = std::str::from_utf8(&bytes)
         .unwrap()
         .lines()
-        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then_some(value.trim())
+        })
         .unwrap()
         .parse()
         .unwrap();
@@ -570,11 +598,12 @@ fn provider_destination_and_authentication_ignore_local_headers_paths_and_body_f
         let mut results = Vec::new();
         for _ in 0..count {
             let (mut stream, _) = local.accept().unwrap();
-            gateway::serve_connection(&mut stream, Some(CONFIGURED), &mut |request| {
+            serve_authenticated_connection(&mut stream, Some(CONFIGURED), &mut |request| {
                 results.push(
                     provider
                         .prepare(request)
-                        .and_then(|request| request.send_once(loopback_exchange)),
+                        .and_then(|request| request.send_once(loopback_exchange))
+                        .map(|response| response.status),
                 );
             });
         }
@@ -629,7 +658,8 @@ fn gateway_rejects_actual_redirect_statuses_without_contacting_location() {
         let result = provider
             .prepare(local_request.as_bytes())
             .unwrap()
-            .send_once(loopback_exchange);
+            .send_once(loopback_exchange)
+            .map(|response| response.status);
         if (300..400).contains(&status) {
             assert_eq!(result, Err(gateway::ProviderError::Redirect));
         } else {
@@ -692,10 +722,11 @@ fn invalid_provider_settings_stop_before_transport_and_errors_are_redacted() {
         let result = gateway::ModelProvider::new(&endpoint, &credential).and_then(|provider| {
             provider
                 .prepare(request("", "{}").as_bytes())?
-                .send_once(|authority, tls, bytes| {
+                .send_once(|prepared| {
                     exchanges += 1;
-                    loopback_exchange(authority, tls, bytes)
+                    loopback_exchange(prepared)
                 })
+                .map(|response| response.status)
         });
         assert_eq!(result, Err(gateway::ProviderError::Configuration));
         let error = result.unwrap_err();
@@ -741,18 +772,24 @@ fn provider_preserves_configured_https_and_ipv6_authorities_and_redacts_exchange
         let local = request("", "{}");
         let prepared = provider.prepare(local.as_bytes()).unwrap();
         assert_eq!(
-            prepared.send_once(|authority, tls, bytes| {
-                assert_eq!(authority, expected_authority);
-                assert_eq!(tls, expected_tls);
-                assert!(bytes.starts_with(format!("POST {target} HTTP/1.1\r\n").as_bytes()));
-                Ok(204)
-            }),
+            prepared
+                .send_once(|prepared| {
+                    let (authority, tls, bytes) = prepared.wire_parts();
+                    assert_eq!(authority, expected_authority);
+                    assert_eq!(tls, expected_tls);
+                    assert!(bytes.starts_with(format!("POST {target} HTTP/1.1\r\n").as_bytes()));
+                    Ok(gateway::ProviderResponse {
+                        status: 204,
+                        body: Vec::new(),
+                    })
+                })
+                .map(|response| response.status),
             Ok(204)
         );
         let error = provider
             .prepare(local.as_bytes())
             .unwrap()
-            .send_once(|_, _, _| Err(()))
+            .send_once(|_| Err(()))
             .unwrap_err();
         assert_eq!(error.to_string(), "Gateway provider exchange failed");
         assert!(!format!("{error:?}: {error}").contains("synthetic-token"));
@@ -831,7 +868,14 @@ fn cli_provider_configuration_is_validated_before_listening_without_secret_outpu
             );
         }
     }
-    // Both settings are read at startup, but TB-27 owns CLI transmission.
+    // A configured provider now receives exactly one request from the CLI.
+    let mock = thread::spawn(move || {
+        let (mut stream, _) = receive_mock_request(&selected);
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        assert_no_connection(&selected);
+    });
     let mut running = project.spawn_environment_command(
         &mut Command::new(env!("CARGO_BIN_EXE_tessbit")),
         &["gateway"],
@@ -853,7 +897,7 @@ fn cli_provider_configuration_is_validated_before_listening_without_secret_outpu
         address,
         request(&format!("X-Tessbit-Token: {CONFIGURED}\r\n"), "{}").as_bytes(),
     );
-    assert_eq!(response, ACCEPTED);
+    assert!(response.starts_with("HTTP/1.1 204 "));
     let (head, body) = response.split_once("\r\n\r\n").unwrap();
     assert!(
         !head.to_ascii_lowercase().contains("content-length:"),
@@ -862,7 +906,7 @@ fn cli_provider_configuration_is_validated_before_listening_without_secret_outpu
     assert_eq!(body, "");
     running.stop();
     assert_eq!(running.error(), "");
-    assert_no_connection(&selected);
+    mock.join().unwrap();
     assert_no_connection(&other);
     assert_eq!(fs::read(database).unwrap(), before);
     fn assert_clean(root: &std::path::Path) {
@@ -978,7 +1022,7 @@ fn mock_server_only_dispatches_authenticated_requests_without_local_header() {
         let mut reached = Vec::new();
         for _ in 0..count {
             let (mut connection, _) = listener.accept().unwrap();
-            gateway::serve_connection(&mut connection, Some(CONFIGURED), &mut |request| {
+            serve_authenticated_connection(&mut connection, Some(CONFIGURED), &mut |request| {
                 reached.push(request.to_vec());
             });
         }
@@ -1027,7 +1071,7 @@ fn absent_empty_or_ambiguous_configuration_never_reaches_handler() {
             let mut reached = 0;
             for _ in 0..3 {
                 let (mut connection, _) = listener.accept().unwrap();
-                gateway::serve_connection(&mut connection, configured, &mut |_| reached += 1);
+                serve_authenticated_connection(&mut connection, configured, &mut |_| reached += 1);
             }
             reached
         });
@@ -1073,7 +1117,7 @@ fn cli_authentication_keeps_responses_logs_and_existing_database_free_of_secrets
         ] {
             let response = exchange(address, request(&headers, BODY).as_bytes());
             let valid = configured == Some(CONFIGURED) && valid;
-            assert_eq!(response, if valid { ACCEPTED } else { UNAUTHORIZED });
+            assert_eq!(response, if valid { BAD_GATEWAY } else { UNAUTHORIZED });
             for marker in [CONFIGURED, INPUT_TOKEN, BODY] {
                 assert!(!response.contains(marker));
             }
@@ -1139,7 +1183,9 @@ fn malformed_or_incomplete_requests_never_reach_handler() {
         let mut reached = 0;
         for _ in 0..count {
             let (mut connection, _) = listener.accept().unwrap();
-            gateway::serve_connection(&mut connection, Some(CONFIGURED), &mut |_| reached += 1);
+            serve_authenticated_connection(&mut connection, Some(CONFIGURED), &mut |_| {
+                reached += 1
+            });
         }
         reached
     });
@@ -1155,7 +1201,7 @@ fn missing_authentication_is_rejected_before_waiting_for_body() {
     let address = listener.local_addr().unwrap();
     let mock = thread::spawn(move || {
         let (mut connection, _) = listener.accept().unwrap();
-        gateway::serve_connection(&mut connection, Some(CONFIGURED), &mut |_| {
+        serve_authenticated_connection(&mut connection, Some(CONFIGURED), &mut |_| {
             panic!("unauthenticated request reached handler")
         });
     });
@@ -1209,3 +1255,6 @@ fn filter_and_stats_never_bind_even_when_network_binding_is_denied() {
         assert!(!running.output().contains("Gateway listening"));
     }
 }
+
+#[path = "gateway/forwarding.rs"]
+mod forwarding;

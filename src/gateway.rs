@@ -5,6 +5,10 @@ use std::{
 };
 use tessbit::Result;
 
+#[path = "gateway/transport.rs"]
+mod transport;
+pub(crate) use transport::Transport;
+
 const AUTH_HEADER: &str = "x-tessbit-token";
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
@@ -12,7 +16,8 @@ const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nUnauthorized\n";
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n";
-const ACCEPTED: &[u8] = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+const BAD_GATEWAY: &[u8] =
+    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Gateway\n";
 
 pub fn run(address: SocketAddr, out: &mut impl Write) -> Result<()> {
     if !address.ip().is_loopback() {
@@ -20,17 +25,18 @@ pub fn run(address: SocketAddr, out: &mut impl Write) -> Result<()> {
     }
     let token = std::env::var("TESSBIT_GATEWAY_TOKEN").ok();
     let provider = ModelProvider::from_env()?;
+    let transport = Transport::new()?;
     let listener = TcpListener::bind(address)?;
     writeln!(out, "Gateway listening on {}", listener.local_addr()?)?;
     out.flush()?;
     for connection in listener.incoming() {
         let mut connection = connection?;
-        // TB-27 will connect the prepared request to a transport and relay its
-        // response. The CLI currently returns 204 without provider I/O.
         serve_connection(&mut connection, token.as_deref(), &mut |request| {
-            if let Some(provider) = &provider {
-                let _ = provider.prepare(request);
-            }
+            provider
+                .as_ref()
+                .ok_or(ProviderError::Configuration)?
+                .prepare(request)?
+                .send_once(|prepared| transport.exchange(prepared))
         });
     }
     Ok(())
@@ -41,7 +47,7 @@ pub fn run(address: SocketAddr, out: &mut impl Write) -> Result<()> {
 pub(crate) fn serve_connection(
     connection: &mut TcpStream,
     token: Option<&str>,
-    handler: &mut impl FnMut(&[u8]),
+    handler: &mut impl FnMut(&[u8]) -> std::result::Result<ProviderResponse, ProviderError>,
 ) {
     // Request failures never escape into diagnostics or stop the listener.
     if connection
@@ -53,14 +59,54 @@ pub(crate) fn serve_connection(
     {
         return;
     }
-    let response = match authenticate(connection, token) {
-        Ok(request) => {
-            handler(&request);
-            ACCEPTED
-        }
-        Err(response) => response,
+    let failure = match authenticate(connection, token) {
+        Ok(request) => match handler(&request) {
+            Ok(response) => {
+                let _ = response.write_to(connection);
+                return;
+            }
+            Err(ProviderError::Request) => BAD_REQUEST,
+            Err(_) => BAD_GATEWAY,
+        },
+        Err(failure) => failure,
     };
-    let _ = connection.write_all(response);
+    let _ = connection.write_all(failure);
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ProviderResponse {
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
+}
+
+impl std::fmt::Debug for ProviderResponse {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("ProviderResponse")
+            .field("status", &self.status)
+            .field("body_length", &self.body.len())
+            .finish()
+    }
+}
+
+impl ProviderResponse {
+    fn write_to(&self, connection: &mut impl Write) -> std::io::Result<()> {
+        let reason = if self.status == 204 {
+            "No Content"
+        } else {
+            "Upstream"
+        };
+        write!(
+            connection,
+            "HTTP/1.1 {} {reason}\r\nConnection: close\r\n",
+            self.status
+        )?;
+        // RFC 9110 forbids Content-Length on 204. A 304 never reaches relay.
+        if self.status != 204 {
+            write!(connection, "Content-Length: {}\r\n", self.body.len())?;
+        }
+        connection.write_all(b"\r\n")?;
+        connection.write_all(&self.body)
+    }
 }
 
 fn token_is_valid(token: &str) -> bool {
@@ -319,15 +365,18 @@ impl ModelProvider {
         if body.len() > MAX_BODY {
             return Err(ProviderError::Request);
         }
+        validate_nonstreaming(body)?;
         let mut bytes = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.target, self.authority, self.credential, body.len()
         )
         .into_bytes();
+        let body_offset = bytes.len();
         bytes.extend_from_slice(body);
         Ok(ProviderRequest {
             provider: self,
             bytes,
+            body_offset,
         })
     }
 }
@@ -335,26 +384,58 @@ impl ModelProvider {
 pub(crate) struct ProviderRequest<'a> {
     provider: &'a ModelProvider,
     bytes: Vec<u8>,
+    body_offset: usize,
 }
 
 impl ProviderRequest<'_> {
-    // TB-27's transport must do exactly one HTTP exchange (with TLS when true),
-    // without proxies, redirects or retries. It receives only the configured
-    // authority and freshly constructed wire request. This boundary owns the
-    // status policy; Location is never accepted as a second destination.
-    #[allow(dead_code)] // Production transport/response relay belongs to TB-27.
+    #[cfg(test)]
+    pub(crate) fn wire_parts(&self) -> (&str, bool, &[u8]) {
+        (&self.provider.authority, self.provider.tls, &self.bytes)
+    }
+
+    // Only this prepared value reaches transport; no local headers or routing.
     pub(crate) fn send_once(
         self,
-        exchange: impl FnOnce(&str, bool, &[u8]) -> std::result::Result<u16, ()>,
-    ) -> std::result::Result<u16, ProviderError> {
-        let status = exchange(&self.provider.authority, self.provider.tls, &self.bytes)
-            .map_err(|_| ProviderError::Transport)?;
-        if (300..400).contains(&status) {
+        exchange: impl FnOnce(&Self) -> std::result::Result<ProviderResponse, ()>,
+    ) -> std::result::Result<ProviderResponse, ProviderError> {
+        let response = exchange(&self).map_err(|_| ProviderError::Transport)?;
+        if (300..400).contains(&response.status) {
             return Err(ProviderError::Redirect);
         }
-        if !(100..600).contains(&status) {
+        if !(200..600).contains(&response.status) {
             return Err(ProviderError::Transport);
         }
-        Ok(status)
+        Ok(response)
     }
+}
+
+// Inspect only the streaming switch and retain the original JSON bytes. Reject
+// duplicate/escaped stream keys rather than letting provider parsers disagree.
+fn validate_nonstreaming(body: &[u8]) -> std::result::Result<(), ProviderError> {
+    use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+    struct Nonstreaming;
+    impl<'de> Visitor<'de> for Nonstreaming {
+        type Value = ();
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a nonstreaming model request object")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<(), M::Error> {
+            let mut seen = false;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "stream" {
+                    if seen || map.next_value::<bool>()? {
+                        return Err(de::Error::custom("unsupported streaming request"));
+                    }
+                    seen = true;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut json = serde_json::Deserializer::from_slice(body);
+    serde::Deserializer::deserialize_map(&mut json, Nonstreaming)
+        .and_then(|()| json.end())
+        .map_err(|_| ProviderError::Request)
 }

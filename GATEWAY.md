@@ -39,9 +39,10 @@ repeated (including identical repeats), or comma-joined local tokens receive the
 same fixed `401 Unauthorized` response. Only successfully authenticated requests
 reach the handler, after the complete local authentication header is removed.
 The body and other headers are preserved at this local handler boundary.
-Authentication precedes reading the body. The CLI returns `204 No Content`
-with no body and **no Content-Length header**, as required by RFC 9110 §8.6.
-It does not transmit to a provider or relay model responses; that belongs to #27.
+Authentication precedes reading the body. Authenticated requests reach the configured
+provider only after the nonstreaming JSON check described below. Provider responses
+retain their HTTP status and body bytes. A `204 No Content` response has no body
+and **no Content-Length header**, as required by RFC 9110 §8.6.
 
 Malformed requests receive fixed `400 Bad Request` responses. Header folding,
 whitespace before a header name's colon, repeated Host/Content-Length headers,
@@ -62,20 +63,21 @@ They define one full endpoint and its separate Bearer credential; there is no
 fallback to `TESSBIT_GATEWAY_TOKEN` or to local request credentials.
 
 ```sh
-# Synthetic examples only; the CLI still does not contact this endpoint.
+# Synthetic configuration example; no real model credentials are needed for tests.
 TESSBIT_GATEWAY_TOKEN=synthetic-local-token \
 TESSBIT_PROVIDER_ENDPOINT=https://models.example/v1/messages \
 TESSBIT_PROVIDER_TOKEN=synthetic-upstream-token \
 tessbit gateway
 ```
 
-If both provider settings are absent, the existing local-only listener remains
-available. If either setting is present, both must be valid and nonempty. Invalid
+If both provider settings are absent, the loopback listener remains available;
+authenticated requests receive fixed `502 Bad Gateway` responses with no provider
+I/O. If either setting is present, both must be valid and nonempty. Invalid
 or non-Unicode settings fail with exit status 1 before listening or any provider
 I/O. The fixed diagnostic is `Invalid Gateway provider configuration`; it never
 includes an endpoint, credential, local request or underlying parser error.
 Configuration is never persisted. A valid provider setting does not relax local
-authentication or cause network traffic from the CLI.
+authentication. Startup itself performs no provider I/O.
 
 The endpoint grammar is deliberately limited:
 
@@ -91,7 +93,8 @@ The endpoint grammar is deliberately limited:
 Endpoints are limited to 8192 bytes. Credentials are limited to 4096 bytes and
 use RFC 6750 Bearer-token characters (letters, digits, `-._~+/` and optional
 trailing `=` padding). Secrets are not trimmed. HTTPS configuration is validated
-without DNS, TLS or external requests; production TLS transport remains in #27.
+without DNS, TLS or external requests. Actual HTTPS exchanges verify the
+certificate chain and hostname against the built-in public root certificates.
 
 ## Upstream construction and redirect policy
 
@@ -102,22 +105,38 @@ sets JSON Content-Type, body length and `Connection: close`. Local headers are
 not copied: this removes local authentication, Authorization, Proxy-Authorization,
 API-key headers, routing headers and connection-nominated headers together.
 Local method, path, Host, URL headers and JSON fields cannot select a destination
-or credential. The body remains opaque bytes; URL/authentication-like fields in
-it are payload, never Gateway configuration. No model payload schema is added.
+or credential. The body must be one valid JSON object. Its optional top-level
+`stream` field must be `false`; `true`, nonboolean values and duplicate stream
+keys (including JSON-escaped keys) receive `400 Bad Request` before transport.
+Nested fields do not control streaming. Other payload fields remain opaque;
+URL/authentication-like fields are payload, never Gateway configuration. Valid
+JSON is forwarded byte for byte without reserialization. No provider-specific
+model schema is added.
 
-`ProviderRequest::send_once` supplies the constructed authority, TLS requirement
-and wire request to one exchange callback. Gateway rejects every 300–399 status
-with the fixed `Gateway provider redirect refused` error. It does not consume a
-Location as a new destination or perform a second exchange. Transport errors are
-replaced with a fixed diagnostic. Provider and prepared-request types deliberately
-have no Debug output that could expose secrets.
+`ProviderRequest::send_once` passes one prepared request to the transport in
+`src/gateway/transport.rs`. It accepts only the validated provider authority,
+TLS requirement, configured credential and prepared body. The blocking reqwest
+client explicitly sets `redirect::Policy::none()`, `retry::never()` and
+`no_proxy()`. HTTP/1 is used with connection reuse disabled. Neither proxy
+environment variables nor a `Location` header can supply a second destination.
+Configured paths that the HTTP URL parser would normalize (literal or encoded
+dot segments) are refused before I/O, rather than silently changing the target.
+Connect timeout is five seconds; the whole upstream exchange has a 30-second
+timeout. Certificate-chain and hostname verification remain enabled.
 
-The callback contract is one HTTP exchange with no proxies, automatic redirects
-or retries, using TLS when required. #27 must honor this contract when adding a
-production transport and response relay. The current CLI only prepares and drops
-the request before returning its local 204; tests supply the raw loopback exchange.
-Multi-provider selection, automatic routing, SSE, real model calls, account
-credentials and user subscription reuse are outside this change.
+Gateway refuses every 300–399 response and returns a fixed `502 Bad Gateway`.
+Transport failures and an absent provider also return that fixed response.
+Other final statuses, including 429 and 5xx, retain their status and complete
+body bytes. The response body is buffered, never parsed as JSON or converted
+to text; automatic gzip/brotli/deflate/zstd decompression is disabled. HTTP
+chunk framing is decoded into entity bytes. Gateway writes its own response
+framing and closes the local connection; upstream headers, cookies and reason
+phrases are not relayed. No request or response body, key, authorization header
+or underlying transport error is logged or persisted. Response Debug output
+contains only status and body length.
+
+Multi-provider selection, automatic routing, SSE (#28), real model calls,
+account credentials and user subscription reuse are outside this change.
 
 ## Regression checks
 
@@ -165,7 +184,43 @@ the second mock are refused by Gateway, and the second server receives no
 connection. Invalid settings invoke the exchange zero times. HTTPS/default-port
 and IPv6 construction tests do not open sockets. Temporary CLI environments cover
 partial/invalid/non-Unicode configuration, secret-free stdout/stderr and artifacts,
-unchanged DB bytes, continued local authentication and the 204 framing regression.
+unchanged DB bytes, continued local authentication and the 204 framing regression
+through an actual provider exchange.
 
 Implementation base for TB-61: `origin/develop` at
 `8b220cedb30248dc785d5e3b503d1a3f8c80e718` (includes PR #92 / TB-60 and #88).
+
+### TB-27 forwarding regression coverage
+
+`tests/gateway/forwarding.rs` uses the actual Rust transport and CLI with temporary
+HOME/configuration directories, an initialized temporary SQLite database,
+loopback listeners on port 0, synthetic model data and synthetic credentials.
+It proves that 200 and 429 each produce exactly one upstream request and preserve
+status and binary response bytes; streaming and authentication failures produce
+zero upstream requests. It checks routing/header injection, all proxy environment
+variables, every supported redirect class, retryable HTTP errors, a dropped
+connection, chunked/gzip entity-byte preservation, unchanged database bytes and
+all temporary artifacts for leaked bodies, keys or authorization headers.
+
+`src/gateway/tls_tests.rs` uses Python 3's standard-library TLS server on an
+ephemeral loopback port. The committed fixture CA, certificate and private key in
+`tests/gateway/fixtures/` are public synthetic test material, valid 2020–2120.
+The certificate covers only DNS `localhost`. Tests reject an untrusted chain,
+accept it when that fixture CA is added only to the test client, and reject an IP
+hostname mismatch even with the trusted CA. The mock also rejects extra
+connections. Python 3 at `/usr/bin/python3` is required for this test; no external
+model, real account or actual conversation history is used.
+
+Run the repository CI checks with build and test concurrency limited locally:
+
+```sh
+CARGO_BUILD_JOBS=1 cargo fmt --all -- --check
+CARGO_BUILD_JOBS=1 cargo check --locked --all-targets --all-features
+CARGO_BUILD_JOBS=1 cargo clippy --locked --all-targets --all-features -- -D warnings
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 cargo test --locked --all-features
+CARGO_BUILD_JOBS=1 cargo test --locked --bench filters
+cargo audit --file Cargo.lock
+```
+
+Implementation base for TB-27: `origin/develop` at
+`22b124e399d81153a98582f471fb33b2d6af98ee` (includes PR #104 / TB-61).
