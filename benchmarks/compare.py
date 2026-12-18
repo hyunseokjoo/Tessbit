@@ -170,12 +170,22 @@ def run(runs, tessbit, rtk, modes):
             directory.mkdir()
             commands = prepare(case, directory, tessbit, rtk)
             rows.append(run_case(case, commands, directory, env, count, runs))
+        # Hooks run inside an initialized Git repository; the cases above do not.
+        # This row repeats the control case there and stays out of the totals.
+        repo = Path(tmp) / "initialized-git-repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "--quiet"], cwd=repo, env=env, check=True)
+        subprocess.run([tessbit, "init"], cwd=repo, env=env, check=True, capture_output=True)
+        control = next(case for case in cases() if case.category == "control")
+        real_use = run_case(control, prepare(control, repo, tessbit, rtk), repo, env, count, runs)
     groups = defaultdict(list)
     for row in rows:
         groups[row["category"]].append(row)
     groups["total"] = rows
     return dict(rtk=version, runs=runs, tokenizer="o200k_base",
-                summary={k: summary(v) for k, v in groups.items()}, cases=rows)
+                summary={**{k: summary(v) for k, v in groups.items()},
+                         "control in initialized git repo": summary([real_use])},
+                cases=rows)
 
 
 if __name__ == "__main__":
