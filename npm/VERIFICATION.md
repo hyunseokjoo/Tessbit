@@ -56,6 +56,7 @@ Command:
 
 ```sh
 docker build --platform linux/amd64 --progress plain \
+  --build-arg TESSBIT_TEST_EMULATION=rosetta \
   -f npm/tools/linux.Dockerfile -t tessbit-tb23-linux-x64 .
 ```
 
@@ -63,10 +64,22 @@ The Docker host is Linux aarch64 on the arm64 Mac, so amd64 execution is emulate
 not native x64 hardware. The first attempt lost the Docker daemon during Rust
 compilation (`rpc error: ... EOF`, followed by a missing Docker socket), before
 Linux executable tests could run. Docker Desktop was started again and the
-npm-owned Dockerfile now limits Cargo to two build jobs. At PR creation the retry
-is running; its final outcome will be recorded in the PR comments.
+npm-owned Dockerfile now limits Cargo to two build jobs. The retry built the
+Linux release executable and passed all six original focused Rust module/pass
+contracts, but the original Rust CLI version test failed its empty-home check.
+A separate invocation proved Rosetta itself creates an empty
+`HOME/.cache/rosetta`; the Rust CLI printed the correct version and status 0.
+The Rust source/tests were not changed.
 
-The Dockerfile runs the original focused Rust contracts in its build stage,
+The final npm-owned verification runs the original Rust module contracts and
+uses an explicit `TESSBIT_TEST_EMULATION=rosetta` build argument for the npm
+integration suite. It preseeds only this translator directory, then asserts
+that the cache stays empty and no other home entries appear. Native tests still
+require an entirely empty home. The default Docker build has no accommodation
+and is suitable for native x64 hardware. Final emulator results will be recorded
+in the PR comments; native x64 hardware remains unverified.
+
+The Dockerfile runs the original focused Rust module contracts in its build stage,
 then runs mock selection tests and actual local archive integration tests in a
 Node 22 / Debian 12 consumer stage without Cargo. System SQLite is installed in
 that consumer image. Network access is used for image/build dependencies; npm

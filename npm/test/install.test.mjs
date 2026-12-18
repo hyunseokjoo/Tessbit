@@ -13,6 +13,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const version = JSON.parse(readFileSync(join(root, 'package.json'))).version;
 const platform = `${process.platform}-${process.arch}`;
 assert.ok(['darwin-arm64', 'linux-x64'].includes(platform), `Unsupported test host: ${platform}`);
+const rosetta = process.env.TESSBIT_TEST_EMULATION === 'rosetta';
+if (rosetta) assert.equal(platform, 'linux-x64', 'Rosetta accommodation is Linux x64 only');
 const binary = resolve(process.env.TESSBIT_TEST_BINARY ?? join(root, '../target/release/tessbit'));
 const npmCli = realpathSync(process.env.PATH.split(':').map((dir) => join(dir, 'npm')).find(existsSync));
 const temp = mkdtempSync(join(tmpdir(), 'tessbit-npm-test-'));
@@ -30,6 +32,9 @@ const env = { PATH: bin, LANG: 'C.UTF-8', npm_config_offline: 'true',
 
 function isolatedHome(path) {
   mkdirSync(path, { recursive: true });
+  // Rosetta itself creates this empty cache directory before Rust starts.
+  // Preseed only under the explicit emulation flag and reject any added state.
+  if (rosetta) mkdirSync(join(path, '.cache/rosetta'), { recursive: true });
   return Object.fromEntries(['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
     'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'APPDATA', 'LOCALAPPDATA'].map((key) => [key, path]));
 }
@@ -101,7 +106,13 @@ for (const contract of contracts) {
       assert.deepEqual(result.stdout, contract.expected ?? contract.input);
       if (contract.status === 0) assert.equal(result.stderr.length, 0);
       else assert.ok(result.stderr.length > 0);
-      assert.deepEqual(readdirSync(homes[index]), [], 'CLI must not create state');
+      if (rosetta) {
+        assert.deepEqual(readdirSync(homes[index]), ['.cache']);
+        assert.deepEqual(readdirSync(join(homes[index], '.cache')), ['rosetta']);
+        assert.deepEqual(readdirSync(join(homes[index], '.cache/rosetta')), [], 'CLI must not create state');
+      } else {
+        assert.deepEqual(readdirSync(homes[index]), [], 'CLI must not create state');
+      }
       return result;
     });
     for (const field of ['stdout', 'stderr', 'status', 'signal']) assert.deepEqual(results[1][field], results[0][field], field);

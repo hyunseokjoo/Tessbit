@@ -88,7 +88,15 @@ docker build --platform linux/amd64 -f npm/tools/linux.Dockerfile \
   -t tessbit-tb23-linux-x64 .
 ```
 
-It builds the same Rust source, runs the existing focused Rust contracts, then
+On an arm64 Mac using Docker's Rosetta translator, add
+`--build-arg TESSBIT_TEST_EMULATION=rosetta`. Rosetta itself creates an empty
+`HOME/.cache/rosetta` before Rust starts. This explicit test-only option preseeds
+that directory and checks it remains empty, with no other home entries. Native
+runs keep the strict empty-home check. The unmodified Rust CLI version test was
+also attempted under Rosetta and failed its empty-home assertion for this
+translator-created directory; the original Rust CLI tests pass natively.
+
+It builds the same Rust source, runs the existing focused Rust module contracts, then
 packs, installs and executes the Linux x64 ELF in a Node 22 consumer image with
 no Cargo. On arm64 Docker hosts this is actual execution under x64 emulation;
 report it separately from native x64 hardware validation. Building the image
