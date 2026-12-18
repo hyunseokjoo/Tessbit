@@ -1,4 +1,5 @@
 mod filters;
+mod memory;
 mod sessions;
 mod usage;
 use crate::Result;
@@ -27,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/005_project.sql"),
     include_str!("store/006_memory_space.sql"),
     include_str!("store/007_local_session.sql"),
+    include_str!("store/008_memory_note.sql"),
 ];
 
 /// Git detection spawns subprocesses, so ids are computed on first use.

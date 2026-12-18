@@ -12,6 +12,7 @@ pub enum Command {
     Gateway(SocketAddr),
     Filter(Mode),
     Summarize(summarize::Kind, OsString),
+    MemoryAdd,
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
@@ -38,6 +39,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Stats { daily, json })
         }
         [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
+        [arg, sub] if arg == "memory" && sub == "add" => Ok(Command::MemoryAdd),
         [arg] if arg == "init" => Ok(Command::Init),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
