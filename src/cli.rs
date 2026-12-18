@@ -14,6 +14,7 @@ pub enum Command {
     Summarize(summarize::Kind, OsString),
     MemoryAdd,
     Recall(String),
+    Bit { name: String, enabled: bool },
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
@@ -22,6 +23,17 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         [cmd, kind, keep, file] if cmd == "summarize" && keep == "--keep" => {
             let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
             Ok(Command::Summarize(kind, file.clone()))
+        }
+        [arg, action, name] if arg == "bit" => {
+            let enabled = match action.to_str() {
+                Some("enable") => true,
+                Some("disable") => false,
+                _ => return Err(()),
+            };
+            Ok(Command::Bit {
+                name: name.to_str().ok_or(())?.to_owned(),
+                enabled,
+            })
         }
         [arg] if arg == "gateway" => Ok(Command::Gateway(SocketAddr::from(([127, 0, 0, 1], 0)))),
         [arg, flag, value] if arg == "gateway" && flag == "--listen" => {

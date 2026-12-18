@@ -11,7 +11,10 @@ use std::{
     io::{self, Read, Write},
     process::ExitCode,
 };
-use tessbit::{MeasurementStats, OptimizationStats, Report, Result, Workspace};
+use tessbit::{
+    Filtered, MeasurementStats, Mode, OptimizationStats, Report, Result, Workspace,
+    bit_policy::{Bit, BitPolicy},
+};
 
 #[derive(Serialize)]
 struct StatsJson<'a> {
@@ -66,6 +69,21 @@ fn workspace() -> Result<Workspace> {
     Workspace::new(&env::current_dir()?, home.as_ref())
 }
 
+/// Applies the scope's Bit policy; an unreadable policy keeps the default (all enabled).
+fn filter(mode: Mode, input: impl Read, mut out: impl Write) -> Result<Filtered> {
+    // Modes without a Bit cannot be toggled, so they skip the database entirely.
+    let policy = match Bit::for_mode(mode) {
+        None => BitPolicy::default(),
+        Some(_) => workspace()
+            .and_then(|ws| block_on(ws.bit_policy()))
+            .unwrap_or_else(|err| {
+                eprintln!("tessbit: bit policy unavailable: {err}");
+                BitPolicy::default()
+            }),
+    };
+    Ok(policy.filter_with(mode, input, &mut out, tessbit::filter)?)
+}
+
 fn run(command: Command) -> Result<()> {
     let mut out = io::stdout().lock();
     match command {
@@ -74,13 +92,14 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Gateway(address) => gateway::run(address, &mut out)?,
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
+        Command::Bit { name, enabled } => block_on(workspace()?.set_bit_enabled(&name, enabled))?,
         Command::Filter { mode, store } => {
             let filtered = if store {
                 let mut input = Vec::new();
                 io::stdin().lock().read_to_end(&mut input)?;
                 match workspace().and_then(|ws| block_on(ws.store_original(&input))) {
                     Ok(reference) => {
-                        let filtered = tessbit::filter(mode, &input[..], &mut out)?;
+                        let filtered = filter(mode, &input[..], &mut out)?;
                         out.flush()?;
                         eprintln!(
                             "tessbit: original stored; restore with: tessbit recall {reference}"
@@ -96,7 +115,7 @@ fn run(command: Command) -> Result<()> {
                     }
                 }
             } else {
-                tessbit::filter(mode, io::stdin().lock(), &mut out)?
+                filter(mode, io::stdin().lock(), &mut out)?
             };
             if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered))) {
                 let _ = writeln!(
@@ -157,7 +176,7 @@ fn run(command: Command) -> Result<()> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

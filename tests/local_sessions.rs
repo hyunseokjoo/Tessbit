@@ -242,7 +242,7 @@ fn legacy_upgrades_preserve_history_and_memory_selection() {
             );
             ws.init().await.unwrap();
             for _ in 0..2 {
-                assert_eq!(number(&mut conn, "PRAGMA user_version").await, 9);
+                assert_eq!(number(&mut conn, "PRAGMA user_version").await, 10);
                 assert_eq!(
                     number(&mut conn, "SELECT count(*) FROM local_session").await,
                     0

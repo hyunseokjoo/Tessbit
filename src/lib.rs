@@ -1,4 +1,5 @@
 //! Tessbit's local API. Commands and future dashboards share these types.
+pub mod bit_policy;
 mod bits;
 mod metrics;
 mod store;
