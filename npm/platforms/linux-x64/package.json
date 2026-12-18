@@ -1,0 +1,10 @@
+{
+  "name": "tessbit-linux-x64",
+  "version": "0.1.0",
+  "description": "Tessbit executable for Linux x64 (glibc)",
+  "license": "UNLICENSED",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "libc": ["glibc"],
+  "files": ["bin/tessbit"]
+}

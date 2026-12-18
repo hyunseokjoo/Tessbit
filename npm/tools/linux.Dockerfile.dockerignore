@@ -1,0 +1,15 @@
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!src/
+!src/**
+!tests/
+!tests/**
+!benches/
+!benches/**
+!npm/
+!npm/**
+npm/.artifacts/
+npm/node_modules/
+npm/**/*.tgz
