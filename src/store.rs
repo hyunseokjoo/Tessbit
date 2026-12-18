@@ -241,8 +241,9 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
 
 /// The git dir of an ordinary checkout or linked worktree marker, or `None` when its
 /// layout needs Git's own rules.
-// ponytail: config-driven layouts (core.worktree, core.bare) and safe.directory
-// ownership refusals are delegated to git rather than modeled here.
+// ponytail: config-driven layouts (core.worktree, core.bare, includes) are delegated to
+// git. The disk path does not apply safe.directory, so a repository owned by another
+// user resolves here where git would refuse it.
 fn plain_git_dir(marker: &Path) -> Option<PathBuf> {
     let kind = marker.symlink_metadata().ok()?.file_type();
     let git_dir = if kind.is_dir() {
@@ -258,15 +259,30 @@ fn plain_git_dir(marker: &Path) -> Option<PathBuf> {
         Ok(text) => git_dir.join(text.strip_suffix('\n')?).canonicalize().ok()?,
         Err(_) => git_dir.clone(),
     };
-    let config = fs::read_to_string(common_dir.join("config"))
-        .ok()?
-        .to_ascii_lowercase();
+    let config = fs::read_to_string(common_dir.join("config")).ok()?;
     let plain = git_dir.join("HEAD").is_file()
         && common_dir.join("objects").is_dir()
-        && !config.contains("worktree")
-        && !config.contains("bare = true")
+        && !config.lines().any(changes_layout)
         && !git_dir.join("config.worktree").exists();
     plain.then_some(git_dir)
+}
+
+/// Whether a config line can move the work tree away from the `.git` parent.
+/// Keys are matched by name, so branch names containing "worktree" stay plain.
+fn changes_layout(line: &str) -> bool {
+    let line = line.trim().to_ascii_lowercase();
+    if line.starts_with("[include") {
+        return true;
+    }
+    if line.starts_with(['[', '#', ';']) || line.is_empty() {
+        return false;
+    }
+    let (key, value) = line.split_once('=').unwrap_or((&line, "true"));
+    match key.trim() {
+        "worktree" | "worktreeconfig" => true,
+        "bare" => !matches!(value.trim(), "false" | "no" | "off" | "0"),
+        _ => false,
+    }
 }
 
 fn git_worktree_root(cwd: &Path) -> Option<PathBuf> {
@@ -410,6 +426,12 @@ mod tests {
         );
         fs::create_dir(root.join("linked/sub")).unwrap();
         git("bare.git", &["init", "--quiet", "--bare"]);
+        // Branch names containing "worktree" must not disable the disk path.
+        git("main", &["branch", "my-worktree-branch"]);
+        git(
+            "main",
+            &["config", "branch.my-worktree-branch.remote", "origin"],
+        );
         let cases = [
             ("main", Some("main")),
             ("main/sub", Some("main")),
@@ -431,6 +453,23 @@ mod tests {
                 plain_git_dir(&root.join(marker)).is_some(),
                 "{marker} uses git"
             );
+        }
+        for line in [
+            "bare=true",
+            "\tbare = yes",
+            "bare",
+            "worktree = ../x",
+            "[includeIf \"gitdir:x\"]",
+        ] {
+            assert!(changes_layout(line), "{line}");
+        }
+        for line in [
+            "bare = false",
+            "[branch \"worktree\"]",
+            "remote = worktree",
+            "# worktree",
+        ] {
+            assert!(!changes_layout(line), "{line}");
         }
         // A config-driven layout is delegated to git and still agrees.
         git("main", &["config", "core.bare", "true"]);
