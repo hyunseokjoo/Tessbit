@@ -5,6 +5,8 @@ use std::{
 };
 use tessbit::{Result, Workspace};
 
+#[path = "gateway/sse.rs"]
+mod sse;
 #[path = "gateway/transport.rs"]
 mod transport;
 pub(crate) use transport::Transport;
@@ -69,8 +71,13 @@ pub(crate) fn record(workspace: &Workspace, id: &str, finished: Finished) -> Res
         id,
         finished.relay.label(),
         finished.status,
-        u64::try_from(finished.total.as_millis()).unwrap_or(u64::MAX),
+        millis(finished.total),
+        finished.first_text.map(millis),
     ))
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// How a request that reached the provider ended.
@@ -92,12 +99,14 @@ impl Relay {
 }
 
 /// One provider request: how it ended, the upstream status if a response head
-/// arrived, and the time from the authenticated request to the end.
+/// arrived, and the times from the authenticated request to the end and to the
+/// first output text (None when no text arrived).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Finished {
     pub(crate) relay: Relay,
     pub(crate) status: Option<u16>,
     pub(crate) total: Duration,
+    pub(crate) first_text: Option<Duration>,
 }
 
 // The handler receives only a complete, authenticated request, without the local
@@ -129,10 +138,11 @@ pub(crate) fn serve_connection(
         }
     };
     let started = clock();
-    let (relay, status) = match handler(&request) {
+    let (relay, status, first_text) = match handler(&request) {
         Ok(response) => {
             let status = response.status;
-            (response.relay(connection), Some(status))
+            let (relay, first_text) = response.relay(connection, clock);
+            (relay, Some(status), first_text)
         }
         Err(error) => {
             let _ = connection.write_all(match error {
@@ -141,7 +151,9 @@ pub(crate) fn serve_connection(
             });
             match error {
                 ProviderError::Request | ProviderError::Configuration => return None,
-                ProviderError::Transport | ProviderError::Redirect => (Relay::UpstreamFailed, None),
+                ProviderError::Transport | ProviderError::Redirect => {
+                    (Relay::UpstreamFailed, None, None)
+                }
             }
         }
     };
@@ -149,6 +161,7 @@ pub(crate) fn serve_connection(
         relay,
         status,
         total: clock().saturating_sub(started),
+        first_text: first_text.map(|at| at.saturating_sub(started)),
     })
 }
 
@@ -177,10 +190,16 @@ impl ProviderResponse {
     // ponytail: a disconnect is noticed on the next write, so an upstream that is
     // silent stays open until it sends a byte (providers ping every few seconds).
     // Watching the client socket while reading needs an async transport.
-    fn relay(mut self, connection: &mut impl Write) -> Relay {
+    //
+    // Also returns the clock time at which the first output text arrived.
+    fn relay(
+        mut self,
+        connection: &mut impl Write,
+        clock: &dyn Fn() -> Duration,
+    ) -> (Relay, Option<Duration>) {
         let gone = |result: std::io::Result<()>| match result {
-            Ok(()) => Relay::Completed,
-            Err(_) => Relay::ClientGone,
+            Ok(()) => (Relay::Completed, None),
+            Err(_) => (Relay::ClientGone, None),
         };
         // RFC 9110 forbids a body on 204. A 304 never reaches relay.
         if self.status == 204 {
@@ -193,8 +212,10 @@ impl ProviderResponse {
             self.status
         );
         if connection.write_all(head.as_bytes()).is_err() {
-            return Relay::ClientGone;
+            return (Relay::ClientGone, None);
         }
+        let mut watch = sse::FirstText::default();
+        let mut first_text = None;
         let mut buffer = vec![0; 16 * 1024];
         let mut chunk = Vec::with_capacity(buffer.len() + 16);
         loop {
@@ -206,19 +227,23 @@ impl ProviderResponse {
                     // chunked body cut at a chunk boundary as complete. An
                     // invalid chunk-size line makes every client report an error.
                     let _ = connection.write_all(INVALID_CHUNK);
-                    return Relay::UpstreamFailed;
+                    return (Relay::UpstreamFailed, first_text);
                 }
             };
+            // Arrival time, before the chunk is written to the client.
+            if watch.feed(&buffer[..length]) {
+                first_text = Some(clock());
+            }
             // A zero-length read writes the terminating chunk.
             chunk.clear();
             let _ = write!(chunk, "{length:x}\r\n");
             chunk.extend_from_slice(&buffer[..length]);
             chunk.extend_from_slice(b"\r\n");
             if connection.write_all(&chunk).is_err() {
-                return Relay::ClientGone;
+                return (Relay::ClientGone, first_text);
             }
             if length == 0 {
-                return Relay::Completed;
+                return (Relay::Completed, first_text);
             }
         }
     }

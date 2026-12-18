@@ -55,6 +55,7 @@ fn ended(relay: gateway::Relay, status: Option<u16>) -> Option<gateway::Finished
         relay,
         status,
         total: Duration::from_millis(200),
+        first_text: None,
     })
 }
 
@@ -237,7 +238,9 @@ fn each_outcome_is_recorded_once_and_a_repeated_end_event_adds_nothing() {
         ("c", gateway::Relay::ClientGone, Some(200)),
     ];
     for (id, relay, status) in cases {
-        assert!(gateway::record(&workspace, id, ended(relay, status).unwrap()).unwrap());
+        let mut finished = ended(relay, status).unwrap();
+        finished.first_text = (id == "a").then_some(Duration::from_millis(80));
+        assert!(gateway::record(&workspace, id, finished).unwrap());
     }
     let repeated = ended(gateway::Relay::ClientGone, Some(500)).unwrap();
     assert!(!gateway::record(&workspace, "a", repeated).unwrap());
@@ -245,9 +248,83 @@ fn each_outcome_is_recorded_once_and_a_repeated_end_event_adds_nothing() {
     assert_eq!(
         rows,
         [
-            ("a".into(), "completed".into(), Some(200), 200),
-            ("b".into(), "upstream_failed".into(), None, 200),
-            ("c".into(), "client_gone".into(), Some(200), 200),
+            ("a".into(), "completed".into(), Some(200), 200, Some(80)),
+            ("b".into(), "upstream_failed".into(), None, 200, None),
+            ("c".into(), "client_gone".into(), Some(200), 200, None),
         ]
     );
+}
+
+// Each upstream read moves a shared virtual clock to that chunk's arrival time.
+struct Timed(
+    std::collections::VecDeque<(u64, &'static [u8])>,
+    std::rc::Rc<std::cell::Cell<u64>>,
+);
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let Some((at, bytes)) = self.0.pop_front() else {
+            return Ok(0);
+        };
+        self.1.set(at);
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+}
+
+fn first_text_of(chunks: &[(u64, &'static [u8])]) -> (Vec<u8>, Option<gateway::Finished>) {
+    let local = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = open_stream(local.local_addr().unwrap());
+    let (mut stream, _) = local.accept().unwrap();
+    let now = std::rc::Rc::new(std::cell::Cell::new(0));
+    let body = Timed(chunks.iter().copied().collect(), now.clone());
+    let mut body = Some(body);
+    let finished = gateway::serve_connection(
+        &mut stream,
+        Some(CONFIGURED),
+        &|| Duration::from_millis(now.get()),
+        &mut |_| {
+            Ok(gateway::ProviderResponse {
+                status: 200,
+                body: Box::new(body.take().unwrap()),
+            })
+        },
+    );
+    drop(stream);
+    let mut bytes = Vec::new();
+    client.read_to_end(&mut bytes).unwrap();
+    let offset = bytes
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let (relayed, complete) = dechunk(&bytes[offset..]);
+    assert!(complete);
+    (relayed, finished)
+}
+
+#[test]
+fn first_text_time_skips_metadata_and_empty_deltas_and_leaves_bytes_unchanged() {
+    let chunks: [(u64, &[u8]); 5] = [
+        (10, b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"\"}\n\n"),
+        // Hangul split inside a code point; the event completes at 80 ms.
+        (60, b"event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"\xed\x95"),
+        (80, b"\x9c\xea\xb8\x80\"}\r\n\r"),
+        (150, b"\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"!\"}\n\n"),
+        (200, b"event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"),
+    ];
+    let (relayed, finished) = first_text_of(&chunks);
+    assert_eq!(relayed, chunks.map(|(_, bytes)| bytes).concat());
+    assert_eq!(
+        finished,
+        Some(gateway::Finished {
+            relay: gateway::Relay::Completed,
+            status: Some(200),
+            total: Duration::from_millis(200),
+            first_text: Some(Duration::from_millis(80)),
+        })
+    );
+    // Without output text the request is unmeasured, not zero.
+    let (_, finished) = first_text_of(&[chunks[0], chunks[4]]);
+    assert_eq!(finished.unwrap().first_text, None);
 }
