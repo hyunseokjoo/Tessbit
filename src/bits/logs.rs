@@ -1,5 +1,8 @@
 use std::io::{self, Write};
 
+mod large;
+pub(super) use large::filter as large;
+
 fn split_line(line: &str) -> (&str, &str) {
     if let Some(body) = line.strip_suffix("\r\n") {
         (body, "\r\n")

@@ -24,16 +24,18 @@ fn filters(c: &mut Criterion) {
     let logs = logs.repeat(4096);
     compare(c, "logs", logs.as_bytes(), Mode::Logs);
 
+    let large_logs = b"ERROR timeout\n".repeat(600_000);
+    let mut output = Vec::new();
+    let result = filter(Mode::Logs, &large_logs[..], &mut output).unwrap();
+    assert_eq!(output, "ERROR timeout ×600000\n".as_bytes());
+    assert_eq!(result.bytes.output_bytes, 23);
+    compare(c, "large_logs", &large_logs, Mode::Logs);
+
     let records: Vec<_> = (0..4096)
         .map(|id| format!(r#"{{ "id": {id}, "status": "ok", "message": "a b" }}"#))
         .collect();
     let json = format!("[\n{}\n]", records.join(",\n"));
     compare(c, "json", json.as_bytes(), Mode::Json);
-
-    if std::env::var_os("TESSBIT_BENCH_LONG_LINE").is_some() {
-        let line = "a".repeat(8 * 1024 * 1024);
-        compare(c, "long_line_8mib", line.as_bytes(), Mode::Logs);
-    }
 }
 
 criterion_group!(benches, filters);
