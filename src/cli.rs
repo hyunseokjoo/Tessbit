@@ -77,6 +77,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                             Some("matches") => Mode::Matches,
                             Some("paths") => Mode::Paths,
                             Some("diff") => Mode::Diff,
+                            Some("read-blocks") => Mode::ReadBlocks,
                             _ => return Err(()),
                         })
                     }
