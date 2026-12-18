@@ -10,7 +10,7 @@ pub enum Command {
     ImportUsage,
     Stats { daily: bool, json: bool },
     Gateway(SocketAddr),
-    Filter(Mode),
+    Filter { mode: Mode, store: bool },
     Summarize(summarize::Kind, OsString),
     MemoryAdd,
 }
@@ -43,18 +43,30 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         [arg] if arg == "init" => Ok(Command::Init),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
-        [arg] if arg == "filter" => Ok(Command::Filter(Mode::Pass)),
-        [arg, flag, value] if arg == "filter" && flag == "--mode" => {
-            let mode = match value.to_str() {
-                Some("pass") => Mode::Pass,
-                Some("logs") => Mode::Logs,
-                Some("json") => Mode::Json,
-                Some("matches") => Mode::Matches,
-                Some("paths") => Mode::Paths,
-                Some("diff") => Mode::Diff,
-                _ => return Err(()),
-            };
-            Ok(Command::Filter(mode))
+        [arg, flags @ ..] if arg == "filter" => {
+            let (mut mode, mut store) = (None, false);
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
+                match flag.to_str() {
+                    Some("--store") if !store => store = true,
+                    Some("--mode") if mode.is_none() => {
+                        mode = Some(match flags.next().and_then(|v| v.to_str()) {
+                            Some("pass") => Mode::Pass,
+                            Some("logs") => Mode::Logs,
+                            Some("json") => Mode::Json,
+                            Some("matches") => Mode::Matches,
+                            Some("paths") => Mode::Paths,
+                            Some("diff") => Mode::Diff,
+                            _ => return Err(()),
+                        })
+                    }
+                    _ => return Err(()),
+                }
+            }
+            Ok(Command::Filter {
+                mode: mode.unwrap_or(Mode::Pass),
+                store,
+            })
         }
         _ => Err(()),
     }
