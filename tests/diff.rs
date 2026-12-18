@@ -232,11 +232,47 @@ fn diff_color_input_is_byte_exact() {
 }
 
 #[test]
-fn diff_unsupported_later_file_rolls_back_earlier_compaction() {
-    unchanged(&format!(
-        "{}diff --git a/a b/b\nrename from a\nrename to b\n",
-        basic()
-    ));
+fn diff_unsupported_git_sections_stay_verbatim_beside_compacted_ones() {
+    let rename = "diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n";
+    let binary = "diff --git a/x.bin b/x.bin\nindex 9ac712a..bf544b2 100644\nBinary files a/x.bin and b/x.bin differ\n";
+    let input = format!("{rename}{}{binary}", basic());
+    assert_eq!(
+        compact(&input),
+        format!("{rename}{}{binary}", compact(&basic()))
+    );
+    assert_ne!(compact(&basic()), basic());
+    unchanged(&format!("{rename}{binary}"));
+}
+
+#[test]
+fn diff_created_and_deleted_files_keep_mode_index_and_every_line() {
+    let body: String = (1..=12).map(|i| format!("+line {i}\n")).collect();
+    let created = format!(
+        "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\nindex 0000000..1c01bdf\n--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,12 @@\n{body}"
+    );
+    let deleted = format!(
+        "diff --git a/src/old.rs b/src/old.rs\ndeleted file mode 100755\nindex 1c01bdf..0000000\n--- a/src/old.rs\n+++ /dev/null\n@@ -1,12 +0,0 @@\n{}",
+        body.replace('+', "-")
+    );
+    for input in [
+        created.clone(),
+        deleted.clone(),
+        format!("{created}{}{deleted}", basic()),
+    ] {
+        let output = compact(&input);
+        assert_eq!(
+            output,
+            input
+                .replace("diff --git a/src/new.rs b/src/new.rs\n", "")
+                .replace("diff --git a/src/old.rs b/src/old.rs\n", "")
+                .replace("diff --git a/src/panel.rs b/src/panel.rs\n", "")
+        );
+    }
+    // Mode lines must match /dev/null on the right side.
+    unchanged(&created.replace("--- /dev/null", "--- a/src/new.rs"));
+    unchanged(&deleted.replace("+++ /dev/null", "+++ b/src/old.rs"));
+    unchanged(&created.replace("new file mode 100644", "new file mode 120000"));
+    unchanged(&created.replace("+++ b/src/new.rs", "+++ b/src/other.rs"));
 }
 
 #[test]

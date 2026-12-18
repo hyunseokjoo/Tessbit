@@ -50,81 +50,139 @@ fn parse(text: &str) -> Option<String> {
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     let mut at = 0;
     let mut out = String::with_capacity(text.len());
-    let mut files = 0;
+    let mut compacted = false;
     while at < lines.len() {
-        let git = lines[at].starts_with("diff --git ");
-        let header = if git {
-            let header = lines[at];
-            at += 1;
-            Some(header)
-        } else {
-            None
-        };
-        let index = if git && lines.get(at)?.starts_with("index ") {
-            let line = lines[at];
-            validate_index(line)?;
-            at += 1;
-            Some(line)
-        } else {
-            None
-        };
-        let old_line = *lines.get(at)?;
-        let new_line = *lines.get(at + 1)?;
-        let old = path(old_line, "--- ")?;
-        let new = path(new_line, "+++ ")?;
-        if let Some(header) = header {
-            let old_path = old.strip_prefix("a/")?;
-            let new_path = new.strip_prefix("b/")?;
-            if old_path != new_path || header != format!("diff --git {old} {new}\n") {
-                return None;
-            }
-            // Only this exact, redundant path header is removed. Keep object IDs
-            // and file mode from the index line, which are independent information.
-        } else if old != new
-            && old
-                .strip_prefix("a/")
-                .zip(new.strip_prefix("b/"))
-                .is_none_or(|(old, new)| old != new)
+        let start = at;
+        let mut section = String::new();
+        if file(&lines, &mut at, &mut section).is_some() {
+            out.push_str(&section);
+            compacted = true;
+            continue;
+        }
+        // An unsupported `diff --git` section (binary, rename, mode change)
+        // stays verbatim up to the next section. Hunk body lines always start
+        // with ' ', '+', '-' or '\', so they cannot fake that boundary.
+        if !lines[start].starts_with("diff --git ") {
+            return None;
+        }
+        at = start + 1;
+        while lines
+            .get(at)
+            .is_some_and(|line| !line.starts_with("diff --git "))
         {
-            // Different plain paths may encode a rename or an unsupported format.
-            return None;
-        }
-        if let Some(index) = index {
-            out.push_str(index);
-        }
-        out.push_str(old_line);
-        out.push_str(new_line);
-        at += 2;
-        let mut hunks = 0;
-        let mut ends = [0; 2];
-        let mut closed = [false; 2];
-        while lines.get(at).is_some_and(|line| line.starts_with("@@ ")) {
-            let header = lines[at];
-            let ranges = hunk_header(header)?;
-            let starts = [ranges[0].0, ranges[1].0];
-            let counts = [ranges[0].1, ranges[1].1];
-            let gaps = [
-                starts[0].checked_sub(ends[0])?,
-                starts[1].checked_sub(ends[1])?,
-            ];
-            if gaps[0] != gaps[1] || closed.iter().any(|&ended| ended) {
-                return None;
-            }
-            ends = [
-                starts[0].checked_add(counts[0])?,
-                starts[1].checked_add(counts[1])?,
-            ];
-            out.push_str(header);
             at += 1;
-            hunk(&lines, &mut at, counts, &mut closed, &mut out)?;
-            hunks += 1;
         }
-        if hunks == 0 {
+        lines[start..at].iter().for_each(|line| out.push_str(line));
+    }
+    compacted.then_some(out)
+}
+
+/// One complete file section, or None if any part is unsupported.
+fn file(lines: &[&str], at: &mut usize, out: &mut String) -> Option<()> {
+    let git = lines[*at].starts_with("diff --git ");
+    let header = if git {
+        let header = lines[*at];
+        *at += 1;
+        Some(header)
+    } else {
+        None
+    };
+    // `new file mode` / `deleted file mode` replace one side with /dev/null.
+    let created = git.then(|| lines.get(*at)).flatten().and_then(|line| {
+        let mode = |prefix| {
+            line.strip_prefix(prefix)
+                .is_some_and(|m| matches!(m, "100644\n" | "100755\n"))
+        };
+        if mode("new file mode ") {
+            Some(true)
+        } else if mode("deleted file mode ") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let file_mode = created.map(|_| {
+        let line = lines[*at];
+        *at += 1;
+        line
+    });
+    let index = if git && lines.get(*at)?.starts_with("index ") {
+        let line = lines[*at];
+        validate_index(line, created.is_some())?;
+        *at += 1;
+        Some(line)
+    } else {
+        None
+    };
+    let old_line = *lines.get(*at)?;
+    let new_line = *lines.get(*at + 1)?;
+    let null = |line: &str, prefix: &str| line.strip_prefix(prefix) == Some("/dev/null\n");
+    let (old, new) = match created {
+        Some(true) if null(old_line, "--- ") => {
+            let new = path(new_line, "+++ ")?;
+            (format!("a/{}", new.strip_prefix("b/")?), new.to_owned())
+        }
+        Some(false) if null(new_line, "+++ ") => {
+            let old = path(old_line, "--- ")?;
+            (old.to_owned(), format!("b/{}", old.strip_prefix("a/")?))
+        }
+        Some(_) => return None,
+        None => (
+            path(old_line, "--- ")?.to_owned(),
+            path(new_line, "+++ ")?.to_owned(),
+        ),
+    };
+    if let Some(header) = header {
+        let old_path = old.strip_prefix("a/")?;
+        let new_path = new.strip_prefix("b/")?;
+        if old_path != new_path || header != format!("diff --git {old} {new}\n") {
             return None;
         }
-        files += 1;
+        // Only this exact, redundant path header is removed. Keep object IDs
+        // and file mode from the index line, which are independent information.
+    } else if old != new
+        && old
+            .strip_prefix("a/")
+            .zip(new.strip_prefix("b/"))
+            .is_none_or(|(old, new)| old != new)
+    {
+        // Different plain paths may encode a rename or an unsupported format.
+        return None;
     }
-    (files > 0).then_some(out)
+    if let Some(line) = file_mode {
+        out.push_str(line);
+    }
+    if let Some(index) = index {
+        out.push_str(index);
+    }
+    out.push_str(old_line);
+    out.push_str(new_line);
+    *at += 2;
+    let mut hunks = 0;
+    let mut ends = [0; 2];
+    let mut closed = [false; 2];
+    while lines.get(*at).is_some_and(|line| line.starts_with("@@ ")) {
+        let header = lines[*at];
+        let ranges = hunk_header(header)?;
+        let starts = [ranges[0].0, ranges[1].0];
+        let counts = [ranges[0].1, ranges[1].1];
+        let gaps = [
+            starts[0].checked_sub(ends[0])?,
+            starts[1].checked_sub(ends[1])?,
+        ];
+        if gaps[0] != gaps[1] || closed.iter().any(|&ended| ended) {
+            return None;
+        }
+        ends = [
+            starts[0].checked_add(counts[0])?,
+            starts[1].checked_add(counts[1])?,
+        ];
+        out.push_str(header);
+        *at += 1;
+        hunk(lines, at, counts, &mut closed, out)?;
+        hunks += 1;
+    }
+    (hunks > 0).then_some(())
 }
 
 fn path<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
@@ -140,12 +198,18 @@ fn path<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     Some(path)
 }
 
-fn validate_index(line: &str) -> Option<()> {
+fn validate_index(line: &str, created_or_deleted: bool) -> Option<()> {
     let body = line.strip_prefix("index ")?.strip_suffix('\n')?;
-    let (hashes, mode) = body.split_once(' ')?;
-    if !matches!(mode, "100644" | "100755") {
-        return None;
-    }
+    // A created or deleted file states its mode on the preceding line.
+    let hashes = if created_or_deleted {
+        body
+    } else {
+        let (hashes, mode) = body.split_once(' ')?;
+        if !matches!(mode, "100644" | "100755") {
+            return None;
+        }
+        hashes
+    };
     let (old, new) = hashes.split_once("..")?;
     for hash in [old, new] {
         if !(4..=64).contains(&hash.len()) || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
