@@ -28,6 +28,10 @@ python3 -B benchmarks/dogfood.py
 
 ### Method
 
+The Rust test case selects `summary:cargo-test`. For each invocation, the harness creates a fresh private directory and supplies `--keep full.log`. The timing includes saving and syncing the file. The token count includes the single recovery line. The harness compares the saved file with the complete input outside the timer. To replay the original pass/logs baseline for Rust use `--mode cargo-test=logs`.
+
+To use the CLI in Bash, run `set -o pipefail` and then `cargo test | tessbit summarize cargo-test --keep full.log`. Read the original with `cat -- full.log` in that directory. Choose a new file in a trusted directory outside version control for sensitive output. The caller owns retention and cleanup. This is an explicit file export, separate from the planned workspace recall store. Only Unix can currently create the private file. Missing consent (no `--keep`) is a usage error. The CLI passes through unsupported inputs, files that already exist, unsafe shell paths, save errors, inputs above 8 MiB or lines above 64 KiB. A failed write may leave a partial private file. Only a successful save can produce a reference.
+
 - Each case generates one UTF-8 payload. Tessbit receives those bytes on stdin. rtk receives the same bytes using `pipe --filter`, `read` for source text, or `json` for JSON. For `ls` the harness creates an isolated directory and verifies that `ls -1` yields precisely the expected bytes before invoking `rtk ls -1`. The native listing includes filesystem work. No input comes from a private transcript. rtk telemetry is disabled and both CLIs get a temporary home.
 - The baseline uses the closest safe explicit Tessbit mode available at the measured revision. Unsupported cases take `pass`. A separate untimed invocation sends the original and final streams to `examples/replay_counts.rs`. Input tokens minus stdout and stderr tokens gives signed savings. The aggregate sums counts across examples, so a long fixture has more weight. Keep transcript frequency estimates separate.
 - Each named check in `corpus.py` is worth one point, plus one per exit and a byte-exact check for the opaque control. Tests include failing names, diagnostics, locations, warning counts, hunk coordinates and signed changes. Patterns allow equivalent forms where known. A recall hint alone cannot satisfy a missing fact. The checks sample facts and do not establish semantic equivalence. Every miss disqualifies positive savings on that case. Expansions count even when a check fails.
@@ -46,3 +50,18 @@ Omit the timestamp for a fresh snapshot. This optional scan walks local Claude C
 Match Claude Bash tool IDs and Codex response call IDs within one JSONL file. Suppress repeated result IDs across files per provider. Accept native shell calls and a single literal nested `tools.exec_command` in a Codex exec event. Unwrap an outer result object only for a direct `text(await tools.exec_command(...))` call. Preserve JSON printed via `.output` even if it has an `output` key. Skip ambiguous scripts, unavailable results and compression placeholders. Count observed result text, which may already have been truncated, merged with stderr or formatted by the client. Nested calls can include surrounding tool text. The parser is a workload estimate, unsuitable for deciding which commands may be executed.
 
 A compound result is charged once to its first executable after setup. The narrower “focused” column permits a leading `cd &&` and simple output pipes such as `head` or `sort`. It excludes unknown commands, multiline scripts, redirects and mixed producers. These are shell heuristics. Only non-compound build/test output is routed to `logs` and recognizable jq, curl or gh api JSON to `json`. Other results pass through. The report separates exact same-label repeated output tokens from six-line overlap across reads within one file. Neither is counted as saved.
+
+### Comparing a candidate mode
+
+Use a release build you have reviewed locally. The optional candidate runner submits only **focused** result text to the selected stdin filter. It runs the repository binary with fixed arguments in a temporary, uninitialized directory. It never runs an executable named in a transcript or sends text to rtk. Empty-input probes must succeed before reading any records. Unsupported filters abort the run.
+
+After the corresponding filters land, compare them using the same cutoff.
+
+```sh
+python3 -B benchmarks/candidate.py --until 2026-12-18T13:57:00.000Z --mode matches --mode paths
+python3 -B benchmarks/dogfood.py --diff-rev 2edc5fe --mode rg=matches --mode paths=paths
+```
+
+`candidate_calls` and `candidate_tokens` are the measured subset. `candidate_saved` is signed and already included in `saved`. `reduced`, `unchanged` and `expanded` count individual results by token delta. `candidate_unmeasured` counts selected results without a token measurement. A label can be selected by one candidate per run. For example, test `read-blocks` and `numbered` separately because both target cat and sed. Report their results separately to avoid double counting. A decrease in this replay is an explicit-mode opportunity. Automatic hook coverage and information retention require separate evidence.
+
+`--diff-rev` pins the actual Git diff to one commit and its first parent. The other dogfood inputs reflect the current checkout. For a build with Rust test summaries use `--mode "cargo test=summary:cargo-test"` on the repository commands. This option includes the recovery trailer and writes the original to a temporary directory. The optional local usage runner accepts stdin filters only. `reference.json` records the original case-level token counts, missing facts and a fingerprint of each input, adapter, exit and checklist. Changing a mode under test leaves that fingerprint alone. Changing the corpus requires a separate comparison with a new baseline.

@@ -5,6 +5,19 @@
 //! borrowed unchanged. Colon-bearing paths and multiple possible line-number
 //! separators are ambiguous, so the entire input passes through in those cases.
 use std::borrow::Cow;
+use std::io::{self, Write};
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MatchesBit;
+
+impl super::Bit for MatchesBit {
+    fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+        match std::str::from_utf8(input) {
+            Ok(text) => output.write_all(&compact(text)),
+            Err(_) => output.write_all(input),
+        }
+    }
+}
 
 fn record(line: &str) -> Option<(&str, &str)> {
     let (path, rest) = line.split_once(':')?;

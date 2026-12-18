@@ -1,12 +1,15 @@
+mod engine;
 mod json;
 mod logs;
 mod matches;
+mod spool;
 
-use crate::{Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, count_tokens};
-use std::{
-    borrow::Cow,
-    io::{self, Read, Write},
-};
+pub use engine::FilterEngine;
+pub use json::JsonBit;
+pub use logs::LogBit;
+
+use crate::{Optimization, Unmeasured};
+use std::io::{self, Read, Write};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ByteCounts {
@@ -43,98 +46,73 @@ impl Mode {
 // Exact token measurement and JSON transformation stay bounded by this limit.
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 
-pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Filtered> {
-    let mut result = filter_with_counter(mode, input, output, count_tokens)?;
-    if result.tokens.is_ok() {
-        result.tokenizer = Some((TOKENIZER, TOKENIZER_VERSION));
+/// A transform in an ordered pipeline. Implementations write one candidate and
+/// propagate I/O errors; they do not choose output or report per-stage savings.
+///
+/// Large-input support is opt-in and must use bounded buffers. Its default is a
+/// streaming identity transform, so bounded-only Bits safely pass large input.
+/// The engine owns original recovery, final protection, writes and final flush.
+pub trait Bit {
+    fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()>;
+
+    /// Used when the original input exceeds 8 MiB, even if a prior Bit shrank it.
+    fn filter_large(&self, input: &mut dyn Read, output: &mut dyn Write) -> io::Result<()> {
+        io::copy(input, output)?;
+        Ok(())
     }
-    Ok(result)
 }
 
-/// Counts the whole input and final output after successful writes and flush.
-/// Pass mode stays streaming and returns `Unmeasured::StreamingPass`.
-/// o200k pre-token spans over 64 KiB are unmeasured.
+/// Protection applied once, to the complete original and final candidate.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum OutputGuard {
+    /// Never grow bytes; when measurable also reject growth in o200k_base tokens.
+    #[default]
+    Tokens,
+    /// Diagnostic byte-only protection. Measured token savings may be negative.
+    Bytes,
+}
+
+// Mode is the existing CLI adapter and the built-in registration point. Future
+// pattern modules implement Bit and add their explicit mode here; composition
+// callers instead supply an ordered &[&dyn Bit] to FilterEngine::new.
+fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
+    match mode {
+        Mode::Pass => &[],
+        Mode::Logs => &[&LogBit],
+        Mode::Json => &[&JsonBit],
+        Mode::Matches => &[&matches::MatchesBit],
+    }
+}
+
+pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Filtered> {
+    FilterEngine::new(mode_bits(mode)).filter(input, output)
+}
+
+/// Diagnostic byte-guard path preserving whole-text measurement after successful
+/// writes and flush, including signed negative savings. The normal `filter`
+/// entry point uses token protection. Pass mode stays streaming and unmeasured.
 pub fn filter_with_counter(
     mode: Mode,
     input: impl Read,
     output: impl Write,
     counter: impl FnMut(&str) -> Result<u64, Unmeasured>,
 ) -> io::Result<Filtered> {
-    filter_with_limit(mode, input, output, MAX_INPUT, counter)
+    FilterEngine::new(mode_bits(mode))
+        .with_guard(OutputGuard::Bytes)
+        .filter_with_counter(input, output, counter)
 }
 
+#[cfg(test)]
 fn filter_with_limit(
     mode: Mode,
-    mut input: impl Read,
-    mut output: impl Write,
+    input: impl Read,
+    output: impl Write,
     limit: u64,
-    mut counter: impl FnMut(&str) -> Result<u64, Unmeasured>,
+    counter: impl FnMut(&str) -> Result<u64, Unmeasured>,
 ) -> io::Result<Filtered> {
-    let (size, reason) = if mode == Mode::Pass {
-        let n = io::copy(&mut input, &mut output)?;
-        (n, Unmeasured::StreamingPass)
-    } else {
-        let mut bytes = Vec::new();
-        input.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
-        let size = bytes.len() as u64;
-        if size > limit {
-            if mode == Mode::Logs {
-                let bytes = logs::large(io::Cursor::new(bytes).chain(input), &mut output)?;
-                output.flush()?;
-                return Ok(Filtered {
-                    bytes,
-                    tokens: Err(Unmeasured::InputTooLarge),
-                    tokenizer: None,
-                });
-            }
-            output.write_all(&bytes)?;
-            let n = size + io::copy(&mut input, &mut output)?;
-            (n, Unmeasured::InputTooLarge)
-        } else if let Ok(text) = std::str::from_utf8(&bytes) {
-            let filtered = match mode {
-                Mode::Logs if !text.contains('\n') => Cow::Borrowed(text.as_bytes()),
-                Mode::Logs => {
-                    let mut compact = Vec::with_capacity(bytes.len());
-                    logs::write_runs(text, &mut compact)?;
-                    Cow::Owned(compact)
-                }
-                Mode::Json => json::compact(text),
-                Mode::Matches => matches::compact(text),
-                Mode::Pass => unreachable!(),
-            };
-            output.write_all(&filtered)?;
-            output.flush()?;
-            let tokens = (|| {
-                let final_text =
-                    std::str::from_utf8(&filtered).map_err(|_| Unmeasured::InvalidUtf8)?;
-                crate::tokens::check_token_spans(text, final_text)?;
-                Ok(Optimization {
-                    input_tokens: counter(text)?,
-                    output_tokens: counter(final_text)?,
-                })
-            })();
-            return Ok(Filtered {
-                bytes: ByteCounts {
-                    input_bytes: size,
-                    output_bytes: filtered.len() as u64,
-                },
-                tokens,
-                tokenizer: None,
-            });
-        } else {
-            output.write_all(&bytes)?;
-            (size, Unmeasured::InvalidUtf8)
-        }
-    };
-    output.flush()?;
-    Ok(Filtered {
-        bytes: ByteCounts {
-            input_bytes: size,
-            output_bytes: size,
-        },
-        tokens: Err(reason),
-        tokenizer: None,
-    })
+    FilterEngine::new(mode_bits(mode))
+        .with_guard(OutputGuard::Bytes)
+        .filter_with_limit(input, output, limit, counter)
 }
 
 #[cfg(test)]

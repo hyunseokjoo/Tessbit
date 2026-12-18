@@ -1,11 +1,10 @@
-// Exercise the actual standalone Bit before its shared registry is connected.
-#[path = "../src/bits/matches.rs"]
-mod matches;
-#[path = "../src/tokens.rs"]
-mod tokens;
-pub use tokens::{TOKENIZER, TOKENIZER_VERSION, count_tokens};
+use tessbit::count_tokens;
 
-use std::borrow::Cow;
+fn compact(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    tessbit::filter(tessbit::Mode::Matches, input.as_bytes(), &mut out).unwrap();
+    out
+}
 
 // Independent decoder: headers contain no colon, records start with the exact
 // original line number. Never sort or deduplicate records during reconstruction.
@@ -50,8 +49,8 @@ fn matches_two_files_all_eighteen_records_restore_independently() {
         if !trailing_newline {
             input.pop();
         }
-        let output = matches::compact(&input);
-        assert!(matches!(output, Cow::Owned(_)));
+        let output = compact(&input);
+        assert_ne!(output, input.as_bytes());
         assert_eq!(restore_matches(&output), input.as_bytes());
         let output = std::str::from_utf8(&output).unwrap();
         for path in ["shortcuts.rs", "layout.rs"] {
@@ -98,8 +97,8 @@ fn matches_reappearing_paths_duplicates_korean_colons_and_endings() {
             if !trailing_newline {
                 input.truncate(input.len() - ending.len());
             }
-            let output = matches::compact(&input);
-            assert!(matches!(output, Cow::Owned(_)));
+            let output = compact(&input);
+            assert_ne!(output, input.as_bytes());
             assert_eq!(restore_matches(&output), input.as_bytes());
             let text = std::str::from_utf8(&output).unwrap();
             assert_eq!(text.matches(a).count(), 2);
@@ -129,13 +128,13 @@ fn matches_ansi_context_binary_ambiguous_truncated_and_short_pass_through() {
         "src/a.rs:2:body\rbroken\n",
     ] {
         for input in [invalid.to_owned(), format!("{prefix}{invalid}")] {
-            let output = matches::compact(&input);
-            assert!(matches!(output, Cow::Borrowed(_)), "{invalid:?}");
-            assert_eq!(output.as_ref(), input.as_bytes());
+            let output = compact(&input);
+            assert_eq!(output, input.as_bytes(), "{invalid:?}");
+            assert_eq!(output, input.as_bytes());
         }
     }
     for input in ["", "a:1:x", "a:1:x\n"] {
-        assert_eq!(matches::compact(input).as_ref(), input.as_bytes());
+        assert_eq!(compact(input), input.as_bytes());
     }
 }
 
@@ -148,9 +147,9 @@ fn matches_global_token_guard_retains_original_even_when_bytes_shrink() {
     let candidate = format!("{path}\n1:x\na\n1:x\n{path}\n1:x\na\n1:x\n{path}\n1:x\na\n1:x\n2:y\n");
     assert!(candidate.len() < input.len());
     assert!(count_tokens(&candidate).unwrap() > count_tokens(&input).unwrap());
-    let output = matches::compact(&input);
-    assert!(matches!(output, Cow::Borrowed(_)));
-    assert_eq!(output.as_ref(), input.as_bytes());
+    let output = compact(&input);
+    assert_eq!(output, input.as_bytes());
+    assert_eq!(output, input.as_bytes());
 }
 
 #[test]
@@ -162,13 +161,10 @@ fn matches_mixed_endings_empty_bodies_and_many_records_restore_every_byte() {
         input.push_str(&format!("{path}:{number}:  body: value{ending}"));
     }
     input.push_str(&format!("{path}:000129:"));
-    let output = matches::compact(&input);
-    assert!(matches!(output, Cow::Owned(_)));
+    let output = compact(&input);
+    assert_ne!(output, input.as_bytes());
     assert_eq!(restore_matches(&output), input.as_bytes());
-    assert_eq!(
-        matches::compact(std::str::from_utf8(&output).unwrap()),
-        output
-    );
+    assert_eq!(compact(std::str::from_utf8(&output).unwrap()), output);
 }
 
 #[test]
@@ -176,7 +172,7 @@ fn matches_unmeasurable_token_span_keeps_whole_input() {
     let path = "packages/editor/src/preferences/shortcuts.rs";
     let body = "!".repeat(65_537);
     let input = format!("{path}:1:{body}\n{path}:2:{body}\n");
-    let output = matches::compact(&input);
-    assert!(matches!(output, Cow::Borrowed(_)));
-    assert_eq!(output.as_ref(), input.as_bytes());
+    let output = compact(&input);
+    assert_eq!(output, input.as_bytes());
+    assert_eq!(output, input.as_bytes());
 }
