@@ -91,3 +91,38 @@ The first review covered the README, Gateway notes, 77 earlier issue bodies, PR 
 - CLI and JSON token reports, npm and Python launchers, and offline evaluation work are tracked by #37–39, #23–24 and #78–83. No package publication is needed.
 - Project linkage, memory spaces, session observations, summaries, pins and one-time delivery are covered by #11–13, #21, #25 and #48–58. The local listener alone does not provide authenticated forwarding, cancellation, request metrics or evidence linkage. Those are in #27–30 and #60–67.
 - Outside those issues, automatic routing for the dominant commands, hook-level access to recall, numbered reads, Git history and status, structured PR output, pytest, Vitest and TypeScript diagnostics still need evaluation. The sample had no leading pytest, Vitest or tsc calls. Their priority comes from benchmark losses. Dashboard/API, cross-agent handoff, automatic memory lifecycle, repository indexing and semantic or graph search remain design questions with no measured savings here.
+
+## Reruns after merges
+
+| develop | Change | Saved T / R | Kept T / R | p50 ms T / R | p95 ms T / R | Live savings |
+|---|---|---:|---:|---:|---:|---:|
+| `8b220ce` | #88, #91, #92 | 668 / 5,081 | 88/88 · 76/88 | 76.60 / 13.97 | 364.34 / 28.70 | 532, JSON only |
+| `d4dc55a` | #101, #104 | 668 / 5,081 | 90/90 · 76/90 | 32.60 / 6.84 | 109.87 / 14.16 | 532, JSON only |
+| `a830748` | #102, #94 | 668 / 5,081 | 90/90 · 76/90 | 48.56 / 9.34 | 123.74 / 17.57 | 532, JSON only |
+| `77aa7ea` | #120 | 668 / 5,081 | 90/90 · 76/90 | 47.74 / 8.95 | 131.57 / 17.42 | 532, JSON only |
+| `328f428` | #119 | 668 / 5,081 | 90/90 · 76/90 | 39.64 / 8.75 | 139.97 / 14.20 | 532, JSON only |
+| `f12238c` | #100 oversized logs | 668 / 5,081 | 90/90 · 76/90 | 29.49 / 7.76 | 192.84 / 14.56 | 532, JSON only |
+
+Each row uses 21 samples per case. The first precedes the checklist correction. Subsequent runs use file-specific search checks and numeric boundaries. Starting with `a830748` the Vitest checks distinguish test totals from file totals. All 17 input hashes, output token counts and observed exits were unchanged. Concurrent builds varied. These times include machine contention, so they cannot isolate the effect of a storage or reporting change.
+
+At `8b220ce` the original local sample had identical per-command counts to the baseline. Later runs used synthetic inputs and repository commands only. The native and nested Codex JSON parsing corrections have synthetic regression coverage. They may affect the earlier private estimates.
+
+### Follow-up decisions
+
+| Issues | Evidence and decision |
+|---|---|
+| #105 | Pin the benchmark inputs and checklists. Measure opt-in filters separately from actual hook behavior. |
+| #106–108 | In the first snapshot, numbered cat accounted for 79,789 tokens, long ls flags for 74,468 and diffstat for 40,891. These are first-command estimates. Test each recognized structure independently. |
+| #109–110 | Git status barely shrank in rtk and the tail of Git history disappeared. Preserve every status/path and commit/subject pair. |
+| #111–114 | A manual filter has no automatic reach. Use the same verified modes in the wrapper and client-specific hooks. Keep unknown shell input unchanged and make raw storage opt-in. |
+| #115–118 | Address the observed pytest warning, Vitest error and location, TypeScript column and JSON tail losses after the dominant local commands. |
+
+### Filter priorities after #100
+
+The raw deficit is **4,413 tokens**. The oversized-log fix reduced a separate 8,400,000-byte repeated input to 23 bytes. That stress probe measures bytes and is outside the fixed comparison. No public case changed. Further comparison runs follow filter changes only.
+
+- #122 and #115 come first. Rust and pytest have a combined deficit of 838 tokens. Preserve failure names, source positions, error text, totals, warnings and status. Count the cost of a single recovery line and the time to save the original. A checklist plus a working recovery command permits dropping passing rows. This supersedes the earlier per-transform reversibility requirement, including #96.
+- #111–113 follow the first two summaries. A manual replay is evidence of potential savings only. Measure automatic routing separately. Require explicit permission to store originals and leave commands unchanged if client approval or sandbox semantics are uncertain. #114 depends on scoped storage and recall.
+- #124, #116, #125 and #117 cover build and JavaScript diagnostics. The fixed JavaScript deficit is 524 tokens. Keep supplementary build and Jest fixtures separate from the original 17.
+- #109–110, #126, #99, #95 and #97 address Git, search and paths. The fixed deficits are 892, 620 and 437 tokens respectively. Check actual reach against the focused counts above.
+- #98 remains necessary even when a case wins on tokens. The median and tail vary with load and the fixed comparison still shows a substantial latency gap.
