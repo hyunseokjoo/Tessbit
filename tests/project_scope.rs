@@ -186,7 +186,7 @@ fn linked_worktrees_init_once_with_distinct_scopes() {
         assert_eq!(bindings(&mut conn).await, expected);
         assert_eq!(number(&mut conn, "SELECT count(*) FROM project").await, 1);
         assert_eq!(number(&mut conn, "SELECT count(*) FROM scope").await, 2);
-        assert_eq!(number(&mut conn, "PRAGMA user_version").await, 5);
+        assert_eq!(number(&mut conn, "PRAGMA user_version").await, 6);
         // SQLite enforces both ownership cardinality and referential integrity.
         for (scope, project) in [
             (main.scope_id(), main.project_id()),
