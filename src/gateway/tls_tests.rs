@@ -167,7 +167,7 @@ fn actual_tls_transport_verifies_certificate_chain_and_hostname() {
 }
 
 #[test]
-fn slow_upstream_relays_within_the_total_limit_and_fails_past_it() {
+fn slow_upstream_head_relays_within_the_limit_and_fails_past_it() {
     use std::io::{Read, Write};
     assert!(UPSTREAM_TIMEOUT >= Duration::from_secs(600));
     // Shortened limits: the first stands in for the new limit, the second for the old one.

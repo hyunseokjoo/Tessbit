@@ -35,10 +35,14 @@ fn roundtrip(address: SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
 }
 
 // Decode the gateway's chunked framing. Returns the bytes decoded so far and
-// whether the terminating chunk arrived; a partial trailing chunk is ignored.
+// whether the terminating chunk arrived; a partial trailing chunk or the
+// failure marker ends decoding.
 pub(super) fn dechunk(mut bytes: &[u8]) -> (Vec<u8>, bool) {
     let mut body = Vec::new();
     while let Some(end) = bytes.windows(2).position(|part| part == b"\r\n") {
+        if bytes == gateway::INVALID_CHUNK {
+            break;
+        }
         let size = usize::from_str_radix(std::str::from_utf8(&bytes[..end]).unwrap(), 16).unwrap();
         let rest = &bytes[end + 2..];
         if rest.len() < size + 2 {

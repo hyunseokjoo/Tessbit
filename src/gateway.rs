@@ -16,6 +16,8 @@ const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nUnauthorized\n";
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n";
+// Not a hexadecimal chunk size: marks a relayed body as failed mid-stream.
+pub(crate) const INVALID_CHUNK: &[u8] = b"!\r\n";
 const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Gateway\n";
 
@@ -105,14 +107,22 @@ impl ProviderResponse {
             self.status
         )?;
         let mut buffer = vec![0; 16 * 1024];
+        let mut chunk = Vec::with_capacity(buffer.len() + 16);
         loop {
             let length = match self.body.read(&mut buffer) {
                 Ok(length) => length,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    // With Connection: close, Node's fetch (undici) accepts a
+                    // chunked body cut at a chunk boundary as complete. An
+                    // invalid chunk-size line makes every client report an error.
+                    let _ = connection.write_all(INVALID_CHUNK);
+                    return Err(error);
+                }
             };
             // A zero-length read writes the terminating chunk.
-            let mut chunk = format!("{length:x}\r\n").into_bytes();
+            chunk.clear();
+            write!(chunk, "{length:x}\r\n")?;
             chunk.extend_from_slice(&buffer[..length]);
             chunk.extend_from_slice(b"\r\n");
             connection.write_all(&chunk)?;

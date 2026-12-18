@@ -65,8 +65,8 @@ fn serve_once(upstream: SocketAddr) -> (SocketAddr, thread::JoinHandle<()>) {
     (address, server)
 }
 
-// Returns the response head, the decoded body and whether the final chunk came.
-fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u8>, bool) {
+// Returns the response head and the raw chunked body.
+fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -97,9 +97,8 @@ fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u
         .position(|part| part == b"\r\n\r\n")
         .unwrap()
         + 4;
-    let (body, complete) = dechunk(&bytes[offset..]);
     let head = String::from_utf8(bytes[..offset].to_vec()).unwrap();
-    (head, body, complete)
+    (head, bytes[offset..].to_vec())
 }
 
 #[test]
@@ -112,7 +111,8 @@ fn sse_events_reach_the_client_in_order_before_upstream_finishes() {
         stream.write_all(b"0\r\n\r\n").unwrap();
     });
     let (address, server) = serve_once(upstream);
-    let (head, body, complete) = stream_through(address, seen);
+    let (head, raw) = stream_through(address, seen);
+    let (body, complete) = dechunk(&raw);
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     assert!(complete);
     assert_eq!(body, [FIRST, &REST.concat()].concat());
@@ -127,9 +127,12 @@ fn stream_failure_after_partial_relay_is_left_incomplete_and_not_retried() {
         // Dropped without the terminating chunk: the upstream stream failed.
     });
     let (address, server) = serve_once(upstream);
-    let (head, body, complete) = stream_through(address, seen);
+    let (head, raw) = stream_through(address, seen);
+    let (body, complete) = dechunk(&raw);
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     assert!(!complete, "a failed stream must not look finished");
+    // Even a client that accepts a close at a chunk boundary sees an error.
+    assert!(raw.ends_with(gateway::INVALID_CHUNK));
     assert_eq!(body, [FIRST, REST[0]].concat());
     server.join().unwrap();
     assert_no_connection(&mock.join().unwrap());
