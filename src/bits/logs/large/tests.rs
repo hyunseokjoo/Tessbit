@@ -1,6 +1,24 @@
 use super::*;
 use std::io::Cursor;
 
+#[cfg(unix)]
+#[test]
+fn overflowing_append_falls_back_without_writing_the_spool() {
+    let mut spool = Spool::create().unwrap();
+    spool.len = u64::MAX;
+    assert_eq!(
+        spool.write(b"x").unwrap_err().raw_os_error(),
+        Some(libc::EFBIG)
+    );
+    assert_eq!(spool.file.metadata().unwrap().len(), 0);
+    let input = b"ERROR timeout\nERROR timeout\n";
+    let mut output = Vec::new();
+    let counts = with_spool(&input[..], &mut output, || Ok(spool)).unwrap();
+    assert_eq!(output, input);
+    assert_eq!(counts.input_bytes, input.len() as u64);
+    assert_eq!(counts.output_bytes, input.len() as u64);
+}
+
 #[test]
 fn creation_and_partial_append_failures_replay_without_gaps_or_duplicates() {
     struct Partial {

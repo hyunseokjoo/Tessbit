@@ -87,8 +87,17 @@ impl Write for Spool {
                 return Err(io::Error::last_os_error());
             }
             let limit = unsafe { limit.assume_init() }.rlim_cur;
-            if limit != libc::RLIM_INFINITY && self.len.saturating_add(buf.len() as u64) > limit {
-                return Err(io::Error::from_raw_os_error(libc::EFBIG));
+            let end = self
+                .len
+                .checked_add(buf.len() as u64)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EFBIG))?;
+            if limit != libc::RLIM_INFINITY {
+                // rlim_t is signed on FreeBSD; widen losslessly before checked normalization.
+                let limit = u64::try_from(i128::from(limit))
+                    .map_err(|_| io::Error::from_raw_os_error(libc::EFBIG))?;
+                if end > limit {
+                    return Err(io::Error::from_raw_os_error(libc::EFBIG));
+                }
             }
         }
         let n = self.file.write(buf)?;
