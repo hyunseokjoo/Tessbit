@@ -18,6 +18,7 @@ pub enum Command {
     HookClaude,
     Bit { name: String, enabled: bool },
     MemorySearch(String),
+    MemorySwitch(String),
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
@@ -61,6 +62,9 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Run(program.clone(), args.to_vec()))
         }
         [arg, id] if arg == "recall" => Ok(Command::Recall(id.to_str().ok_or(())?.to_owned())),
+        [arg, sub, name] if arg == "memory" && sub == "switch" => {
+            Ok(Command::MemorySwitch(name.to_str().ok_or(())?.to_owned()))
+        }
         [arg, sub, query] if arg == "memory" && sub == "search" => {
             Ok(Command::MemorySearch(query.to_str().ok_or(())?.to_owned()))
         }
