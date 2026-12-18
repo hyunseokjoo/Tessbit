@@ -1,0 +1,41 @@
+    Checking typenum v1.20.1
+    Checking memchr v2.8.4
+    Checking regex-syntax v0.8.12
+    Checking libc v0.2.191
+    Checking serde_core v1.0.230
+    Checking bit-vec v0.8.0
+    Checking zmij v1.0.23
+    Checking cfg-if v1.0.5
+    Checking itoa v1.0.19
+    Checking bit-set v0.8.0
+    Checking aho-corasick v1.1.5
+    Checking generic-array v0.14.7
+    Checking cpufeatures v0.2.17
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking digest v0.10.7
+    Checking sha2 v0.10.9
+    Checking regex-automata v0.4.19
+    Checking serde_json v1.0.157
+    Checking serde v1.0.230
+    Checking fancy-regex v0.19.2
+    Checking demo v0.1.0 (/work/demo)
+warning: unused variable: `unused`
+ --> src/main.rs:5:9
+  |
+5 |     let unused = 3;
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: length comparison to zero
+ --> src/main.rs:8:8
+  |
+8 |     if v.len() == 0 { println!("empty"); }
+  |        ^^^^^^^^^^^^ help: using `is_empty` is clearer and more explicit: `v.is_empty()`
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#len_zero
+  = note: `#[warn(clippy::len_zero)]` on by default
+
+warning: `demo` (bin "demo") generated 2 warnings (run `cargo clippy --fix --bin "demo" -p demo -- ` to apply 2 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.81s
