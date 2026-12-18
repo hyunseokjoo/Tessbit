@@ -176,6 +176,11 @@ fn run(command: Command) -> Result<u8> {
             let body = String::from_utf8(body).map_err(|_| "memory note must be UTF-8 text")?;
             writeln!(out, "{}", block_on(workspace()?.add_note(&body))?)?;
         }
+        Command::MemorySearch(query) => {
+            for (id, excerpt) in block_on(workspace()?.search_notes(&query))? {
+                writeln!(out, "{id}\t{excerpt}")?;
+            }
+        }
         Command::Status => {
             let ws = workspace()?;
             writeln!(
@@ -193,7 +198,7 @@ fn run(command: Command) -> Result<u8> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff|read-blocks] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | memory search <query> | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff|read-blocks] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
