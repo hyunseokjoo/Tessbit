@@ -4,6 +4,7 @@ mod json;
 mod logs;
 mod pytest;
 mod rust;
+mod vitest;
 
 use std::{
     ffi::OsStr,
@@ -20,6 +21,7 @@ pub enum Kind {
     Diff,
     Logs,
     Json,
+    Vitest,
 }
 
 impl Kind {
@@ -31,6 +33,7 @@ impl Kind {
             "diff" => Some(Self::Diff),
             "logs" => Some(Self::Logs),
             "json" => Some(Self::Json),
+            "vitest" => Some(Self::Vitest),
             _ => None,
         }
     }
@@ -43,6 +46,7 @@ impl Kind {
             Self::Diff => tessbit::diff_summary(text),
             Self::Logs => logs::summarize(text),
             Self::Json => json::summarize(text),
+            Self::Vitest => vitest::summarize(text),
         }
     }
 }
