@@ -110,7 +110,9 @@ def cases():
     yield Case("javascript", "vitest", vitest, "vitest",
                dict(facts(failure="rejects missing key", location="src/panel.test.ts:17:4",
                           error="expected 403 to be 401"),
-                    passed=r"\b50 passed|PASS \(50\)", failed=r"\b1 failed|FAIL \(1\)"), "logs", 1)
+                    passed=r"(?m)^[ \t]*(?:Tests[ \t]+[^\n]*\b50 passed\b|PASS \(50\) FAIL \(\d+\)$)",
+                    failed=r"(?m)^[ \t]*(?:Tests[ \t]+1 failed\b|PASS \(\d+\) FAIL \(1\)$)"),
+               "logs", 1)
     tsc = "".join(f"src/panel.ts({i},7): error TS2322: Type 'string' is not assignable to type 'number'.\n"
                   for i in range(1, 19))
     yield Case("javascript", "tsc", tsc, "tsc", dict(

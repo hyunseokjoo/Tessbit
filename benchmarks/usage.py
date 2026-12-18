@@ -103,13 +103,22 @@ def result_text(value):
     return value
 
 
-def codex_text(value, *, nested):
+def prints_result(script):
+    # Only a direct print of the whole tool result is known to add an
+    # envelope. A .output projection can itself be JSON with an output key.
+    return re.fullmatch(
+        r"\s*(?:// @exec:[^\n]*\n\s*)?text\(\s*await\s+tools\.exec_command"
+        r"\(\s*\{.*\}\s*\)\s*\)\s*;?\s*", script, re.S
+    ) is not None
+
+
+def codex_text(value, *, wrapped):
     value = result_text(value)
     if value is None:
         return None
     if "Output:\n" in value[:500] and ("Wall time:" in value[:500] or "Script " in value[:500]):
         value = value.split("Output:\n", 1)[1]
-    if nested and value.startswith("{"):
+    if wrapped and value.startswith("{"):
         try:
             obj = json.loads(value)
             if isinstance(obj.get("output"), str) and ("exit_code" in obj or "chunk_id" in obj):
@@ -136,7 +145,7 @@ def events(row, provider):
         kind, key = a.get("type"), a.get("call_id")
         if kind == "custom_tool_call" and a.get("name") in ("exec", "functions.exec"):
             if "tools.exec_command" in a["input"]:
-                yield "call", key, literal(a["input"])
+                yield "wrapped_call" if prints_result(a["input"]) else "call", key, literal(a["input"])
         if kind == "function_call" and a.get("name") in (
                 "exec_command", "functions.exec_command", "shell", "shell_command"):
             data = json.loads(a["arguments"])
@@ -145,7 +154,7 @@ def events(row, provider):
                 cmd = cmd[-1] if "-c" in cmd or "-lc" in cmd else shlex.join(cmd)
             yield "call", key, cmd
         if kind in ("function_call_output", "custom_tool_call_output"):
-            yield "out", key, codex_text(a.get("output"), nested=kind == "custom_tool_call_output")
+            yield "out", key, a.get("output")
 
 
 def pairs(lines, provider, seen, stats, until=None):
@@ -158,16 +167,18 @@ def pairs(lines, provider, seen, stats, until=None):
             for kind, key, value in events(row, provider):
                 if not key:
                     continue
-                if kind == "call":
+                if kind in ("call", "wrapped_call"):
                     if not isinstance(value, str) or not value:
                         stats["ambiguous"] += 1
                     else:
-                        pending[key] = classify(value)
+                        pending[key] = classify(value), kind == "wrapped_call"
                 elif key in pending:
-                    label, compound, focused = pending.pop(key)
+                    (label, compound, focused), wrapped = pending.pop(key)
                     if key in seen:
                         stats["duplicates"] += 1
                         continue
+                    if provider == "codex":
+                        value = codex_text(value, wrapped=wrapped)
                     if (value is None or "<<ccr:" in value or "Script running with cell ID" in value
                             or any(0xD800 <= ord(c) <= 0xDFFF for c in value)):
                         stats["unavailable"] += 1

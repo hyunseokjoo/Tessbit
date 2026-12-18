@@ -79,6 +79,30 @@ class Privacy(unittest.TestCase):
         self.assertEqual(got, [("jq", False, True, body)])
         self.assertEqual(len(got[0][-1].encode()), 50)
 
+    def test_direct_stdout_and_wrapped_output_count_the_same_json(self):
+        body = '{"output": "ok", "exit_code": 0, "detail": "keep"}'
+        call = 'await tools.exec_command({cmd:"jq ."})'
+        wrapped = json.dumps({"output": body, "exit_code": 0})
+        for script, output in [(f"text(({call}).output)", body), (f"text({call})", wrapped),
+                               (f"const r = {call}; text(r.output)", body)]:
+            rows = [
+                dict(type="custom_tool_call", name="exec", call_id="a", input=script),
+                dict(type="custom_tool_call_output", call_id="a",
+                     output="Script completed\nWall time: 1s\nOutput:\n"+output),
+            ]
+            with self.subTest(script=script), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / ".codex/sessions"
+                folder.mkdir(parents=True)
+                (folder / "input.jsonl").write_text("\n".join(json.dumps(
+                    dict(type="response_item", payload=r)) for r in rows))
+
+                def measure(text, mode):
+                    self.assertEqual((text, mode), (body, "json"))
+                    return 19, 14
+
+                row = usage.profile(Path(tmp), measure)["codex"]["commands"]["jq"]
+                self.assertEqual((row["bytes"], row["tokens"], row["saved"]), (50, 19, 5))
+
     def test_overlap_is_disjoint(self):
         spans = set()
         block = "a\nb\nc\nd\ne\nf\ng\n"
@@ -87,6 +111,15 @@ class Privacy(unittest.TestCase):
 
 
 class Scoring(unittest.TestCase):
+    def test_vitest_file_counts_cannot_satisfy_test_totals(self):
+        case = next(c for c in cases() if c.name == "vitest")
+        short = "".join(line for line in case.raw.splitlines(True) if "src/tab" not in line)
+        broken = short.replace("Tests  1 failed", "Tests  11 failed")
+        self.assertEqual(compare.missing(case, broken, case.status), ["failed"])
+        compact = "PASS (50) FAIL (1)\n"
+        self.assertTrue({"passed", "failed"}.isdisjoint(compare.missing(case, compact, 1)))
+        self.assertIn("failed", compare.missing(case, compact.replace("(1)", "(11)"), 1))
+
     def test_missing_hit_is_specific_to_its_file(self):
         for case in cases():
             if case.category != "search":
