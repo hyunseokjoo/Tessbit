@@ -36,6 +36,68 @@ fn template(line: &str) -> String {
     key
 }
 
+fn numbers(line: &str) -> Vec<&str> {
+    line.split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Lines holding an outlier in a mostly-constant number position, such as a
+/// 500 among 200s or exit code 1 among 0s. Positions that only increase
+/// (timestamps, counters) or take many values (IDs) vary freely.
+fn outliers(run: &[&str]) -> Vec<bool> {
+    let columns: Vec<_> = run.iter().map(|line| numbers(line)).collect();
+    let mut out = vec![false; run.len()];
+    for p in 0..columns[0].len() {
+        let column: Vec<_> = columns.iter().map(|numbers| numbers[p]).collect();
+        let parsed: Option<Vec<u128>> = column.iter().map(|n| n.parse().ok()).collect();
+        if parsed.is_some_and(|v| v.is_sorted()) {
+            continue;
+        }
+        let mut counts = std::collections::HashMap::new();
+        for value in &column {
+            *counts.entry(*value).or_insert(0usize) += 1;
+        }
+        let (mode, most) = counts
+            .iter()
+            .max_by_key(|(value, count)| (**count, std::cmp::Reverse(**value)))
+            .map(|(value, count)| (*value, *count))
+            .unwrap_or_default();
+        if most * 2 > run.len() || counts.len() <= 3 {
+            for (flag, value) in out.iter_mut().zip(&column) {
+                *flag |= *value != mode;
+            }
+        }
+    }
+    out
+}
+
+/// A same-template run: outlier lines stay; each stretch of 3+ other lines
+/// keeps its first and last line around `… N similar`.
+fn fold(run: &[&str], output: &mut String, omitted: &mut usize) {
+    let outliers = outliers(run);
+    let mut start = 0;
+    while start < run.len() {
+        if outliers[start] {
+            output.push_str(run[start]);
+            start += 1;
+            continue;
+        }
+        let end = start + outliers[start..].iter().take_while(|o| !**o).count();
+        if end - start >= 3 {
+            output.push_str(run[start]);
+            output.push_str(&format!("… {} similar\n", end - start - 2));
+            output.push_str(run[end - 1]);
+            *omitted += end - start - 2;
+        } else {
+            run[start..end]
+                .iter()
+                .for_each(|line| output.push_str(line));
+        }
+        start = end;
+    }
+}
+
 pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     let mut output = String::new();
@@ -58,10 +120,7 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
             let key = template(line);
             let end = run(&|next| !diagnostic(next) && template(next) == key);
             if end - i >= 3 {
-                output.push_str(line);
-                output.push_str(&format!("… {} similar\n", end - i - 2));
-                output.push_str(lines[end - 1]);
-                omitted += end - i - 2;
+                fold(&lines[i..end], &mut output, &mut omitted);
                 i = end;
                 continue;
             }
@@ -92,6 +151,30 @@ mod tests {
         let (out, omitted) = summarize(&repeated).unwrap();
         assert_eq!(out, "INFO idle ×50\nWARN 3 warnings\n");
         assert_eq!(omitted, 49);
+    }
+
+    #[test]
+    fn outliers_in_mostly_constant_numbers_stay_visible() {
+        let access: String = (0..40)
+            .map(|i| {
+                let code = if i == 17 { 500 } else { 200 };
+                format!("127.0.0.1 - - [19/Dec/2026:07:{i:02}:00 +0000] \"GET /api/items/{i} HTTP/1.1\" {code} 512\n")
+            })
+            .collect();
+        let (out, omitted) = summarize(&access).unwrap();
+        assert!(out.contains("/api/items/17 HTTP/1.1\" 500 512\n"), "{out}");
+        assert_eq!(out.matches("similar").count(), 2);
+        assert_eq!(omitted, 15 + 20);
+        let exits: String = (0..30)
+            .map(|i| format!("worker {i} exited with code {}\n", u8::from(i == 12)))
+            .collect();
+        let (out, _) = summarize(&exits).unwrap();
+        assert!(out.contains("worker 12 exited with code 1\n"), "{out}");
+        // Alternating categories never fold away the minority value.
+        let mixed: String = (0..12)
+            .map(|i| format!("GET /a/{i} {}\n", if i % 2 == 0 { 200 } else { 304 }))
+            .collect();
+        assert_eq!(summarize(&mixed).unwrap().0.matches(" 304").count(), 6);
     }
 
     #[test]
