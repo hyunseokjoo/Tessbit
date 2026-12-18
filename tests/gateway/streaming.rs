@@ -47,7 +47,10 @@ fn mock_upstream(
     (address, seen, mock)
 }
 
-fn serve_once(upstream: SocketAddr) -> (SocketAddr, thread::JoinHandle<()>) {
+type Outcomes = thread::JoinHandle<Vec<Option<gateway::Relay>>>;
+
+// One Gateway serving `count` connections in turn, reporting how each ended.
+fn serve(upstream: SocketAddr, count: usize) -> (SocketAddr, Outcomes) {
     let local = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = local.local_addr().unwrap();
     let server = thread::spawn(move || {
@@ -55,18 +58,21 @@ fn serve_once(upstream: SocketAddr) -> (SocketAddr, thread::JoinHandle<()>) {
             gateway::ModelProvider::new(&format!("http://{upstream}/v1/fixed"), UPSTREAM_TOKEN)
                 .unwrap();
         let transport = gateway::Transport::new().unwrap();
-        let (mut stream, _) = local.accept().unwrap();
-        gateway::serve_connection(&mut stream, Some(CONFIGURED), &mut |authenticated| {
-            provider
-                .prepare(authenticated)?
-                .send_once(|prepared| transport.exchange(prepared))
-        });
+        (0..count)
+            .map(|_| {
+                let (mut stream, _) = local.accept().unwrap();
+                gateway::serve_connection(&mut stream, Some(CONFIGURED), &mut |authenticated| {
+                    provider
+                        .prepare(authenticated)?
+                        .send_once(|prepared| transport.exchange(prepared))
+                })
+            })
+            .collect()
     });
     (address, server)
 }
 
-// Returns the response head and the raw chunked body.
-fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u8>) {
+fn open_stream(address: SocketAddr) -> TcpStream {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -74,6 +80,12 @@ fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u
     stream
         .write_all(request(&format!("X-Tessbit-Token: {CONFIGURED}\r\n"), STREAM_BODY).as_bytes())
         .unwrap();
+    stream
+}
+
+// Returns the response head and the raw chunked body.
+fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u8>) {
+    let mut stream = open_stream(address);
     let mut bytes = Vec::new();
     let mut signalled = false;
     loop {
@@ -89,7 +101,8 @@ fn stream_through(address: SocketAddr, seen: mpsc::Sender<()>) -> (String, Vec<u
         };
         if !signalled && dechunk(&bytes[offset + 4..]).0.starts_with(FIRST) {
             signalled = true;
-            seen.send(()).unwrap();
+            // A mock that does not wait for this signal has dropped its receiver.
+            let _ = seen.send(());
         }
     }
     let offset = bytes
@@ -110,13 +123,13 @@ fn sse_events_reach_the_client_in_order_before_upstream_finishes() {
         }
         stream.write_all(b"0\r\n\r\n").unwrap();
     });
-    let (address, server) = serve_once(upstream);
+    let (address, server) = serve(upstream, 1);
     let (head, raw) = stream_through(address, seen);
     let (body, complete) = dechunk(&raw);
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     assert!(complete);
     assert_eq!(body, [FIRST, &REST.concat()].concat());
-    server.join().unwrap();
+    assert_eq!(server.join().unwrap(), [Some(gateway::Relay::Completed)]);
     assert_no_connection(&mock.join().unwrap());
 }
 
@@ -126,7 +139,7 @@ fn stream_failure_after_partial_relay_is_left_incomplete_and_not_retried() {
         send_chunk(&mut stream, REST[0]);
         // Dropped without the terminating chunk: the upstream stream failed.
     });
-    let (address, server) = serve_once(upstream);
+    let (address, server) = serve(upstream, 1);
     let (head, raw) = stream_through(address, seen);
     let (body, complete) = dechunk(&raw);
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
@@ -134,6 +147,59 @@ fn stream_failure_after_partial_relay_is_left_incomplete_and_not_retried() {
     // Even a client that accepts a close at a chunk boundary sees an error.
     assert!(raw.ends_with(gateway::INVALID_CHUNK));
     assert_eq!(body, [FIRST, REST[0]].concat());
-    server.join().unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        [Some(gateway::Relay::UpstreamFailed)]
+    );
+    assert_no_connection(&mock.join().unwrap());
+}
+
+#[test]
+fn client_disconnect_closes_the_upstream_stream_once_and_the_next_request_completes() {
+    let (upstream, seen, mock) = mock_upstream(|mut stream| {
+        // Keep streaming pings until Gateway closes this upstream connection.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while stream.write_all(b"5\r\nping\n\r\n").is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "upstream stream was never cancelled"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let (address, server) = serve(upstream, 2);
+    let mut client = open_stream(address);
+    let mut bytes = Vec::new();
+    while !bytes.windows(FIRST.len()).any(|part| part == FIRST) {
+        let mut chunk = [0; 1024];
+        let n = client.read(&mut chunk).unwrap();
+        assert_ne!(n, 0, "stream ended before the first event");
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    seen.send(()).unwrap();
+    drop(client);
+    // The mock returns only after its upstream writes fail, then serves the
+    // next request normally. Exactly one upstream request per client request.
+    let listener = mock.join().unwrap();
+    let mock = thread::spawn(move || {
+        let (mut stream, _) = receive_mock_request(&listener);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .unwrap();
+        send_chunk(&mut stream, FIRST);
+        stream.write_all(b"0\r\n\r\n").unwrap();
+        listener
+    });
+    let (seen, _) = mpsc::channel();
+    let (body, complete) = dechunk(&stream_through(address, seen).1);
+    assert!(complete);
+    assert_eq!(body, FIRST);
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            Some(gateway::Relay::ClientGone),
+            Some(gateway::Relay::Completed)
+        ]
+    );
     assert_no_connection(&mock.join().unwrap());
 }

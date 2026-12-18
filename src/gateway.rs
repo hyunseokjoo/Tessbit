@@ -44,13 +44,22 @@ pub fn run(address: SocketAddr, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+/// How a request that reached the provider ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Relay {
+    Completed,
+    UpstreamFailed,
+    ClientGone,
+}
+
 // The handler receives only a complete, authenticated request, without the local
-// credential. All socket requests enter through this gate.
+// credential. All socket requests enter through this gate. Returns None when no
+// provider request was made.
 pub(crate) fn serve_connection(
     connection: &mut TcpStream,
     token: Option<&str>,
     handler: &mut impl FnMut(&[u8]) -> std::result::Result<ProviderResponse, ProviderError>,
-) {
+) -> Option<Relay> {
     // Request failures never escape into diagnostics or stop the listener.
     if connection
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -61,22 +70,21 @@ pub(crate) fn serve_connection(
         // Each relayed chunk must leave immediately, not wait for a delayed ACK.
         || connection.set_nodelay(true).is_err()
     {
-        return;
+        return None;
     }
-    let failure = match authenticate(connection, token) {
+    let (failure, outcome) = match authenticate(connection, token) {
         Ok(request) => match handler(&request) {
-            Ok(response) => {
-                // A failure after the status line has been sent can only close
-                // the connection; the missing final chunk marks it incomplete.
-                let _ = response.relay(connection);
-                return;
+            Ok(response) => return Some(response.relay(connection)),
+            Err(ProviderError::Request) => (BAD_REQUEST, None),
+            Err(ProviderError::Configuration) => (BAD_GATEWAY, None),
+            Err(ProviderError::Transport | ProviderError::Redirect) => {
+                (BAD_GATEWAY, Some(Relay::UpstreamFailed))
             }
-            Err(ProviderError::Request) => BAD_REQUEST,
-            Err(_) => BAD_GATEWAY,
         },
-        Err(failure) => failure,
+        Err(failure) => (failure, None),
     };
     let _ = connection.write_all(failure);
+    outcome
 }
 
 pub(crate) struct ProviderResponse {
@@ -96,38 +104,56 @@ impl ProviderResponse {
     // Send the status first, then each upstream read as one HTTP chunk as soon
     // as it arrives. Read boundaries are not SSE event boundaries; the bytes are
     // never parsed, joined or split here.
-    fn relay(mut self, connection: &mut impl Write) -> std::io::Result<()> {
+    //
+    // An upstream failure after the status line can only close the connection;
+    // the missing final chunk marks the response incomplete. When the client is
+    // gone, returning drops the upstream body, which closes that connection and
+    // stops the provider stream. Neither case is retried.
+    // ponytail: a disconnect is noticed on the next write, so an upstream that is
+    // silent stays open until it sends a byte (providers ping every few seconds).
+    // Watching the client socket while reading needs an async transport.
+    fn relay(mut self, connection: &mut impl Write) -> Relay {
+        let gone = |result: std::io::Result<()>| match result {
+            Ok(()) => Relay::Completed,
+            Err(_) => Relay::ClientGone,
+        };
         // RFC 9110 forbids a body on 204. A 304 never reaches relay.
         if self.status == 204 {
-            return connection.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            return gone(
+                connection.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
+            );
         }
-        write!(
-            connection,
+        let head = format!(
             "HTTP/1.1 {} Upstream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             self.status
-        )?;
+        );
+        if connection.write_all(head.as_bytes()).is_err() {
+            return Relay::ClientGone;
+        }
         let mut buffer = vec![0; 16 * 1024];
         let mut chunk = Vec::with_capacity(buffer.len() + 16);
         loop {
             let length = match self.body.read(&mut buffer) {
                 Ok(length) => length,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => {
+                Err(_) => {
                     // With Connection: close, Node's fetch (undici) accepts a
                     // chunked body cut at a chunk boundary as complete. An
                     // invalid chunk-size line makes every client report an error.
                     let _ = connection.write_all(INVALID_CHUNK);
-                    return Err(error);
+                    return Relay::UpstreamFailed;
                 }
             };
             // A zero-length read writes the terminating chunk.
             chunk.clear();
-            write!(chunk, "{length:x}\r\n")?;
+            let _ = write!(chunk, "{length:x}\r\n");
             chunk.extend_from_slice(&buffer[..length]);
             chunk.extend_from_slice(b"\r\n");
-            connection.write_all(&chunk)?;
+            if connection.write_all(&chunk).is_err() {
+                return Relay::ClientGone;
+            }
             if length == 0 {
-                return Ok(());
+                return Relay::Completed;
             }
         }
     }
