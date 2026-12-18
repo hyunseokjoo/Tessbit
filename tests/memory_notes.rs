@@ -86,10 +86,18 @@ fn cli_prints_only_a_new_id_per_note_and_rejects_blank_input() {
     }
     assert_ne!(ids[0], ids[1]);
 
-    for bad in [&b" \n\t "[..], b"", b"\xff\xfe note"] {
+    let zero_width = "\u{200B}\u{FEFF} \u{2060}";
+    for bad in [
+        &b" \n\t "[..],
+        b"",
+        b"\xff\xfe note",
+        b"\0starts with NUL",
+        zero_width.as_bytes(),
+    ] {
         let out = home.tessbit(&["memory", "add"], bad);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("CHECK"));
     }
     block_on(async {
         let mut conn = home.connect().await;

@@ -4,9 +4,17 @@ use sqlx_core::query_scalar::query_scalar;
 
 impl Workspace {
     /// Saves one explicit note in the memory space this worktree selected and
-    /// returns its ID. Blank notes are rejected before the database is opened.
+    /// returns its ID. Blank (including zero-width-only) notes and NUL are
+    /// rejected before the database is opened.
     pub async fn add_note(&self, body: &str) -> Result<i64> {
-        if body.trim().is_empty() {
+        // SQLite's length() stops at NUL, so the schema CHECK would reject it with a raw error.
+        if body.contains('\0') {
+            return Err("memory note must not contain NUL".into());
+        }
+        let invisible = |c: char| {
+            c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+        };
+        if body.chars().all(invisible) {
             return Err("memory note is empty".into());
         }
         let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
