@@ -26,6 +26,8 @@ COPY Cargo.toml ./
 COPY npm ./npm
 COPY --from=rust-contracts /work/target/release/tessbit ./target/release/tessbit
 ARG TESSBIT_TEST_EMULATION=
+ARG TESSBIT_REQUIRE_GATEWAY=0
+ENV TESSBIT_REQUIRE_GATEWAY=$TESSBIT_REQUIRE_GATEWAY
 ENV TESSBIT_TEST_EMULATION=$TESSBIT_TEST_EMULATION
 RUN node --test npm/test/launcher.test.cjs
-RUN node --test npm/test/install.test.mjs
+RUN node --test npm/test/install.test.mjs npm/test/recovery.test.mjs

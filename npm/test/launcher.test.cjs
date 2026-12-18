@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -11,16 +12,19 @@ const manifest = require('../package.json');
 function launch(platform, arch, options = {}) {
   const result = { stderr: '', spawned: false };
   const stopped = {};
+  const child = new EventEmitter();
+  child.kill = (signal) => { result.forwarded = signal; };
+  const proc = new EventEmitter();
   const load = (name) => {
     if (name === 'node:path') return require(name);
     if (name === '../package.json') return manifest;
     if (name === 'node:child_process') return {
-      spawnSync(binary, args, opts) {
+      spawn(binary, args, opts) {
         result.spawned = true;
         result.binary = binary;
         result.args = Array.from(args);
         result.stdio = opts.stdio;
-        return options.child ?? { status: 0 };
+        return child;
       },
     };
     throw new Error(`Unexpected import: ${name}`);
@@ -34,12 +38,22 @@ function launch(platform, arch, options = {}) {
     runInNewContext(source, {
       require: load,
       console: { error: (line) => { result.stderr += `${line}\n`; } },
-      process: {
+      process: Object.assign(proc, {
         platform, arch, argv: ['node', 'tessbit', 'filter', '--mode', 'a b;$(x)', '한글'], pid: 123,
         exit: (status) => { result.status = status; throw stopped; },
-        kill: (pid, signal) => { result.signal = signal; assert.equal(pid, 123); },
-      },
+        kill: (pid, signal) => {
+          result.signal = signal;
+          assert.equal(pid, 123);
+          for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(proc.listenerCount(name), 0);
+        },
+      }),
     });
+    if (options.received) {
+      proc.emit(options.received);
+      assert.equal(result.status, undefined, 'launcher must wait for child termination');
+    }
+    if (options.child?.error) child.emit('error', options.child.error);
+    else child.emit('close', options.child?.status ?? 0, options.child?.signal ?? null);
   } catch (error) {
     if (error !== stopped) throw error;
   }
@@ -65,8 +79,7 @@ for (const [platform, arch] of [['darwin', 'arm64'], ['linux', 'x64']]) {
 function recovery(result) {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /macOS arm64 and Linux x64/);
-  assert.match(result.stderr, /npm install --include=optional tessbit@0\.1\.0/);
-  assert.match(result.stderr, /do not copy node_modules/);
+  assert.match(result.stderr, /do not copy node_modules/i);
 }
 
 test('mocked unsupported OS/CPU combinations explain support and recovery', () => {
@@ -82,6 +95,7 @@ test('mocked missing optional package explains recovery', () => {
   const result = launch('linux', 'x64', { missing: true });
   recovery(result);
   assert.match(result.stderr, /missing platform package tessbit-linux-x64/);
+  assert.match(result.stderr, /npm install --include=optional tessbit@0\.1\.0/);
   assert.equal(result.spawned, false);
 });
 
@@ -90,6 +104,10 @@ test('mocked missing or non-executable binary explains recovery', () => {
     const result = launch('darwin', 'arm64', { child: { error: { code } } });
     recovery(result);
     assert.ok(result.stderr.includes(code));
+    assert.match(result.stderr, /damaged platform package/);
+    assert.match(result.stderr, /npm ci --ignore-scripts --include=optional/);
+    assert.match(result.stderr, /all of node_modules/);
+    assert.match(result.stderr, /ENOTCACHED/);
   }
 });
 
@@ -98,3 +116,11 @@ test('mocked child termination preserves the signal', () => {
   assert.equal(result.signal, 'SIGTERM');
   assert.equal(result.stderr, '');
 });
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  test(`launcher forwards PID-only ${signal} and waits for the child`, () => {
+    const result = launch('linux', 'x64', { received: signal, child: { status: 37 } });
+    assert.equal(result.forwarded, signal);
+    assert.equal(result.status, 37);
+  });
+}

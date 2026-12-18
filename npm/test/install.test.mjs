@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -119,20 +121,26 @@ for (const contract of contracts) {
   });
 }
 
-test('an actually missing binary produces actionable diagnostics', () => {
-  const original = readFileSync(installedBinary);
-  rmSync(installedBinary);
-  try {
-    const result = run(command, ['--version'], install);
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout.length, 0);
-    assert.match(result.stderr.toString(), /ENOENT/);
-    assert.match(result.stderr.toString(), /macOS arm64 and Linux x64/);
-    assert.match(result.stderr.toString(), /npm install --include=optional tessbit@0\.1\.0/);
-  } finally {
-    writeFileSync(installedBinary, original);
-    chmodSync(installedBinary, 0o755);
-  }
+test('an actually missing binary is repaired by the documented locked reinstall', () => {
+  const project = join(temp, 'damaged-consumer');
+  mkdirSync(project);
+  writeFileSync(join(project, 'package.json'), JSON.stringify({ private: true }));
+  npm(['install', join(archives, `tessbit-${version}.tgz`), join(archives, `${optionalName}-${version}.tgz`)], project);
+  const executable = join(project, 'node_modules', optionalName, 'bin/tessbit');
+  const launcher = join(project, 'node_modules/.bin/tessbit');
+  rmSync(executable);
+  const result = run(launcher, ['--version'], project);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout.length, 0);
+  assert.match(result.stderr.toString(), /ENOENT/);
+  assert.match(result.stderr.toString(), /damaged platform package/);
+  assert.match(result.stderr.toString(), /npm ci --ignore-scripts --include=optional/);
+  npm(['ci', '--offline', '--ignore-scripts', '--include=optional'], project);
+  const repaired = run(launcher, ['--version'], project);
+  assert.equal(repaired.status, 0, repaired.stderr.toString());
+  assert.equal(repaired.stdout.toString(), `tessbit ${version}\n`);
+  assert.equal(repaired.stderr.length, 0);
+  assert.deepEqual(readFileSync(executable), readFileSync(binary));
 });
 
 test('an executable fixture preserves arbitrary stderr bytes, argument boundaries and exit code', () => {
@@ -153,6 +161,25 @@ process.exitCode = 37;
     assert.deepEqual(result.stdout, Buffer.concat([Buffer.from(`${JSON.stringify(args)}\n`), input]));
     assert.deepEqual(result.stderr, Buffer.from([0, 255, 13, 10]));
     assert.equal(existsSync(join(install, 'forbidden')), false);
+  } finally {
+    writeFileSync(installedBinary, original);
+    chmodSync(installedBinary, 0o755);
+  }
+});
+
+test('an executable fixture preserves child-originated SIGINT and SIGTERM', () => {
+  const original = readFileSync(installedBinary);
+  try {
+    for (const signal of ['SIGINT', 'SIGTERM']) {
+      writeFileSync(installedBinary, `#!/usr/bin/env node
+process.kill(process.pid, '${signal}');
+`);
+      const result = run(command, [], install);
+      assert.equal(result.status, null);
+      assert.equal(result.signal, signal);
+      assert.equal(result.stdout.length, 0);
+      assert.equal(result.stderr.length, 0);
+    }
   } finally {
     writeFileSync(installedBinary, original);
     chmodSync(installedBinary, 0o755);
@@ -203,3 +230,78 @@ test('npm excludes the incompatible optional platform by os/cpu', () => {
   assert.equal(result.stdout.toString(), `tessbit ${version}\n`);
   assert.equal(result.stderr.length, 0);
 });
+
+// Older TB-23 Rust revisions have no gateway. The isolated develop integration
+// must run these tests against its freshly built binary, without this skip.
+const help = run(binary, ['--help'], temp);
+const hasGateway = Buffer.concat([help.stdout, help.stderr]).includes(Buffer.from('gateway'));
+if (process.env.TESSBIT_REQUIRE_GATEWAY === '1') assert.ok(hasGateway, 'integration binary must support gateway');
+function deadline(promise, message) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), 4000);
+  })]).finally(() => clearTimeout(timer));
+}
+
+function bindPort(port, host) {
+  const server = createServer();
+  return new Promise((resolveBind, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => server.close(resolveBind));
+  });
+}
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  for (const host of ['127.0.0.1', '::1']) {
+    for (const executable of [binary, command]) {
+      test(`${executable === command ? 'installed launcher' : 'direct Rust'} gateway releases its child and ${host} port on PID-only ${signal}`, {
+        skip: !hasGateway && 'gateway requires the latest develop Rust binary',
+      }, async () => {
+        const project = isolatedHome(join(temp, `gateway-${signal}-${host.replaceAll(':', '_')}-${executable === command}`));
+        const child = spawn(executable, ['gateway', '--listen', host === '::1' ? '[::1]:0' : `${host}:0`], {
+          cwd: project.HOME, env: { ...env, ...project }, detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const closed = once(child, 'close');
+        let port;
+        let stdout = '';
+        let stderr = '';
+        child.stderr.on('data', (bytes) => { stderr += bytes; });
+        try {
+          port = await deadline(new Promise((resolvePort, reject) => {
+            child.on('error', reject);
+            child.stdout.on('data', (bytes) => {
+              stdout += bytes;
+              const match = stdout.match(/Gateway listening on (?:127\.0\.0\.1|\[::1\]):(\d+)/);
+              if (match) resolvePort(Number(match[1]));
+            });
+            child.once('exit', () => reject(new Error(`gateway exited before readiness: ${stderr}`)));
+          }), 'gateway did not become ready');
+          // A positive PID targets only the installed Node launcher, never its group.
+          assert.equal(child.kill(signal), true);
+          let result;
+          try {
+            result = await deadline(closed, `gateway did not close after ${signal}`);
+          } catch (error) {
+            // On a broken launcher, inherited pipes stay open in the orphaned Rust
+            // child. Verify the occupied port after four seconds before cleanup.
+            await bindPort(port, host);
+            throw error;
+          }
+          assert.equal(result[0], null);
+          assert.equal(result[1], signal);
+          assert.equal(stderr, '');
+          await bindPort(port, host);
+          // The detached group includes the Rust child. No process may survive.
+          assert.throws(() => process.kill(-child.pid, 0), { code: 'ESRCH' });
+        } finally {
+          // Cleanup also reaches an orphaned Rust child when the launcher is broken.
+          try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch (error) {
+            if (error.code !== 'ESRCH') throw error;
+          }
+          await deadline(closed, 'cleanup did not reap gateway');
+          if (port) await bindPort(port, host);
+        }
+      });
+    }
+  }
+}
