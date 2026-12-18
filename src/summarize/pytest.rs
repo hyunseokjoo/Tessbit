@@ -17,9 +17,17 @@ fn row(line: &str) -> Option<(&str, &str)> {
     } else {
         line
     };
-    let (name, status) = line.rsplit_once(' ')?;
+    // Names have no whitespace. Only SKIPPED and XFAIL may carry a `(reason)`.
+    let (name, rest) = line.split_once(' ')?;
+    let (status, reason) = rest.split_once(' ').unwrap_or((rest, ""));
     let (file, test) = name.split_once("::")?;
-    if !file.ends_with(".py") || test.is_empty() || name.contains(char::is_whitespace) {
+    if !file.ends_with(".py")
+        || test.is_empty()
+        || !(reason.is_empty()
+            || matches!(status, "SKIPPED" | "XFAIL")
+                && reason.starts_with('(')
+                && reason.ends_with(')'))
+    {
         return None;
     }
     Some((name, status))
@@ -60,7 +68,12 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
     let mut output = String::new();
     let size = loop {
         let line = lines.next()?;
-        if let Some(collected) = line.strip_prefix("collected ") {
+        // `pytest -v` prints the collecting prefix even into a pipe.
+        if let Some(collected) = line
+            .strip_prefix("collecting ... ")
+            .unwrap_or(line)
+            .strip_prefix("collected ")
+        {
             let (size, unit) = collected.split_once(' ')?;
             if !matches!(unit, "item" | "items") {
                 return None;
@@ -118,7 +131,12 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
     let mut has_details = false;
     let mut errors = std::collections::HashSet::new();
     for line in lines {
-        if heading(line, "test session starts") || line.starts_with("collected ") {
+        if heading(line, "test session starts")
+            || line
+                .strip_prefix("collecting ... ")
+                .unwrap_or(line)
+                .starts_with("collected ")
+        {
             return None;
         }
         if line.is_empty() {
@@ -171,6 +189,8 @@ mod tests {
     #[test]
     fn success_checks_row_counts_and_percentages() {
         assert_eq!(summarize(OK), Some(("1 passed\n".into(), 4)));
+        let collecting = OK.replace("collected", "collecting ... collected");
+        assert_eq!(summarize(&collecting), Some(("1 passed\n".into(), 4)));
         for broken in [
             OK.replace("100%", "101%"),
             OK.replace("1 passed", "11 passed"),
@@ -181,6 +201,8 @@ mod tests {
             OK.replace(" PASSED", " warning: direct stdout PASSED"),
             OK.replace("===== 1 passed", "a.py::test_extra FAILED\n===== 1 passed"),
             OK.replace("collected", "unknown plugin output\ncollected"),
+            OK.replace("PASSED", "PASSED (reason)"),
+            OK.replace("PASSED", "SKIPPED (no paren"),
         ] {
             assert!(summarize(&broken).is_none());
         }
