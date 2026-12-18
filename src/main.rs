@@ -1,6 +1,7 @@
 mod cli;
 mod display;
 mod gateway;
+mod run;
 mod summarize;
 
 use cli::Command;
@@ -69,22 +70,24 @@ fn workspace() -> Result<Workspace> {
     Workspace::new(&env::current_dir()?, home.as_ref())
 }
 
-/// Applies the scope's Bit policy; an unreadable policy keeps the default (all enabled).
+/// The scope's Bit policy; an unreadable policy keeps the default (all enabled).
+fn policy(ws: &Workspace) -> BitPolicy {
+    block_on(ws.bit_policy()).unwrap_or_else(|err| {
+        eprintln!("tessbit: bit policy unavailable: {err}");
+        BitPolicy::default()
+    })
+}
+
 fn filter(mode: Mode, input: impl Read, mut out: impl Write) -> Result<Filtered> {
     // Modes without a Bit cannot be toggled, so they skip the database entirely.
     let policy = match Bit::for_mode(mode) {
         None => BitPolicy::default(),
-        Some(_) => workspace()
-            .and_then(|ws| block_on(ws.bit_policy()))
-            .unwrap_or_else(|err| {
-                eprintln!("tessbit: bit policy unavailable: {err}");
-                BitPolicy::default()
-            }),
+        Some(_) => workspace().map(|ws| policy(&ws)).unwrap_or_default(),
     };
     Ok(policy.filter_with(mode, input, &mut out, tessbit::filter)?)
 }
 
-fn run(command: Command) -> Result<()> {
+fn run(command: Command) -> Result<u8> {
     let mut out = io::stdout().lock();
     match command {
         Command::Summarize(kind, file) => {
@@ -111,7 +114,7 @@ fn run(command: Command) -> Result<()> {
                         out.write_all(&input)?;
                         out.flush()?;
                         eprintln!("tessbit: original storage unavailable; returned original input");
-                        return Ok(());
+                        return Ok(0);
                     }
                 }
             } else {
@@ -123,6 +126,11 @@ fn run(command: Command) -> Result<()> {
                     "tessbit: statistics unavailable: {err}"
                 );
             }
+        }
+        Command::Run(program, args) => {
+            let code = run::run(&program, &args, &workspace()?, &mut out)?;
+            out.flush()?;
+            return Ok(u8::try_from(code).unwrap_or(1));
         }
         Command::Recall(reference) => out.write_all(&block_on(workspace()?.recall(&reference))?)?,
         Command::Stats { daily, json } => {
@@ -170,18 +178,18 @@ fn run(command: Command) -> Result<()> {
         }
     }
     out.flush()?;
-    Ok(())
+    Ok(0)
 }
 
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff] [--store] | recall <ref> | run -- <program> [args...] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
     match run(command) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("tessbit: {e}");
             ExitCode::FAILURE
