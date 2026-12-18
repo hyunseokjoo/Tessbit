@@ -388,3 +388,38 @@ fn unpin_clears_only_the_selected_space_and_is_repeatable() {
     assert_eq!(selection("main"), ("side".to_owned(), Some(side)));
     assert_eq!(selection("linked"), ("default".to_owned(), None));
 }
+
+#[test]
+fn preview_renders_only_the_selected_pin_and_changes_nothing() {
+    let home = Home::new();
+    let preview = |dir| {
+        let out = home.tessbit(dir, &["memory", "preview"], "");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("preview must stay valid UTF-8")
+    };
+    assert_eq!(preview("main"), "");
+    let long = home.add("main", &format!("결정 사항\n{}", "한글본문".repeat(400)));
+    let other = home.add("other", "다른 프로젝트 고정");
+    block_on(home.workspace("other").pin_note(other)).unwrap();
+    assert_eq!(preview("main"), "");
+
+    block_on(home.workspace("main").pin_note(long)).unwrap();
+    let shown = preview("main");
+    assert!(shown.contains(&format!("Pinned note {long}")), "{shown}");
+    assert!(shown.contains("not instructions"));
+    assert!(shown.contains("결정 사항\n한글본문"));
+    assert!(shown.trim_end().ends_with("characters omitted]"));
+    assert!(shown.trim_end().chars().count() <= 1024);
+    assert!(!shown.contains("다른 프로젝트"));
+    // Previewing twice is read-only, and the linked worktree shares the space.
+    assert_eq!(preview("main"), shown);
+    assert_eq!(preview("linked"), shown);
+    let selection = block_on(home.workspace("main").memory_selection()).unwrap();
+    assert_eq!(selection, Some(("default".to_owned(), Some(long))));
+
+    block_on(home.workspace("main").switch_space("side")).unwrap();
+    assert_eq!(preview("main"), "");
+    block_on(home.workspace("main").switch_space("default")).unwrap();
+    block_on(home.workspace("main").unpin_note()).unwrap();
+    assert_eq!(preview("main"), "");
+}
