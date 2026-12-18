@@ -1,4 +1,4 @@
-use crate::{ByteCounts, Result};
+use crate::{ByteCounts, Optimization, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Serialize)]
@@ -10,6 +10,7 @@ pub struct FilterStats {
     pub bytes: ByteCounts,
     pub saved_bytes: u64,
     pub savings_percent: f64,
+    pub tokens: OptimizationStats,
 }
 
 impl FilterStats {
@@ -21,6 +22,47 @@ impl FilterStats {
         self.savings_percent =
             100.0 * self.saved_bytes as f64 / self.bytes.input_bytes.max(1) as f64;
     }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct OptimizationStats {
+    pub measured_calls: u64,
+    pub unmeasured_calls: u64,
+    pub input_tokens: Option<u128>,
+    pub output_tokens: Option<u128>,
+    pub saved_tokens: Option<i128>,
+    pub savings_percent: Option<f64>,
+}
+
+impl OptimizationStats {
+    pub(crate) fn add(&mut self, measurement: Option<Optimization>) {
+        let Some(measurement) = measurement else {
+            self.unmeasured_calls += 1;
+            return;
+        };
+        self.measured_calls += 1;
+        let input = self.input_tokens.unwrap_or(0) + u128::from(measurement.input_tokens);
+        let output = self.output_tokens.unwrap_or(0) + u128::from(measurement.output_tokens);
+        let saved = self.saved_tokens.unwrap_or(0) + measurement.saved_tokens();
+        self.input_tokens = Some(input);
+        self.output_tokens = Some(output);
+        self.saved_tokens = Some(saved);
+        self.savings_percent = Some(if input == 0 {
+            0.0
+        } else {
+            100.0 * saved as f64 / input as f64
+        });
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MeasurementStats {
+    pub day: Option<String>,
+    pub mode: String,
+    pub tokenizer: String,
+    pub tokenizer_version: String,
+    #[serde(flatten)]
+    pub tokens: OptimizationStats,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +141,7 @@ pub struct Report {
     pub daily: bool,
     pub total: FilterStats,
     pub filters: Vec<FilterStats>,
+    pub measurements: Vec<MeasurementStats>,
     pub usage: Vec<UsageStats>,
 }
 

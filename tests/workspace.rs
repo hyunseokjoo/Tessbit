@@ -926,6 +926,7 @@ fn counts_utf8_bytes_only_for_registered_worktrees() {
         [
             "daily",
             "filters",
+            "measurements",
             "schema_version",
             "scope_id",
             "total",
@@ -945,7 +946,8 @@ fn counts_utf8_bytes_only_for_registered_worktrees() {
             "mode",
             "output_bytes",
             "saved_bytes",
-            "savings_percent"
+            "savings_percent",
+            "tokens"
         ]
     );
     let input_bytes = input.len() + "끝".len();
