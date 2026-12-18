@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Local project documentation
 /docs/
+
+# Python bytecode
+__pycache__/

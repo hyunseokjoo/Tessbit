@@ -1,4 +1,5 @@
 //! Explicit summaries for a human or agent. The full input must be recoverable.
+mod logs;
 mod pytest;
 mod rust;
 
@@ -14,6 +15,7 @@ pub enum Kind {
     CargoTest,
     Pytest,
     Diff,
+    Logs,
 }
 
 impl Kind {
@@ -22,6 +24,7 @@ impl Kind {
             "cargo-test" => Some(Self::CargoTest),
             "pytest" => Some(Self::Pytest),
             "diff" => Some(Self::Diff),
+            "logs" => Some(Self::Logs),
             _ => None,
         }
     }
@@ -31,6 +34,7 @@ impl Kind {
             Self::CargoTest => rust::tests(text),
             Self::Pytest => pytest::summarize(text),
             Self::Diff => tessbit::diff_summary(text),
+            Self::Logs => logs::summarize(text),
         }
     }
 }
