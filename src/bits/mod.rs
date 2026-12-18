@@ -37,7 +37,7 @@ impl Mode {
     }
 }
 
-// Validate the whole input before changing any bytes. Larger streams pass through.
+// Exact token measurement and JSON transformation stay bounded by this limit.
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 
 pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Filtered> {
@@ -75,6 +75,15 @@ fn filter_with_limit(
         input.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
         let size = bytes.len() as u64;
         if size > limit {
+            if mode == Mode::Logs {
+                let bytes = logs::large(io::Cursor::new(bytes).chain(input), &mut output)?;
+                output.flush()?;
+                return Ok(Filtered {
+                    bytes,
+                    tokens: Err(Unmeasured::InputTooLarge),
+                    tokenizer: None,
+                });
+            }
             output.write_all(&bytes)?;
             let n = size + io::copy(&mut input, &mut output)?;
             (n, Unmeasured::InputTooLarge)
@@ -156,12 +165,17 @@ mod tests {
                 panic!("oversize streams must not be counted")
             })
             .unwrap();
+            let expected: &[u8] = if mode == Mode::Logs {
+                "repeated ×2\nmore".as_bytes()
+            } else {
+                bytes
+            };
             assert_eq!(
                 (counts.bytes.input_bytes, counts.bytes.output_bytes),
-                (22, 22)
+                (22, expected.len() as u64)
             );
             assert_eq!(counts.tokens, Err(Unmeasured::InputTooLarge));
-            assert_eq!(out, bytes);
+            assert_eq!(out, expected);
         }
     }
 

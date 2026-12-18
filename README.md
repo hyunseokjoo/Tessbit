@@ -15,7 +15,29 @@ printf '{ "name": "a b", "count": 2 }' | ./target/debug/tessbit filter --mode js
 | `filter --mode logs` | Collapse consecutive identical lines only when the output is shorter. |
 | `filter --mode json` | Remove structural whitespace from valid JSON while preserving duplicate keys, string contents and numeric literals. |
 
-The two transforming modes buffer up to 8 MiB plus one byte to check size. Larger inputs and invalid UTF-8 pass through unchanged. Invalid JSON passes through in JSON mode. Usage errors exit with status 2.
+The two transforming modes buffer up to 8 MiB plus one byte to check size.
+Larger JSON inputs pass through unchanged. Logs larger than 8 MiB still collapse
+consecutive identical lines, with a 64 KiB line buffer (including the line ending).
+Longer lines pass through unchanged; compression resumes at the next line.
+Line order, LF/CRLF endings, and the presence or absence of a final newline are
+preserved. Invalid UTF-8 passes through byte for byte in either mode, and invalid
+JSON passes through in JSON mode. Usage errors exit with status 2.
+
+Large logs require temporary disk space up to the full input size in the OS
+temporary directory (`TMPDIR` on Unix). On Unix, the private file is unlinked
+immediately after creation and closed automatically; no original log is retained
+permanently. Output starts after input EOF and full UTF-8 validation, so a late
+invalid byte cannot leave partially compressed output. If temporary creation or
+writing fails, output falls back to the complete original bytes, and may start
+before EOF. Unix file-size limits are checked before each temporary append;
+an append that would exceed the current soft limit (or a failed limit query)
+falls back before writing. Signal handlers, thread masks, and pending signals
+are untouched. This does not guarantee safety if another thread or external
+actor lowers the limit between its check and the file write. Actual output
+write/flush failures are returned to the caller. Memory stays bounded independently
+of input length; temporary disk use and time to first output grow with input size.
+Inputs over 8 MiB remain unmeasured with reason `InputTooLarge`, even when logs
+are compressed or contain invalid UTF-8. Final output byte counts remain exact.
 
 See [issues](https://github.com/hyunseokjoo/Tessbit/issues) for planned integrations.
 
@@ -118,7 +140,12 @@ those temporary home and working directories.
 ### Filter benchmarks
 
 Criterion compares each transforming filter with passthrough on the same input,
-reporting processing latency and byte throughput.
+reporting processing latency and byte throughput. The `large_logs` case always
+includes 600,000 `ERROR timeout` LF lines (8,400,000 bytes), verifies the 23-byte
+result, and includes temporary storage and validation in its timing. Rust
+regression tests cover oversized lines, bounded allocations, invalid UTF-8,
+temporary storage failures, and Unix file-size limits; no optional benchmark
+flag or Python check is needed.
 
 ```sh
 cargo bench --bench filters
