@@ -449,3 +449,39 @@ fn two_processes_resolve_the_first_event_to_one_session() {
         });
     }
 }
+
+#[test]
+fn session_waits_for_a_peer_write_lock_instead_of_failing() {
+    let fixture = Fixture::new();
+    let ws = fixture.workspace("work");
+    block_on(ws.init()).unwrap();
+    let mut holder = block_on(fixture.connect());
+    block_on(raw_sql("BEGIN IMMEDIATE").execute(&mut holder)).unwrap();
+    // A peer commit on a slow CI disk held the lock past the old 250 ms limit.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        block_on(raw_sql("COMMIT").execute(&mut holder)).unwrap();
+        block_on(holder.close()).unwrap();
+    });
+    let id = block_on(ws.local_session(Some("codex"), Some("synthetic-locked"))).unwrap();
+    release.join().unwrap();
+    assert!(id.is_some());
+}
+
+#[test]
+fn statistics_give_up_quickly_on_a_busy_database() {
+    let fixture = Fixture::new();
+    let ws = fixture.workspace("work");
+    block_on(ws.init()).unwrap();
+    let mut holder = block_on(fixture.connect());
+    block_on(raw_sql("BEGIN IMMEDIATE").execute(&mut holder)).unwrap();
+    let filtered = tessbit::filter(tessbit::Mode::Logs, &b"a\na\n"[..], std::io::sink()).unwrap();
+    let start = Instant::now();
+    assert!(block_on(ws.record(tessbit::Mode::Logs, filtered)).is_err());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    block_on(raw_sql("ROLLBACK").execute(&mut holder)).unwrap();
+}

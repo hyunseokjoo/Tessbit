@@ -11,6 +11,10 @@ impl Workspace {
         let Some(mut conn) = self.existing().await? else {
             return Ok(());
         };
+        // Statistics are best effort: never stall the wrapped command on a busy database.
+        query("PRAGMA busy_timeout = 250")
+            .execute(&mut conn)
+            .await?;
         let (input_tokens, output_tokens, unmeasured) = match (filtered.tokens, filtered.tokenizer)
         {
             (Ok(tokens), Some(_)) => (
