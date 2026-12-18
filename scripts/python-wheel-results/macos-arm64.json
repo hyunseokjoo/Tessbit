@@ -1,0 +1,163 @@
+{
+  "platform": "Darwin arm64",
+  "python": "3.12.10",
+  "wheel": "tessbit-0.1.0-py3-none-macosx_11_0_arm64.whl",
+  "wheel_sha256": "295cc0f4b66b63af5a920c34cb69dcd66b96c50c209c472ef836f84638d34062",
+  "native_sha256": "a8e2d65e319c37ab883bb8bf917324f034887efe02b3ad1026990b28ba614fc6",
+  "rust_version": "0.1.0",
+  "distribution_version": "0.1.0",
+  "offline_install": true,
+  "install_path": "empty directory",
+  "runtime_path": "temporary venv/bin only",
+  "rust_and_node_absent": true,
+  "cases": [
+    {
+      "case": "version-1",
+      "args": [
+        "--version"
+      ],
+      "stdin_hex": "",
+      "exit_code": 0,
+      "stdout_hex": "7465737362697420302e312e300a",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "version-2",
+      "args": [
+        "--version"
+      ],
+      "stdin_hex": "",
+      "exit_code": 0,
+      "stdout_hex": "7465737362697420302e312e300a",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "default-empty",
+      "args": [
+        "filter"
+      ],
+      "stdin_hex": "",
+      "exit_code": 0,
+      "stdout_hex": "",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "pass-empty",
+      "args": [
+        "filter",
+        "--mode",
+        "pass"
+      ],
+      "stdin_hex": "",
+      "exit_code": 0,
+      "stdout_hex": "",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "default-unicode",
+      "args": [
+        "filter"
+      ],
+      "stdin_hex": "ed959ceab8800d0aeb819d",
+      "exit_code": 0,
+      "stdout_hex": "ed959ceab8800d0aeb819d",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "pass-unicode",
+      "args": [
+        "filter",
+        "--mode",
+        "pass"
+      ],
+      "stdin_hex": "ed959ceab8800d0aeb819d",
+      "exit_code": 0,
+      "stdout_hex": "ed959ceab8800d0aeb819d",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "default-binary",
+      "args": [
+        "filter"
+      ],
+      "stdin_hex": "00ff0a",
+      "exit_code": 0,
+      "stdout_hex": "00ff0a",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "pass-binary",
+      "args": [
+        "filter",
+        "--mode",
+        "pass"
+      ],
+      "stdin_hex": "00ff0a",
+      "exit_code": 0,
+      "stdout_hex": "00ff0a",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "default-rust-module-binary",
+      "args": [
+        "filter"
+      ],
+      "stdin_hex": "ff000d0a",
+      "exit_code": 0,
+      "stdout_hex": "ff000d0a",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "pass-rust-module-binary",
+      "args": [
+        "filter",
+        "--mode",
+        "pass"
+      ],
+      "stdin_hex": "ff000d0a",
+      "exit_code": 0,
+      "stdout_hex": "ff000d0a",
+      "stderr_hex": "",
+      "byte_exact": true
+    },
+    {
+      "case": "unknown-mode",
+      "args": [
+        "filter",
+        "--mode",
+        "unknown"
+      ],
+      "stdin_hex": "",
+      "exit_code": 2,
+      "stdout_hex": "",
+      "stderr_hex": "55736167653a2074657373626974202d2d76657273696f6e207c20696e6974207c20737461747573207c20757361676520696d706f7274207c207374617473205b2d2d6461696c795d205b2d2d6a736f6e5d207c2066696c746572205b2d2d6d6f646520706173737c6c6f67737c6a736f6e5d207c2067617465776179205b2d2d6c697374656e2049503a504f52545d0a",
+      "byte_exact": true
+    },
+    {
+      "case": "raw-mode",
+      "args": [
+        "filter",
+        "--mode",
+        "raw"
+      ],
+      "stdin_hex": "",
+      "exit_code": 2,
+      "stdout_hex": "",
+      "stderr_hex": "55736167653a2074657373626974202d2d76657273696f6e207c20696e6974207c20737461747573207c20757361676520696d706f7274207c207374617473205b2d2d6461696c795d205b2d2d6a736f6e5d207c2066696c746572205b2d2d6d6f646520706173737c6c6f67737c6a736f6e5d207c2067617465776179205b2d2d6c697374656e2049503a504f52545d0a",
+      "byte_exact": true
+    }
+  ],
+  "runtime_cache_isolated": true,
+  "rosetta_cache_created": false,
+  "home_baseline": [],
+  "cli_state_unchanged": true
+}

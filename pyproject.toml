@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.10,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tessbit"
+dynamic = ["version"]
+description = "The native Tessbit CLI, packaged without Python bindings"
+requires-python = ">=3.8"
+
+[tool.maturin]
+bindings = "bin"
+auditwheel = "check"
+features = ["sqlx-sqlite/bundled"]

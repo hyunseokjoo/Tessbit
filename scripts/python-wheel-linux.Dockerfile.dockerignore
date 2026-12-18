@@ -1,0 +1,16 @@
+# Keep the local Docker build context limited to wheel validation inputs.
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!pyproject.toml
+!src/
+!src/**
+!tests/
+!tests/**
+!benches/
+!benches/**
+!examples/
+!examples/**
+!scripts/
+!scripts/check-python-wheel.py
