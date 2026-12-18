@@ -112,6 +112,36 @@ fn retains_failure_and_recovers_exact_bytes_once() {
 }
 
 #[test]
+fn restrictive_umask_still_yields_a_readable_file() {
+    let dir = Dir::new();
+    let input = failing_run();
+    let mut child = Command::new("bash")
+        .args([
+            "-c",
+            r#"umask 0477; "$1" summarize cargo-test --keep full.log"#,
+            "test",
+            env!("CARGO_BIN_EXE_tessbit"),
+        ])
+        .current_dir(&dir.0)
+        .env("HOME", &dir.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.stdout.ends_with(b" omitted | cat -- full.log]\n"));
+    let file = dir.0.join("full.log");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&file).unwrap(), input.as_bytes());
+}
+
+#[test]
 fn success_and_unusable_reference() {
     let dir = Dir::new();
     let input = format!("running 40 tests\n{}test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n", passes()).replace('\n', "\r\n");

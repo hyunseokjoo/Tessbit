@@ -26,6 +26,18 @@ fn totals(line: &str) -> Option<[usize; 3]> {
     }
 }
 
+// Plain paths, or doctests like `src/lib.rs - foo (line 3)`. Direct stdout
+// before a name ("warning: ... test x") makes the row ambiguous.
+fn plausible_name(name: &str) -> bool {
+    let plain = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+    !name.contains(": ")
+        && !name.contains(" test ")
+        && (plain(name)
+            || name
+                .split_once(" - ")
+                .is_some_and(|(file, item)| plain(file) && item.contains(" (line ")))
+}
+
 pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     let mut lines = text.split_inclusive('\n');
     let mut output = String::new();
@@ -33,7 +45,10 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     while let Some(line) = lines.next() {
         output.push_str(line);
         let Some(size) = group_size(line.trim_end()) else {
-            if line.starts_with("running ") || line.starts_with("test result:") {
+            if line.starts_with("running ")
+                || line.starts_with("test result:")
+                || (line.starts_with("test ") && line.contains(" ... "))
+            {
                 return None;
             }
             continue;
@@ -46,7 +61,7 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
             let row = lines.next()?;
             let (name, status) = row.trim_end().strip_prefix("test ")?.split_once(" ... ")?;
             // A test may write directly to stdout between its name and status.
-            if name.is_empty() || status.contains(" ... ") {
+            if !plausible_name(name) || status.contains(" ... ") {
                 return None;
             }
             match status {
@@ -76,8 +91,15 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
                 }
                 // Only collapse a second header introducing the actual list.
                 // Lookalike lines in captured panic output are diagnostics.
+                // libtest sorts that list; rows arrive in completion order.
+                failed.sort_unstable();
                 if let Some((start, end)) = last_header
-                    && output[end..].trim_end().lines().map(str::trim).eq(failed)
+                    && {
+                        let mut listed: Vec<_> =
+                            output[end..].trim_end().lines().map(str::trim).collect();
+                        listed.sort_unstable();
+                        listed == failed
+                    }
                 {
                     output.replace_range(start..end, "");
                     omitted += 1;
@@ -123,6 +145,18 @@ mod tests {
     }
 
     #[test]
+    fn accepts_doctests_and_unsorted_failures() {
+        let doc = MIXED.replace("test a ...", "test src/lib.rs - foo (line 3) ...");
+        assert_eq!(tests(&doc).unwrap().1, 1);
+        let two = "running 3 tests\ntest a ... ok\ntest z ... FAILED\ntest b ... FAILED\n\
+            failures:\n\n---- z ----\npanic\n\nfailures:\n    b\n    z\n\n\
+            test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n";
+        let (short, count) = tests(two).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(short.matches("failures:").count(), 1);
+    }
+
+    #[test]
     fn rejects_inconsistent_groups_and_incomplete_tails() {
         for input in [
             MIXED.replace("1 passed", "11 passed"),
@@ -130,6 +164,8 @@ mod tests {
             MIXED.replace("ignored, slow", "unknown"),
             MIXED.replace("0.1s", "0."),
             format!("{MIXED}running 1 test\ntest x ... ok\n"),
+            format!("{MIXED}test extra ... FAILED\n"),
+            MIXED.replace("test a ...", "test warning: cache unavailable. test a ..."),
         ] {
             assert!(tests(&input).is_none());
         }

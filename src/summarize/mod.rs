@@ -61,12 +61,14 @@ fn candidate(kind: Kind, bytes: &[u8], file: &OsStr) -> Option<String> {
 
 #[cfg(unix)]
 fn save(file: &OsStr, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut original = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(file)?;
+    // The umask may strip read access; the printed `cat` must work.
+    original.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     original.write_all(bytes)?;
     original.sync_all()
 }
