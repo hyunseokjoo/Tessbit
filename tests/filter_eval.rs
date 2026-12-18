@@ -1,5 +1,6 @@
 use serde_json::Value;
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -43,7 +44,7 @@ fn executable() -> &'static Path {
     })
 }
 
-fn invoke(args: &[&str]) -> Output {
+fn invoke(args: &[&OsStr]) -> Output {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let root = std::env::temp_dir().join(format!(
         "tessbit-filter-eval-{}-{}",
@@ -160,7 +161,7 @@ fn fixed_examples_repeat_identically_except_for_timing_in_isolation() {
 
 #[test]
 fn lossy_control_reports_the_real_missing_error_and_fails() {
-    let report = json(&invoke(&["--negative-control"]), 1);
+    let report = json(&invoke(&["--negative-control".as_ref()]), 1);
     let rows = report["results"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows[0]["output"].as_str().unwrap().contains("E_CONN_042"));
@@ -178,8 +179,21 @@ fn lossy_control_reports_the_real_missing_error_and_fails() {
 
 #[test]
 fn invalid_arguments_have_a_usage_exit_code() {
-    let output = invoke(&["--unknown"]);
+    let output = invoke(&["--unknown".as_ref()]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage: filter_eval"));
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_argument_has_a_usage_exit_code_without_panicking() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let output = invoke(&[OsStr::from_bytes(&[0xff])]);
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    assert!(output.stdout.is_empty());
+    assert!(diagnostic.contains("usage: filter_eval [--negative-control]"));
+    assert!(!diagnostic.contains("panicked"));
 }

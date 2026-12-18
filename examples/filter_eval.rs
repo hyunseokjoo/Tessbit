@@ -235,7 +235,7 @@ fn run(negative_control: bool) -> tessbit::Result<bool> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let negative_control = match args.as_slice() {
         [] => false,
         [arg] if arg == "--negative-control" => true,
