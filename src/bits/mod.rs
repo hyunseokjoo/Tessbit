@@ -1,3 +1,4 @@
+mod diff;
 mod json;
 mod logs;
 
@@ -25,6 +26,7 @@ pub enum Mode {
     Pass,
     Logs,
     Json,
+    Diff,
 }
 
 impl Mode {
@@ -33,6 +35,7 @@ impl Mode {
             Self::Pass => "pass",
             Self::Logs => "logs",
             Self::Json => "json",
+            Self::Diff => "diff",
         }
     }
 }
@@ -96,6 +99,7 @@ fn filter_with_limit(
                     Cow::Owned(compact)
                 }
                 Mode::Json => json::compact(text),
+                Mode::Diff => diff::compact(text),
                 Mode::Pass => unreachable!(),
             };
             output.write_all(&filtered)?;
