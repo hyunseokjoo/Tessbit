@@ -1,4 +1,5 @@
 //! Explicit summaries for a human or agent. The full input must be recoverable.
+mod cargo;
 mod logs;
 mod pytest;
 mod rust;
@@ -12,6 +13,7 @@ const LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub enum Kind {
+    CargoBuild,
     CargoTest,
     Pytest,
     Diff,
@@ -21,6 +23,7 @@ pub enum Kind {
 impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
+            "cargo-build" | "cargo-check" | "cargo-clippy" => Some(Self::CargoBuild),
             "cargo-test" => Some(Self::CargoTest),
             "pytest" => Some(Self::Pytest),
             "diff" => Some(Self::Diff),
@@ -31,6 +34,7 @@ impl Kind {
 
     fn summarize(self, text: &str) -> Option<(String, usize)> {
         match self {
+            Self::CargoBuild => cargo::summarize(text),
             Self::CargoTest => rust::tests(text),
             Self::Pytest => pytest::summarize(text),
             Self::Diff => tessbit::diff_summary(text),
