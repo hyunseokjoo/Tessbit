@@ -75,3 +75,49 @@ No performance claim or generalization across tasks, models, or environments fol
 Bills and success labels are supplied inputs; the CLI cannot authenticate them.
 The displayed quotient uses floating point; integer totals and success counts preserve its exact fraction.
 OS network denial is tested on macOS. Other platforms use environment and directory isolation.
+
+## Object-only JSON regression follow-up
+
+Starting PR #94 revision: `277ada42b01b29101d29c7a030bf608ad07183c4`.
+The row, `provider_usage`, `filter_tokens`, and `billing` previously accepted positional arrays.
+New regression tests were added before changing the parser.
+The module command exited 101 (6 passed, 1 failed); the CLI command exited 101 (5 passed, 4 failed).
+Each CLI failure was an independent array case that incorrectly exited 0 and printed a report.
+
+| First experiment row mutation | Before: exit / stdout bytes | After: exit / stdout bytes |
+| --- | --- | --- |
+| Whole row in declared field order | 0 / 1022 | 2 / 0 |
+| `provider_usage` in declared field order | 0 / 1022 | 2 / 0 |
+| `filter_tokens` in declared field order | 0 / 1022 | 2 / 0 |
+| `billing: ["USD", 9000000]` | 0 / 1024 | 2 / 0 |
+
+The billing array incorrectly reported total and cost per success of 10000000 micros.
+After the fix, every array diagnostic names `experiment.jsonl:1`, rejects `sequence`, and expects a JSON object of the relevant struct type.
+The parser forwards map entries directly to the existing Serde struct deserializer, preserving duplicate and unknown field errors.
+CLI regressions verify duplicate fields at all four object boundaries and missing `amount_micros` remaining unmeasured.
+The existing normal/reversed report equality, failed-run cost, zero-success, and cache-subset tests still pass.
+
+All commands below used a cleared environment, temporary HOME/config directories, offline dependencies, two build jobs, and a dedicated temporary target directory.
+Actual CLI replays also denied network access and child processes with the macOS sandbox.
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `cargo test --locked --offline --example task_cost_eval` | 0 | 7 module tests |
+| `cargo test --locked --offline --test task_cost_eval` | 0 | 9 actual CLI tests |
+| `cargo fmt --all -- --check` | 0 | Formatting |
+| `cargo check --locked --offline --all-targets --all-features` | 0 | All targets/features |
+| `cargo clippy --locked --offline --all-targets --all-features -- -D warnings` | 0 | No warnings |
+| `cargo test --locked --offline --all-features -- --test-threads=1` | 0 | 101 tests |
+| `cargo test --locked --offline --bench filters` | 0 | Four benchmark smoke cases |
+| `cargo-audit audit --file Cargo.lock --no-fetch` | 0 | 155 dependencies, 1662 cached advisories |
+| `git diff --check` | 0 | No whitespace errors |
+
+An isolated source archive combined develop `8fa5944b72559215a668787146dae9a88c899990` with the PR's six example/test files.
+It used its own target and user directories, separate from the PR worktree.
+Before the fix, its CLI regression command exited 101 with the same four failures; direct replays reproduced all four accepted arrays and the 10000000-micro billing error.
+After applying the example parser fix, its module tests (7) and CLI tests (9) passed, and direct replays rejected all four arrays with exit 2 and empty stdout.
+An initial integration attempt shared the PR target directory and reused its example binary; that result was discarded and replaced by the separate-target run above.
+
+Raw command logs and before/after JSON captures are retained at `/private/tmp/tb80-array-fix-kbwzYm` and its `integration-run` subdirectory.
+The local audit uses cached advisories; GitHub CI refreshes them.
+No real account, paid provider call, database access, deployment, merge, or backup-ref/stash mutation participated.

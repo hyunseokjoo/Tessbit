@@ -11,6 +11,44 @@ use std::{
 };
 
 #[derive(Debug, Deserialize)]
+#[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+struct Object<T>(#[serde(deserialize_with = "deserialize_object")] T);
+
+fn deserialize_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(
+                formatter,
+                "a JSON object for {}",
+                std::any::type_name::<T>()
+            )
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+}
+
+fn deserialize_billing<'de, D>(deserializer: D) -> Result<Option<Billing>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Object<Billing>>::deserialize(deserializer)
+        .map(|billing| billing.map(|Object(bill)| bill))
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Run {
     task_id: String,
@@ -19,8 +57,11 @@ struct Run {
     repetition: u64,
     success: bool,
     original_requeries: u64,
+    #[serde(deserialize_with = "deserialize_object")]
     provider_usage: Usage,
+    #[serde(deserialize_with = "deserialize_object")]
     filter_tokens: FilterTokens,
+    #[serde(default, deserialize_with = "deserialize_billing")]
     billing: Option<Billing>,
 }
 
@@ -94,7 +135,9 @@ fn read_runs(path: &Path) -> Result<Vec<Run>, String> {
         if line.trim().is_empty() {
             continue;
         }
-        runs.push(serde_json::from_str(&line).map_err(|error| format!("{location}: {error}"))?);
+        let Object(run) =
+            serde_json::from_str(&line).map_err(|error| format!("{location}: {error}"))?;
+        runs.push(run);
     }
     Ok(runs)
 }
@@ -262,6 +305,36 @@ mod tests {
 
     fn report(values: &[Value]) -> Value {
         serde_json::to_value(compare(&runs(values), &runs(values)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn positional_arrays_are_rejected_at_every_object_boundary() {
+        for (field, array) in [
+            (
+                None,
+                json!([
+                    "synthetic-task", "synthetic-model", "offline", 1, true, 1,
+                    {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 20},
+                    {"input_tokens": 900, "output_tokens": 300},
+                    {"currency": "USD", "amount_micros": 2_000_000}
+                ]),
+            ),
+            (Some("provider_usage"), json!([100, 60, 20])),
+            (Some("filter_tokens"), json!([900, 300])),
+            (Some("billing"), json!(["USD", 9_000_000])),
+        ] {
+            let mut value = row();
+            if let Some(field) = field {
+                value[field] = array;
+            } else {
+                value = array;
+            }
+            let error = serde_json::from_value::<Object<Run>>(value).unwrap_err();
+            assert!(
+                error.to_string().contains("JSON object"),
+                "{field:?}: {error}"
+            );
+        }
     }
 
     #[test]

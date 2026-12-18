@@ -138,6 +138,137 @@ impl Drop for Sandbox {
     }
 }
 
+fn assert_array_rejected(field: Option<&str>, array: Value, object_type: &str) {
+    let mut rows = EXPERIMENT.lines();
+    let mut first: Value = serde_json::from_str(rows.next().unwrap()).unwrap();
+    if let Some(field) = field {
+        first[field] = array;
+    } else {
+        first = array;
+    }
+    let input = format!("{first}\n{}\n", rows.collect::<Vec<_>>().join("\n"));
+    let sandbox = Sandbox::new(&input);
+    let output = sandbox.compare();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for diagnostic in [
+        "experiment.jsonl:1:",
+        "invalid type: sequence",
+        "a JSON object",
+        object_type,
+    ] {
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+}
+
+#[test]
+fn row_array_is_rejected_without_a_report() {
+    assert_array_rejected(
+        None,
+        serde_json::json!([
+            "synthetic-b", "synthetic-model", "offline-fixture", 1, false, 2,
+            {"input_tokens": 120, "cached_input_tokens": 20, "output_tokens": 10},
+            {"input_tokens": 900, "output_tokens": 100},
+            {"currency": "USD", "amount_micros": 1_000_000}
+        ]),
+        "Run",
+    );
+}
+
+#[test]
+fn provider_usage_array_is_rejected_without_a_report() {
+    assert_array_rejected(
+        Some("provider_usage"),
+        serde_json::json!([120, 20, 10]),
+        "Usage",
+    );
+}
+
+#[test]
+fn filter_tokens_array_is_rejected_without_a_report() {
+    assert_array_rejected(
+        Some("filter_tokens"),
+        serde_json::json!([900, 100]),
+        "FilterTokens",
+    );
+}
+
+#[test]
+fn billing_array_is_rejected_without_a_report() {
+    assert_array_rejected(
+        Some("billing"),
+        serde_json::json!(["USD", 9_000_000]),
+        "Billing",
+    );
+}
+
+#[test]
+fn duplicate_fields_are_rejected_at_every_object_boundary() {
+    for (needle, replacement, field) in [
+        (
+            "\"task_id\":",
+            "\"task_id\":\"duplicate\",\"task_id\":",
+            "task_id",
+        ),
+        (
+            "\"input_tokens\":",
+            "\"input_tokens\":0,\"input_tokens\":",
+            "input_tokens",
+        ),
+        (
+            "\"filter_tokens\":{",
+            "\"filter_tokens\":{\"output_tokens\":0,",
+            "output_tokens",
+        ),
+        (
+            "\"currency\":",
+            "\"currency\":\"USD\",\"currency\":",
+            "currency",
+        ),
+    ] {
+        let sandbox = Sandbox::new(&EXPERIMENT.replacen(needle, replacement, 1));
+        let output = sandbox.compare();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("duplicate field `{field}`")),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn object_with_missing_amount_remains_unmeasured() {
+    let input = EXPERIMENT
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            row["billing"]
+                .as_object_mut()
+                .unwrap()
+                .remove("amount_micros");
+            row.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sandbox = Sandbox::new(&input);
+    let output = sandbox.compare();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["experiment"]["total_billed_micros"].is_null());
+    assert_eq!(
+        report["experiment"]["cost_per_success"]["status"],
+        "unmeasured"
+    );
+    assert_eq!(
+        report["experiment"]["cost_per_success"]["reason"],
+        "missing_billing"
+    );
+}
+
 #[test]
 fn lower_output_can_cost_more_per_success_and_reruns_are_byte_identical() {
     let sandbox = Sandbox::new(EXPERIMENT);
