@@ -74,8 +74,28 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Gateway(address) => gateway::run(address, &mut out)?,
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
-        Command::Filter(mode) => {
-            let filtered = tessbit::filter(mode, io::stdin().lock(), &mut out)?;
+        Command::Filter { mode, store } => {
+            let filtered = if store {
+                let mut input = Vec::new();
+                io::stdin().lock().read_to_end(&mut input)?;
+                match workspace().and_then(|ws| block_on(ws.store_original(&input))) {
+                    Ok(reference) => {
+                        let filtered = tessbit::filter(mode, &input[..], &mut out)?;
+                        out.flush()?;
+                        eprintln!("tessbit: stored original {reference}");
+                        filtered
+                    }
+                    // Fail open with the complete original; nothing was stored or recorded.
+                    Err(_) => {
+                        out.write_all(&input)?;
+                        out.flush()?;
+                        eprintln!("tessbit: original storage unavailable; returned original input");
+                        return Ok(());
+                    }
+                }
+            } else {
+                tessbit::filter(mode, io::stdin().lock(), &mut out)?
+            };
             if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered))) {
                 let _ = writeln!(
                     io::stderr().lock(),
@@ -134,7 +154,7 @@ fn run(command: Command) -> Result<()> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|matches|paths|diff] [--store] | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

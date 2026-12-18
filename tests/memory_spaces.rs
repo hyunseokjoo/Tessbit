@@ -215,7 +215,7 @@ fn v5_upgrade_initializes_all_verified_worktrees_without_changing_history() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         conn.close().await.unwrap();
     });
 }
