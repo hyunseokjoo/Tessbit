@@ -1,4 +1,5 @@
 mod filters;
+mod sessions;
 mod usage;
 use crate::Result;
 use sha2::{Digest, Sha256};
@@ -24,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/004_measurement.sql"),
     include_str!("store/005_project.sql"),
     include_str!("store/006_memory_space.sql"),
+    include_str!("store/007_local_session.sql"),
 ];
 
 pub struct Workspace {
