@@ -6,7 +6,8 @@ mod tokens;
 
 pub use bits::{ByteCounts, Filtered, Mode, filter, filter_with_counter};
 pub use metrics::{
-    FilterStats, InputDetails, Report, ResponseUsage, TokenStats, Usage, UsageStats,
+    FilterStats, InputDetails, MeasurementStats, OptimizationStats, Report, ResponseUsage,
+    TokenStats, Usage, UsageStats,
 };
 pub use store::Workspace;
 pub use tokens::{Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, count_tokens};

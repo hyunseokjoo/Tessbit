@@ -1,6 +1,10 @@
 use super::Workspace;
-use crate::{ByteCounts, FilterStats, Filtered, Mode, Report, Result, Unmeasured};
+use crate::{
+    ByteCounts, FilterStats, Filtered, MeasurementStats, Mode, Optimization, OptimizationStats,
+    Report, Result, Unmeasured,
+};
 use sqlx_core::{connection::Connection, query::query, row::Row};
+use std::collections::BTreeMap;
 
 impl Workspace {
     pub async fn record(&self, mode: Mode, filtered: Filtered) -> Result<()> {
@@ -73,6 +77,7 @@ impl Workspace {
                 ..Default::default()
             },
             filters: Vec::new(),
+            measurements: Vec::new(),
             usage: Vec::new(),
         };
         let Some(mut conn) = self.existing().await? else {
@@ -80,30 +85,66 @@ impl Workspace {
         };
         let mut tx = conn.begin().await?;
         let rows = query(
-            "SELECT CASE WHEN ? THEN date(occurred_at,'unixepoch') END AS day,
-                    mode, count(*) AS calls, sum(input_bytes) AS input, sum(output_bytes) AS output
-             FROM filter_event WHERE scope_id = ?
-             GROUP BY day, mode ORDER BY day, mode",
+            "SELECT CASE WHEN ? THEN date(f.occurred_at,'unixepoch') END AS day,
+                    f.mode, f.input_bytes, f.output_bytes,
+                    m.tokenizer, m.tokenizer_version, m.input_tokens, m.output_tokens
+             FROM filter_event f LEFT JOIN token_measurement m
+               ON m.scope_id = f.scope_id AND m.call_id = f.id
+             WHERE f.scope_id = ?",
         )
         .bind(daily)
         .bind(&self.scope)
         .fetch_all(&mut *tx)
         .await?;
+        let mut filters = BTreeMap::new();
+        let mut measurements = BTreeMap::new();
         for row in rows {
-            let calls = row.try_get("calls")?;
+            let day: Option<String> = row.try_get("day")?;
+            let mode: String = row.try_get("mode")?;
             let bytes = ByteCounts {
-                input_bytes: row.try_get("input")?,
-                output_bytes: row.try_get("output")?,
+                input_bytes: row.try_get("input_bytes")?,
+                output_bytes: row.try_get("output_bytes")?,
             };
-            let mut group = FilterStats {
-                day: row.try_get("day")?,
-                mode: row.try_get("mode")?,
-                ..Default::default()
-            };
-            group.add(calls, bytes);
-            report.total.add(calls, bytes);
-            report.filters.push(group);
+            let measurement = row
+                .try_get::<Option<u64>, _>("input_tokens")?
+                .zip(row.try_get::<Option<u64>, _>("output_tokens")?)
+                .map(|(input_tokens, output_tokens)| Optimization {
+                    input_tokens,
+                    output_tokens,
+                });
+            if let Some(measurement) = measurement {
+                let tokenizer: String = row.try_get("tokenizer")?;
+                let version: String = row.try_get("tokenizer_version")?;
+                measurements
+                    .entry((day.clone(), mode.clone(), tokenizer, version))
+                    .or_insert_with(OptimizationStats::default)
+                    .add(Some(measurement));
+            }
+            let group = filters
+                .entry((day.clone(), mode.clone()))
+                .or_insert_with(|| FilterStats {
+                    day,
+                    mode,
+                    ..Default::default()
+                });
+            group.add(1, bytes)?;
+            group.tokens.add(measurement);
+            report.total.add(1, bytes)?;
+            report.total.tokens.add(measurement);
         }
+        report.filters = filters.into_values().collect();
+        report.measurements = measurements
+            .into_iter()
+            .map(
+                |((day, mode, tokenizer, tokenizer_version), tokens)| MeasurementStats {
+                    day,
+                    mode,
+                    tokenizer,
+                    tokenizer_version,
+                    tokens,
+                },
+            )
+            .collect();
         report.usage = self.usage(&mut tx, daily).await?;
         tx.commit().await?;
         Ok(report)
