@@ -58,20 +58,46 @@ fn passes() -> String {
         .collect()
 }
 
+fn failing_run() -> String {
+    format!(
+        "running 41 tests\n{}test panel::test_bounds ... FAILED\n\nfailures:\n\n---- panel::test_bounds stdout ----\nthread 'panel::test_bounds' panicked at src/panel.rs:72:5:\nassertion failed: max < 8\n\nfailures:\n    panel::test_bounds\n\ntest result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        passes()
+    )
+}
+
+#[test]
+fn ambiguous_rows_and_extra_results_pass_through_without_export() {
+    let dir = Dir::new();
+    for input in [
+        failing_run().replacen(
+            " ... ok",
+            " ... warning: cache unavailable, using fallback ... ok",
+            1,
+        ),
+        failing_run().replacen("\nfailures:", "\ntest extra ... FAILED\nfailures:", 1),
+        failing_run().replacen("\nfailures:", "\ntest extra ... ok\nfailures:", 1),
+    ] {
+        let result = dir.run(input.as_bytes(), "out", 101);
+        assert_eq!(result.status.code(), Some(101));
+        assert_eq!(result.stdout, input.as_bytes());
+        assert!(!dir.0.join("out").exists());
+    }
+}
+
 #[test]
 fn retains_failure_and_recovers_exact_bytes_once() {
     let dir = Dir::new();
-    let input = format!(
-        "running 41 tests\n{}test panel::test_bounds ... FAILED\n\nfailures:\n\n---- panel::test_bounds stdout ----\nthread 'panel::test_bounds' panicked at src/panel.rs:72:5:\nassertion failed: max < 8\n\nfailures:\n    panel::test_bounds\n\ntest result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
-        passes()
-    );
+    let input = failing_run();
     let result = dir.run(input.as_bytes(), "full.log", 101);
     assert_eq!(result.status.code(), Some(101));
     assert!(result.stderr.is_empty());
     let text = String::from_utf8(result.stdout).unwrap();
     assert_eq!(
         text,
-        input.replace(&passes(), "") + "[40 omitted | cat -- full.log]\n"
+        input
+            .replace(&passes(), "")
+            .replace("failures:\n    panel", "    panel")
+            + "[41 omitted | cat -- full.log]\n"
     );
     assert!(tessbit::count_tokens(&input).unwrap() - tessbit::count_tokens(&text).unwrap() >= 417);
     let file = dir.0.join("full.log");

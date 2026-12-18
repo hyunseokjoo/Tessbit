@@ -41,10 +41,12 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
         // Only the declared result rows are eligible. A panic may print a
         // convincing "test ... ok" line in the failure detail that follows.
         let mut seen = [0; 3];
+        let mut failed = Vec::new();
         for _ in 0..size {
             let row = lines.next()?;
-            let (name, status) = row.trim_end().strip_prefix("test ")?.rsplit_once(" ... ")?;
-            if name.is_empty() {
+            let (name, status) = row.trim_end().strip_prefix("test ")?.split_once(" ... ")?;
+            // A test may write directly to stdout between its name and status.
+            if name.is_empty() || status.contains(" ... ") {
                 return None;
             }
             match status {
@@ -52,15 +54,19 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
                     seen[0] += 1;
                     continue;
                 }
-                "FAILED" => seen[1] += 1,
+                "FAILED" => {
+                    seen[1] += 1;
+                    failed.push(name);
+                }
                 s if s == "ignored" || s.starts_with("ignored, ") => seen[2] += 1,
                 _ => return None,
             }
             output.push_str(row);
         }
+        let mut in_details = false;
+        let mut last_header = None;
         loop {
             let detail = lines.next()?;
-            output.push_str(detail);
             if detail.starts_with("running ") {
                 return None;
             }
@@ -68,8 +74,26 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
                 if totals(detail.trim_end())? != seen {
                     return None;
                 }
+                // Only collapse a second header introducing the actual list.
+                // Lookalike lines in captured panic output are diagnostics.
+                if let Some((start, end)) = last_header
+                    && output[end..].trim_end().lines().map(str::trim).eq(failed)
+                {
+                    output.replace_range(start..end, "");
+                    omitted += 1;
+                }
+                output.push_str(detail);
                 break;
             }
+            if detail.trim_end() == "failures:" && !failed.is_empty() {
+                if in_details {
+                    last_header = Some((output.len(), output.len() + detail.len()));
+                }
+                in_details = true;
+            } else if !in_details && !detail.trim().is_empty() {
+                return None;
+            }
+            output.push_str(detail);
         }
         omitted += seen[0];
     }
@@ -87,6 +111,15 @@ mod tests {
         let (short, count) = tests(&MIXED.repeat(2)).unwrap();
         assert_eq!(count, 2);
         assert_eq!(short, MIXED.replace("test a ... ok\n", "").repeat(2));
+    }
+
+    #[test]
+    fn only_removes_a_repeated_header_before_the_failure_list() {
+        let panic = "failures:\ntest extra ... FAILED\nfailures:\n    c\n";
+        let input = MIXED.replace("test keep ... ok\n", panic);
+        let (short, count) = tests(&input).unwrap();
+        assert_eq!(count, 2);
+        assert!(short.contains("failures:\nfailures:\ntest extra ... FAILED\n    c\n"));
     }
 
     #[test]
