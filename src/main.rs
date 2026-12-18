@@ -1,5 +1,6 @@
 mod cli;
 mod display;
+mod gateway;
 
 use cli::Command;
 use futures_executor::block_on;
@@ -19,6 +20,7 @@ fn workspace() -> Result<Workspace> {
 fn run(command: Command) -> Result<()> {
     let mut out = io::stdout().lock();
     match command {
+        Command::Gateway(address) => gateway::run(address, &mut out)?,
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
         Command::Filter(mode) => {
             let filtered = tessbit::filter(mode, io::stdin().lock(), &mut out)?;
@@ -74,7 +76,7 @@ fn run(command: Command) -> Result<()> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json]"
+            "Usage: tessbit --version | init | status | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json] | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
