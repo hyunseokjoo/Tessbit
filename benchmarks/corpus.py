@@ -53,7 +53,7 @@ def cases():
         yield Case("search", name, matches, name, checks, "matches")
     paths = [f"{prefix}panels/shortcut_{i:02}.rs" for i in range(40)]
     yield Case("paths", "find", "\n".join(paths)+"\n", "find",
-               facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"))
+               facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"), "paths")
     names = [f"panel_{i:02}.rs" for i in range(32)]
     yield Case("paths", "ls", "\n".join(names)+"\n", "@ls",
                facts(first=names[0], middle=names[16], last=names[-1]))

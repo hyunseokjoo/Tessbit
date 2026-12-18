@@ -2,6 +2,7 @@ mod engine;
 mod json;
 mod logs;
 mod matches;
+mod paths;
 mod spool;
 
 pub use engine::FilterEngine;
@@ -30,6 +31,7 @@ pub enum Mode {
     Logs,
     Json,
     Matches,
+    Paths,
 }
 
 impl Mode {
@@ -39,6 +41,7 @@ impl Mode {
             Self::Logs => "logs",
             Self::Json => "json",
             Self::Matches => "matches",
+            Self::Paths => "paths",
         }
     }
 }
@@ -81,6 +84,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Logs => &[&LogBit],
         Mode::Json => &[&JsonBit],
         Mode::Matches => &[&matches::MatchesBit],
+        Mode::Paths => &[&paths::PathsBit],
     }
 }
 
