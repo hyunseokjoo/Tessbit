@@ -1,5 +1,6 @@
 //! Explicit summaries for a human or agent. The full input must be recoverable.
 mod cargo;
+mod json;
 mod logs;
 mod pytest;
 mod rust;
@@ -18,6 +19,7 @@ pub enum Kind {
     Pytest,
     Diff,
     Logs,
+    Json,
 }
 
 impl Kind {
@@ -28,6 +30,7 @@ impl Kind {
             "pytest" => Some(Self::Pytest),
             "diff" => Some(Self::Diff),
             "logs" => Some(Self::Logs),
+            "json" => Some(Self::Json),
             _ => None,
         }
     }
@@ -39,6 +42,7 @@ impl Kind {
             Self::Pytest => pytest::summarize(text),
             Self::Diff => tessbit::diff_summary(text),
             Self::Logs => logs::summarize(text),
+            Self::Json => json::summarize(text),
         }
     }
 }

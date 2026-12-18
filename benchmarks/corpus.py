@@ -122,7 +122,7 @@ def cases():
     data = {"results": [{"key": f"K{i:02}", "status": "ready", "ttl": i} for i in range(24)],
             "error": {"code": "E_AUTH_401", "detail": "keep  spaces"}}
     yield Case("json", "curl-json", json.dumps(data, indent=2)+"\n", "@json",
-               facts(first="K00", last="K23", code="E_AUTH_401", detail="keep  spaces"), "json")
+               facts(first="K00", last="K23", code="E_AUTH_401", detail="keep  spaces"), "summary:json")
     repeated = ("INFO waiting for worker 14\n"*50 + "WARN 3 warnings\nERROR E_IO at src/io.rs:19\n")
     yield Case("logs", "repeated", repeated, "log", dict(
         facts(error="E_IO", location="src/io.rs:19", warnings="3 warnings", event="worker 14"),
