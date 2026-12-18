@@ -929,6 +929,7 @@ fn counts_utf8_bytes_only_for_registered_worktrees() {
             "measurements",
             "schema_version",
             "scope_id",
+            "token_measurements",
             "total",
             "usage"
         ]
