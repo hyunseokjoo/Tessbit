@@ -4,8 +4,9 @@
 //! All-tool replacement was announced in Claude Code's 2.1.121 changelog:
 //! https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21121
 //! This does not establish that a particular installed client applies the result.
-//! Measurements are recorded by #42, not here.
+//! A call is recorded in stats once, and only when a replacement was emitted (#42).
 
+use futures_executor::block_on;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::value::RawValue;
 use std::{
@@ -90,15 +91,16 @@ impl BashOutput {
         })
     }
 
-    fn write_replacement(mut self, bytes: Vec<u8>, mut output: impl Write) -> io::Result<()> {
+    /// Returns whether a replacement instruction was written.
+    fn write_replacement(mut self, bytes: Vec<u8>, mut output: impl Write) -> io::Result<bool> {
         if bytes.len() >= self.stdout.len() {
-            return Ok(());
+            return Ok(false);
         }
         let Ok(stdout) = String::from_utf8(bytes) else {
-            return Ok(());
+            return Ok(false);
         };
         if stdout.contains('\0') {
-            return Ok(());
+            return Ok(false);
         }
         self.fields
             .insert("stdout".into(), serde_json::value::to_raw_value(&stdout)?);
@@ -124,24 +126,30 @@ impl BashOutput {
         })?;
         output.write_all(&json)?;
         output.write_all(b"\n")?;
-        output.flush()
+        output.flush()?;
+        Ok(true)
     }
 }
 
 /// Emit one replacement object, or nothing when the event cannot be shortened.
-/// Never execute the Bash command, install hooks, or persist measurements.
+/// Never execute the Bash command or install hooks.
 pub fn run(workspace: &Workspace, input: impl Read, output: impl Write) -> tessbit::Result<()> {
     let Some(response) = BashOutput::read(input)? else {
         return Ok(());
     };
     let mut filtered = Vec::new();
-    crate::policy(workspace).filter_with(
+    let measured = crate::policy(workspace).filter_with(
         Mode::Logs,
         response.stdout.as_bytes(),
         &mut filtered,
         tessbit::filter,
     )?;
-    response.write_replacement(filtered, output)?;
+    // The replacement is already written; a stats failure must not affect it.
+    if response.write_replacement(filtered, output)?
+        && let Err(err) = block_on(workspace.record(Mode::Logs, measured))
+    {
+        eprintln!("tessbit: statistics unavailable: {err}");
+    }
     Ok(())
 }
 
