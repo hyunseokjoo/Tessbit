@@ -1,5 +1,6 @@
 mod json;
 mod logs;
+mod paths;
 
 use crate::{Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, count_tokens};
 use std::{
@@ -25,6 +26,7 @@ pub enum Mode {
     Pass,
     Logs,
     Json,
+    Paths,
 }
 
 impl Mode {
@@ -33,6 +35,7 @@ impl Mode {
             Self::Pass => "pass",
             Self::Logs => "logs",
             Self::Json => "json",
+            Self::Paths => "paths",
         }
     }
 }
@@ -96,6 +99,7 @@ fn filter_with_limit(
                     Cow::Owned(compact)
                 }
                 Mode::Json => json::compact(text),
+                Mode::Paths => paths::compact(text),
                 Mode::Pass => unreachable!(),
             };
             output.write_all(&filtered)?;

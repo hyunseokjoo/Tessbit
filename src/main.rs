@@ -124,7 +124,7 @@ fn run(command: Command) -> Result<()> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json] | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | usage import | stats [--daily] [--json] | filter [--mode pass|logs|json|paths] | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
