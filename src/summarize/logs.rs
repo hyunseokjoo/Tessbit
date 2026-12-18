@@ -19,7 +19,7 @@ fn diagnostic(line: &str) -> bool {
 }
 
 /// The line with every digit run replaced by `#`.
-fn template(line: &str) -> String {
+pub(super) fn template(line: &str) -> String {
     let mut key = String::with_capacity(line.len());
     let mut in_number = false;
     for c in line.chars() {
@@ -83,9 +83,10 @@ fn outliers(run: &[&str]) -> Vec<bool> {
 }
 
 /// A same-template run: outlier lines stay; each stretch of 3+ other lines
-/// keeps its first and last line around `… N similar`.
-fn fold(run: &[&str], output: &mut String, omitted: &mut usize) {
-    let outliers = outliers(run);
+/// keeps its first and last line around `… N similar`. Outliers are judged on
+/// `keys`, one per line with equal templates; logs pass the lines themselves.
+pub(super) fn fold(run: &[&str], keys: &[&str], output: &mut String, omitted: &mut usize) {
+    let outliers = outliers(keys);
     let mut start = 0;
     while start < run.len() {
         if outliers[start] {
@@ -130,7 +131,7 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
             let key = template(line);
             let end = run(&|next| !diagnostic(next) && template(next) == key);
             if end - i >= 3 {
-                fold(&lines[i..end], &mut output, &mut omitted);
+                fold(&lines[i..end], &lines[i..end], &mut output, &mut omitted);
                 i = end;
                 continue;
             }

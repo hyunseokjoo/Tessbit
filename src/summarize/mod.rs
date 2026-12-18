@@ -1,5 +1,6 @@
 //! Explicit summaries for a human or agent. The full input must be recoverable.
 mod cargo;
+mod git_log;
 mod json;
 mod logs;
 mod pytest;
@@ -24,6 +25,7 @@ pub enum Kind {
     Json,
     Vitest,
     Tsc,
+    GitLog,
 }
 
 impl Kind {
@@ -37,6 +39,7 @@ impl Kind {
             "json" => Some(Self::Json),
             "vitest" => Some(Self::Vitest),
             "tsc" => Some(Self::Tsc),
+            "git-log" => Some(Self::GitLog),
             _ => None,
         }
     }
@@ -51,6 +54,7 @@ impl Kind {
             Self::Json => json::summarize(text),
             Self::Vitest => vitest::summarize(text),
             Self::Tsc => tsc::summarize(text),
+            Self::GitLog => git_log::summarize(text),
         }
     }
 }
