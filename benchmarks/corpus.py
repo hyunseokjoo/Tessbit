@@ -69,7 +69,7 @@ def cases():
                facts(file="src/panel.rs", hunk1="@@ -4,7 +4,7 @@", hunk2="@@ -82,7 +82,7 @@",
                      old1="-    retries(2)", new1="+    retries(3)",
                      old2="-    timeout(90)", new2="+    timeout(120)"),
-               status=1)
+               "summary:diff", 1)
     status = ("On branch develop\nChanges not staged for commit:\n"
               + "".join(f"\tmodified:   {p}\n" for p in paths[:14])
               + "\tdeleted:    src/legacy.rs\n\nUntracked files:\n\tsrc/new.rs\n")
