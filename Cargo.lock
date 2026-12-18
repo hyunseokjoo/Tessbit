@@ -1069,6 +1069,7 @@ dependencies = [
  "criterion",
  "fancy-regex",
  "futures-executor",
+ "rustc-hash",
  "libc",
  "serde",
  "serde_json",
