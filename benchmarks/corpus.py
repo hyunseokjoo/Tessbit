@@ -126,9 +126,9 @@ def cases():
     repeated = ("INFO waiting for worker 14\n"*50 + "WARN 3 warnings\nERROR E_IO at src/io.rs:19\n")
     yield Case("logs", "repeated", repeated, "log", dict(
         facts(error="E_IO", location="src/io.rs:19", warnings="3 warnings", event="worker 14"),
-        count=r"\A(?:INFO waiting for worker 14\n){50}(?!INFO)|(?:\b|×|x)50\b"), "logs", 7)
+        count=r"\A(?:INFO waiting for worker 14\n){50}(?!INFO)|(?:\b|×|x)50\b"), "summary:logs", 7)
     timed = "".join(f"2026-01-01T00:00:{i:02}Z INFO waiting for worker 14\n" for i in range(45))
     yield Case("logs", "timed", timed + "ERROR E_TIMEOUT\n", "log",
-               facts(first="00:00:00", last="00:00:44", error="E_TIMEOUT"), "logs", 1)
+               facts(first="00:00:00", last="00:00:44", error="E_TIMEOUT"), "summary:logs", 1)
     yield Case("control", "unknown", "opaque\tdata  你好\nEND\n", "@read",
                facts(value="data  你好"), exact=True)

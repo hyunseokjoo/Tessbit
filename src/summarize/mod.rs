@@ -1,4 +1,5 @@
 //! Explicit summaries for a human or agent. The full input must be recoverable.
+mod logs;
 mod pytest;
 mod rust;
 
@@ -13,6 +14,7 @@ const LIMIT: u64 = 8 * 1024 * 1024;
 pub enum Kind {
     CargoTest,
     Pytest,
+    Logs,
 }
 
 impl Kind {
@@ -20,6 +22,7 @@ impl Kind {
         match name {
             "cargo-test" => Some(Self::CargoTest),
             "pytest" => Some(Self::Pytest),
+            "logs" => Some(Self::Logs),
             _ => None,
         }
     }
@@ -28,6 +31,7 @@ impl Kind {
         match self {
             Self::CargoTest => rust::tests(text),
             Self::Pytest => pytest::summarize(text),
+            Self::Logs => logs::summarize(text),
         }
     }
 }
