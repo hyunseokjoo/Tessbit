@@ -1,0 +1,98 @@
+//! Explicit summaries for a human or agent. The full input must be recoverable.
+mod rust;
+
+use std::{
+    ffi::OsStr,
+    io::{self, Read, Write},
+};
+
+const LIMIT: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, PartialEq)]
+pub enum Kind {
+    CargoTest,
+}
+
+impl Kind {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "cargo-test" => Some(Self::CargoTest),
+            _ => None,
+        }
+    }
+
+    fn summarize(self, text: &str) -> Option<(String, usize)> {
+        match self {
+            Self::CargoTest => rust::tests(text),
+        }
+    }
+}
+
+fn candidate(kind: Kind, bytes: &[u8], file: &OsStr) -> Option<String> {
+    let path = file.to_str()?;
+    // The displayed command must be safe to paste without shell expansion.
+    if path.is_empty()
+        || path.starts_with('-')
+        || !path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.contains(['\0', '\x1b']) || text.lines().any(|line| line.len() > 64 * 1024) {
+        return None;
+    }
+    let (mut output, omitted) = kind.summarize(text)?;
+    if omitted == 0 {
+        return None;
+    }
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(&format!("[{omitted} omitted | cat -- {path}]\n"));
+    if output.len() >= bytes.len()
+        || tessbit::count_tokens(&output).ok()? >= tessbit::count_tokens(text).ok()?
+    {
+        return None;
+    }
+    Some(output)
+}
+
+#[cfg(unix)]
+fn save(file: &OsStr, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut original = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(file)?;
+    original.write_all(bytes)?;
+    original.sync_all()
+}
+
+#[cfg(not(unix))]
+fn save(_: &OsStr, _: &[u8]) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub fn run(
+    kind: Kind,
+    file: &OsStr,
+    mut input: impl Read,
+    mut output: impl Write,
+) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    input.by_ref().take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        output.write_all(&bytes)?;
+        io::copy(&mut input, &mut output)?;
+        return Ok(());
+    }
+    if let Some(shorter) = candidate(kind, &bytes, file)
+        && save(file, &bytes).is_ok()
+    {
+        return output.write_all(shorter.as_bytes());
+    }
+    output.write_all(&bytes)
+}
