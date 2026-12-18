@@ -307,7 +307,8 @@ fn p1_real_git_roots_worktrees_environment_and_missing_git() {
     assert_eq!(String::from_utf8(poisoned.stdout).unwrap(), expected);
     let missing_git = p.call_with_path("projects/one/sub", &["status"], "", "", &[]);
     assert!(missing_git.status.success());
-    assert!(String::from_utf8_lossy(&missing_git.stdout).contains("Initialized: false"));
+    // The root is read from disk, so the scope no longer depends on git being on PATH.
+    assert_eq!(String::from_utf8(missing_git.stdout).unwrap(), expected);
 }
 
 #[test]

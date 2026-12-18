@@ -221,11 +221,55 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
+/// The nearest ancestor holding `.git`, as `git rev-parse --show-cdup` would report it.
+/// Plain checkouts and linked worktrees are read from disk, because a git spawn costs
+/// more than the rest of a pass-through call; any other layout asks git.
 fn worktree_root(cwd: &Path) -> Option<PathBuf> {
-    // The root must be an ancestor with a .git marker (checked below), so skip the spawn without one.
-    if !has_git_marker(cwd) {
-        return None;
+    let (root, marker) = cwd.ancestors().find_map(|dir| {
+        let marker = dir.join(".git");
+        match marker.symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some((dir, marker)),
+        }
+    })?;
+    match plain_git_dir(&marker) {
+        // Inside the repository's own .git directory Git reports no work tree.
+        Some(git_dir) if !cwd.starts_with(&git_dir) => Some(root.to_path_buf()),
+        _ => git_worktree_root(cwd),
     }
+}
+
+/// The git dir of an ordinary checkout or linked worktree marker, or `None` when its
+/// layout needs Git's own rules.
+// ponytail: config-driven layouts (core.worktree, core.bare) and safe.directory
+// ownership refusals are delegated to git rather than modeled here.
+fn plain_git_dir(marker: &Path) -> Option<PathBuf> {
+    let kind = marker.symlink_metadata().ok()?.file_type();
+    let git_dir = if kind.is_dir() {
+        marker.to_path_buf()
+    } else if kind.is_file() {
+        let text = fs::read_to_string(marker).ok()?;
+        let path = text.strip_prefix("gitdir: ")?.strip_suffix('\n')?;
+        marker.parent()?.join(path).canonicalize().ok()?
+    } else {
+        return None;
+    };
+    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.strip_suffix('\n')?).canonicalize().ok()?,
+        Err(_) => git_dir.clone(),
+    };
+    let config = fs::read_to_string(common_dir.join("config"))
+        .ok()?
+        .to_ascii_lowercase();
+    let plain = git_dir.join("HEAD").is_file()
+        && common_dir.join("objects").is_dir()
+        && !config.contains("worktree")
+        && !config.contains("bare = true")
+        && !git_dir.join("config.worktree").exists();
+    plain.then_some(git_dir)
+}
+
+fn git_worktree_root(cwd: &Path) -> Option<PathBuf> {
     let output = git_output(cwd, &["rev-parse", "--is-inside-work-tree", "--show-cdup"])?;
     // --show-cdup contains only ../ components, so no OS path decoding is needed.
     let mut lines = std::str::from_utf8(&output).ok()?.lines();
@@ -337,6 +381,64 @@ async fn version(conn: &mut SqliteConnection) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_worktree_root_matches_git_for_checkouts_worktrees_and_fallbacks() {
+        let root = std::env::temp_dir().join(format!("tessbit-root-oracle-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let git = |dir: &str, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(root.join(dir))
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        for dir in ["main/sub", "plain", "bare.git"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        git("main", &["init", "--quiet"]);
+        git(
+            "main",
+            &["commit", "--quiet", "--allow-empty", "-m", "init"],
+        );
+        git(
+            "main",
+            &["worktree", "add", "--quiet", "-b", "linked", "../linked"],
+        );
+        fs::create_dir(root.join("linked/sub")).unwrap();
+        git("bare.git", &["init", "--quiet", "--bare"]);
+        let cases = [
+            ("main", Some("main")),
+            ("main/sub", Some("main")),
+            ("linked", Some("linked")),
+            ("linked/sub", Some("linked")),
+            ("main/.git", None),
+            ("main/.git/worktrees/linked", None),
+            ("bare.git", None),
+            ("plain", None),
+        ];
+        for (dir, expected) in cases {
+            let cwd = root.join(dir).canonicalize().unwrap();
+            let disk = worktree_root(&cwd);
+            assert_eq!(disk, git_worktree_root(&cwd), "{dir}");
+            assert_eq!(disk, expected.map(|e| root.join(e)), "{dir}");
+        }
+        for marker in ["main/.git", "linked/.git"] {
+            assert!(
+                plain_git_dir(&root.join(marker)).is_some(),
+                "{marker} uses git"
+            );
+        }
+        // A config-driven layout is delegated to git and still agrees.
+        git("main", &["config", "core.bare", "true"]);
+        assert!(plain_git_dir(&root.join("main/.git")).is_none());
+        let cwd = root.join("main/sub");
+        assert_eq!(worktree_root(&cwd), git_worktree_root(&cwd));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn future_schema_is_untouched() {
