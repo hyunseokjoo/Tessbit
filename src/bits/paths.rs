@@ -49,7 +49,11 @@ fn path_parts(line: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    let slash = body.rfind('/')?;
+    // Root files (`Cargo.toml`) and `find` entries (`.`, `src`) have no
+    // directory; they stay literal lines and never start a block.
+    let Some(slash) = body.rfind('/') else {
+        return Some(("", body));
+    };
     let (directory, name) = body.split_at(slash + 1);
     if name.is_empty() || matches!(name, "." | "..") {
         return None;
@@ -78,8 +82,10 @@ pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
         while end < paths.len() && paths[end].0 == directory {
             end += 1;
         }
-        if end - start == 1 {
-            result.push_str(lines[start]);
+        if end - start == 1 || directory.is_empty() {
+            lines[start..end]
+                .iter()
+                .for_each(|line| result.push_str(line));
         } else {
             result.push_str(directory);
             result.push_str("{\n");

@@ -195,3 +195,25 @@ fn paths_root_and_dot_segments_are_literal() {
     assert!(output.contains("/{\nroot-a.rs\nroot-b.rs\n}\n"));
     assert!(output.contains("editor/../preferences/./{\n"));
 }
+
+// Real repository listings: root files and `find` directory entries have no
+// slash. They stay literal; the directory runs between them still group.
+#[test]
+fn paths_real_listings_with_root_files_and_directory_entries() {
+    let ls_files = ".github/workflows/ci.yml\n.gitignore\nCargo.lock\nCargo.toml\nGATEWAY.md\nREADME.md\n\
+        assets/o200k_base.ranks\nbenches/filters.rs\nbenchmarks/README.md\nbenchmarks/RESULTS.md\n\
+        benchmarks/candidate.py\nbenchmarks/compare.py\nbenchmarks/corpus.py\nbenchmarks/dogfood.py\n\
+        benchmarks/reference.json\nbenchmarks/test_benchmark.py\nbenchmarks/test_candidate.py\n\
+        benchmarks/test_reference.py\nbenchmarks/usage.py\ndocs/stats-json.md\nexamples/filter_eval.rs\n\
+        examples/replay_counts.rs\nexamples/task_cost_eval.md\nexamples/task_cost_eval.rs\npyproject.toml\n\
+        rust-toolchain.toml\nsrc/bits/engine.rs\nsrc/bits/json.rs\nsrc/bits/logs.rs\nsrc/bits/matches.rs\n\
+        src/bits/mod.rs\nsrc/bits/paths.rs\nsrc/bits/spool.rs\n";
+    let output = round_trip(ls_files);
+    assert!(output.contains("\nCargo.toml\n"));
+    assert!(output.contains("benchmarks/{\nREADME.md\n"));
+    let find = "src\nsrc/display.rs\nsrc/tokens.rs\nsrc/lib.rs\nsrc/summarize\nsrc/store.rs\nsrc/gateway.rs\n\
+        src/metrics.rs\nsrc/bits\nsrc/main.rs\nsrc/cli.rs\n.\n";
+    let output = round_trip(find);
+    assert!(output.starts_with("@paths/1\nsrc\nsrc/{\ndisplay.rs\n"));
+    assert!(output.ends_with("\n}\n.\n"));
+}
