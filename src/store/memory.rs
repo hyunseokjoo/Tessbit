@@ -159,6 +159,65 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Pins note `id` of this worktree's selected space, replacing that
+    /// space's previous pin. A note from another space or project is rejected
+    /// and leaves the existing pin in place.
+    pub async fn pin_note(&self, id: i64) -> Result<()> {
+        let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
+        let pinned = query(
+            "INSERT INTO memory_pin(project_id, space_id, note_id)
+             SELECT chosen.project_id, chosen.space_id, note.id
+             FROM scope_memory_space AS chosen
+             JOIN memory_note AS note
+               ON note.project_id = chosen.project_id AND note.space_id = chosen.space_id
+             WHERE chosen.scope_id = ? AND note.id = ?
+             ON CONFLICT(project_id, space_id) DO UPDATE SET note_id = excluded.note_id",
+        )
+        .bind(self.scope_id())
+        .bind(id)
+        .execute(&mut conn)
+        .await?
+        .rows_affected();
+        if pinned == 0 {
+            return Err(format!("note {id} is not in the selected memory space").into());
+        }
+        Ok(())
+    }
+
+    /// Clears only the selected space's pin; succeeds when nothing is pinned.
+    pub async fn unpin_note(&self) -> Result<()> {
+        let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
+        query(
+            "DELETE FROM memory_pin WHERE (project_id, space_id) =
+                 (SELECT project_id, space_id FROM scope_memory_space WHERE scope_id = ?)",
+        )
+        .bind(self.scope_id())
+        .execute(&mut conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Selected space name and its pinned note ID, or `None` when this
+    /// directory is not initialized or has no memory space.
+    pub async fn memory_selection(&self) -> Result<Option<(String, Option<i64>)>> {
+        let Some(mut conn) = self.existing().await? else {
+            return Ok(None);
+        };
+        Ok(query_as(
+            "SELECT space.name, pin.note_id
+             FROM scope_memory_space AS chosen
+             JOIN memory_space AS space ON space.id = chosen.space_id
+             LEFT JOIN memory_pin AS pin
+               ON pin.project_id = chosen.project_id AND pin.space_id = chosen.space_id
+             WHERE chosen.scope_id = ?",
+        )
+        .bind(self.scope_id())
+        .fetch_optional(&mut conn)
+        .await?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
