@@ -1,6 +1,7 @@
 mod engine;
 mod json;
 mod logs;
+mod matches;
 mod paths;
 mod spool;
 
@@ -29,6 +30,7 @@ pub enum Mode {
     Pass,
     Logs,
     Json,
+    Matches,
     Paths,
 }
 
@@ -38,6 +40,7 @@ impl Mode {
             Self::Pass => "pass",
             Self::Logs => "logs",
             Self::Json => "json",
+            Self::Matches => "matches",
             Self::Paths => "paths",
         }
     }
@@ -80,6 +83,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Pass => &[],
         Mode::Logs => &[&LogBit],
         Mode::Json => &[&JsonBit],
+        Mode::Matches => &[&matches::MatchesBit],
         Mode::Paths => &[&paths::PathsBit],
     }
 }

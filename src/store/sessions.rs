@@ -27,7 +27,7 @@ impl Workspace {
             "INSERT INTO local_session(scope_id, agent, external_id) VALUES (?, ?, ?)
              ON CONFLICT(scope_id, agent, external_id) DO NOTHING",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(agent)
         .bind(external_id)
         .execute(&mut *tx)
@@ -35,7 +35,7 @@ impl Workspace {
         let id = query_scalar(
             "SELECT id FROM local_session WHERE scope_id = ? AND agent = ? AND external_id = ?",
         )
-        .bind(&self.scope)
+        .bind(self.scope_id())
         .bind(agent)
         .bind(external_id)
         .fetch_one(&mut *tx)

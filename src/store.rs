@@ -15,6 +15,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -28,10 +29,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/007_local_session.sql"),
 ];
 
+/// Git detection spawns subprocesses, so ids are computed on first use.
+/// A no-op call (e.g. recording without a database) never pays for it.
 pub struct Workspace {
-    scope: String,
-    project: String,
-    project_verified: bool,
+    cwd: PathBuf,
+    worktree: OnceLock<Option<PathBuf>>,
+    scope: OnceLock<String>,
+    project: OnceLock<(String, bool)>,
     db: PathBuf,
 }
 
@@ -40,36 +44,47 @@ impl Workspace {
         if !home.is_absolute() {
             return Err("home must be an absolute path".into());
         }
-        let cwd = cwd.canonicalize()?;
-        let worktree = worktree_root(&cwd);
-        let scope_root = worktree.as_deref().unwrap_or(&cwd);
-        let common_dir = worktree.as_deref().and_then(verified_common_dir);
-        // A broken Git marker must not pin legacy history to a directory fallback.
-        let project_verified = common_dir.is_some()
-            || (worktree.is_none()
-                && !has_git_marker(&cwd)
-                && git_output(&cwd, &["rev-parse", "--git-dir"]).is_none());
-
-        let scope = hash_path(b"", scope_root);
-        let project = match common_dir {
-            Some(dir) => hash_path(b"tessbit:project:git\0", &dir),
-            None => hash_path(b"tessbit:project:directory\0", scope_root),
-        };
-
         Ok(Self {
-            scope,
-            project,
-            project_verified,
+            cwd: cwd.canonicalize()?,
+            worktree: OnceLock::new(),
+            scope: OnceLock::new(),
+            project: OnceLock::new(),
             db: home.join(".tessbit/tessbit.db"),
         })
     }
 
+    fn scope_root(&self) -> &Path {
+        self.worktree
+            .get_or_init(|| worktree_root(&self.cwd))
+            .as_deref()
+            .unwrap_or(&self.cwd)
+    }
+
     pub fn scope_id(&self) -> &str {
-        &self.scope
+        self.scope.get_or_init(|| hash_path(b"", self.scope_root()))
     }
 
     pub fn project_id(&self) -> &str {
-        &self.project
+        &self.project().0
+    }
+
+    /// Project id and whether it is trustworthy enough to register.
+    fn project(&self) -> &(String, bool) {
+        self.project.get_or_init(|| {
+            let scope_root = self.scope_root();
+            let worktree = self.worktree.get().unwrap().as_deref();
+            let common_dir = worktree.and_then(verified_common_dir);
+            // A broken Git marker must not pin legacy history to a directory fallback.
+            let verified = common_dir.is_some()
+                || (worktree.is_none()
+                    && !has_git_marker(&self.cwd)
+                    && git_output(&self.cwd, &["rev-parse", "--git-dir"]).is_none());
+            let id = match common_dir {
+                Some(dir) => hash_path(b"tessbit:project:git\0", &dir),
+                None => hash_path(b"tessbit:project:directory\0", scope_root),
+            };
+            (id, verified)
+        })
     }
 
     async fn connect(&self) -> Result<SqliteConnection> {
@@ -104,35 +119,36 @@ impl Workspace {
             raw_sql(*sql).execute(&mut *tx).await?;
         }
         query("INSERT INTO scope(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
-            .bind(&self.scope)
+            .bind(self.scope_id())
             .execute(&mut *tx)
             .await?;
-        if self.project_verified {
+        let (project, verified) = self.project();
+        if *verified {
             query("INSERT INTO project(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
-                .bind(&self.project)
+                .bind(project)
                 .execute(&mut *tx)
                 .await?;
             query(
                 "INSERT INTO scope_project(scope_id, project_id) VALUES (?, ?)
                  ON CONFLICT(scope_id) DO NOTHING",
             )
-            .bind(&self.scope)
-            .bind(&self.project)
+            .bind(self.scope_id())
+            .bind(project)
             .execute(&mut *tx)
             .await?;
-            let project: String =
+            let stored: String =
                 query_scalar("SELECT project_id FROM scope_project WHERE scope_id = ?")
-                    .bind(&self.scope)
+                    .bind(self.scope_id())
                     .fetch_one(&mut *tx)
                     .await?;
-            if project != self.project {
+            if &stored != project {
                 return Err("scope already belongs to another project".into());
             }
             query(
                 "INSERT INTO memory_space(project_id, name) VALUES (?, 'default')
                  ON CONFLICT(project_id, name) DO NOTHING",
             )
-            .bind(&self.project)
+            .bind(project)
             .execute(&mut *tx)
             .await?;
             query(
@@ -141,8 +157,8 @@ impl Workspace {
                  WHERE project_id = ? AND name = 'default'
                  ON CONFLICT(scope_id) DO NOTHING",
             )
-            .bind(&self.scope)
-            .bind(&self.project)
+            .bind(self.scope_id())
+            .bind(project)
             .execute(&mut *tx)
             .await?;
         }
@@ -159,7 +175,7 @@ impl Workspace {
             return Err("run tessbit init to upgrade the database".into());
         }
         let registered: bool = query_scalar("SELECT EXISTS(SELECT 1 FROM scope WHERE id = ?)")
-            .bind(&self.scope)
+            .bind(self.scope_id())
             .fetch_one(&mut conn)
             .await?;
         Ok(registered.then_some(conn))
@@ -204,6 +220,10 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+    // The root must be an ancestor with a .git marker (checked below), so skip the spawn without one.
+    if !has_git_marker(cwd) {
+        return None;
+    }
     let output = git_output(cwd, &["rev-parse", "--is-inside-work-tree", "--show-cdup"])?;
     // --show-cdup contains only ../ components, so no OS path decoding is needed.
     let mut lines = std::str::from_utf8(&output).ok()?.lines();
@@ -356,7 +376,11 @@ mod tests {
             "INSERT INTO filter_event VALUES (?1, 1700000000, 'logs', 100, 40)",
             "INSERT INTO usage VALUES (?1, 'resp_1', 1700000000, 'openai', 'm', 10, 2, 5)",
         ] {
-            query(sql).bind(&ws.scope).execute(&mut conn).await.unwrap();
+            query(sql)
+                .bind(ws.scope_id())
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         (home, ws, conn)
     }
@@ -428,7 +452,7 @@ mod tests {
             let other = home.join("other");
             fs::create_dir(&other).unwrap();
             Workspace::new(&other, &home).unwrap().init().await.unwrap();
-            let other_scope = Workspace::new(&other, &home).unwrap().scope;
+            let other_scope = Workspace::new(&other, &home).unwrap().scope_id().to_owned();
             let call: i64 = query_scalar("SELECT min(id) FROM filter_event")
                 .fetch_one(&mut conn)
                 .await
@@ -445,13 +469,13 @@ mod tests {
             };
             // Half-measured rows are not a valid state.
             assert!(
-                link(&ws.scope, None, None)
+                link(ws.scope_id(), None, None)
                     .execute(&mut conn)
                     .await
                     .is_err()
             );
             assert!(
-                link(&ws.scope, Some((9, 4)), Some("x"))
+                link(ws.scope_id(), Some((9, 4)), Some("x"))
                     .execute(&mut conn)
                     .await
                     .is_err()
@@ -462,12 +486,12 @@ mod tests {
                     .await
                     .is_err()
             );
-            link(&ws.scope, Some((9, 4)), None)
+            link(ws.scope_id(), Some((9, 4)), None)
                 .execute(&mut conn)
                 .await
                 .unwrap();
             assert!(
-                link(&ws.scope, None, Some("tokenizer unavailable"))
+                link(ws.scope_id(), None, Some("tokenizer unavailable"))
                     .execute(&mut conn)
                     .await
                     .is_err()
@@ -477,7 +501,7 @@ mod tests {
                 "INSERT INTO token_measurement(scope_id, call_id, unmeasured)
                  SELECT ?, max(id), 'tokenizer unavailable' FROM filter_event",
             )
-            .bind(&ws.scope)
+            .bind(ws.scope_id())
             .execute(&mut conn)
             .await
             .unwrap();
