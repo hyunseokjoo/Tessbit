@@ -22,11 +22,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/002_filters.sql"),
     include_str!("store/003_usage.sql"),
     include_str!("store/004_measurement.sql"),
+    include_str!("store/005_project.sql"),
 ];
 
 pub struct Workspace {
     scope: String,
     project: String,
+    project_verified: bool,
     db: PathBuf,
 }
 
@@ -39,6 +41,11 @@ impl Workspace {
         let worktree = worktree_root(&cwd);
         let scope_root = worktree.as_deref().unwrap_or(&cwd);
         let common_dir = worktree.as_deref().and_then(verified_common_dir);
+        // A broken Git marker must not pin legacy history to a directory fallback.
+        let project_verified = common_dir.is_some()
+            || (worktree.is_none()
+                && !has_git_marker(&cwd)
+                && git_output(&cwd, &["rev-parse", "--git-dir"]).is_none());
 
         let scope = hash_path(b"", scope_root);
         let project = match common_dir {
@@ -49,6 +56,7 @@ impl Workspace {
         Ok(Self {
             scope,
             project,
+            project_verified,
             db: home.join(".tessbit/tessbit.db"),
         })
     }
@@ -96,6 +104,28 @@ impl Workspace {
             .bind(&self.scope)
             .execute(&mut *tx)
             .await?;
+        if self.project_verified {
+            query("INSERT INTO project(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
+                .bind(&self.project)
+                .execute(&mut *tx)
+                .await?;
+            query(
+                "INSERT INTO scope_project(scope_id, project_id) VALUES (?, ?)
+                 ON CONFLICT(scope_id) DO NOTHING",
+            )
+            .bind(&self.scope)
+            .bind(&self.project)
+            .execute(&mut *tx)
+            .await?;
+            let project: String =
+                query_scalar("SELECT project_id FROM scope_project WHERE scope_id = ?")
+                    .bind(&self.scope)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if project != self.project {
+                return Err("scope already belongs to another project".into());
+            }
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -118,6 +148,15 @@ impl Workspace {
     pub async fn initialized(&self) -> Result<bool> {
         Ok(self.existing().await?.is_some())
     }
+}
+
+fn has_git_marker(cwd: &Path) -> bool {
+    cwd.ancestors().any(|dir| {
+        !matches!(
+            dir.join(".git").symlink_metadata(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+        )
+    })
 }
 
 fn hash_path(namespace: &[u8], path: &Path) -> String {
