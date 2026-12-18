@@ -13,6 +13,7 @@ const LIMIT: u64 = 8 * 1024 * 1024;
 pub enum Kind {
     CargoTest,
     Pytest,
+    Diff,
 }
 
 impl Kind {
@@ -20,6 +21,7 @@ impl Kind {
         match name {
             "cargo-test" => Some(Self::CargoTest),
             "pytest" => Some(Self::Pytest),
+            "diff" => Some(Self::Diff),
             _ => None,
         }
     }
@@ -28,6 +30,7 @@ impl Kind {
         match self {
             Self::CargoTest => rust::tests(text),
             Self::Pytest => pytest::summarize(text),
+            Self::Diff => tessbit::diff_summary(text),
         }
     }
 }
