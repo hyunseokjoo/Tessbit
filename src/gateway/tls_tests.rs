@@ -155,15 +155,12 @@ fn actual_tls_transport_verifies_certificate_chain_and_hostname() {
         assert!(wire.starts_with(b"POST /fixed HTTP/1.1\r\n"));
         let result = prepared.send_once(|prepared| transport.exchange(prepared));
         if succeeds {
-            assert_eq!(
-                result.unwrap(),
-                ProviderResponse {
-                    status: 200,
-                    body: vec![0, 255, b'x']
-                }
-            );
+            let mut response = result.unwrap();
+            let mut body = Vec::new();
+            response.body.read_to_end(&mut body).unwrap();
+            assert_eq!((response.status, body), (200, vec![0, 255, b'x']));
         } else {
-            assert_eq!(result, Err(ProviderError::Transport));
+            assert_eq!(result.err(), Some(ProviderError::Transport));
         }
         mock.finish();
     }
@@ -196,15 +193,12 @@ fn slow_upstream_relays_within_the_total_limit_and_fails_past_it() {
             .unwrap();
         let result = prepared.send_once(|prepared| transport.exchange(prepared));
         if relays {
-            assert_eq!(
-                result.unwrap(),
-                ProviderResponse {
-                    status: 200,
-                    body: b"ok".to_vec()
-                }
-            );
+            let mut response = result.unwrap();
+            let mut body = Vec::new();
+            response.body.read_to_end(&mut body).unwrap();
+            assert_eq!((response.status, body), (200, b"ok".to_vec()));
         } else {
-            assert_eq!(result, Err(ProviderError::Transport));
+            assert_eq!(result.err(), Some(ProviderError::Transport));
         }
         server.join().unwrap();
     }

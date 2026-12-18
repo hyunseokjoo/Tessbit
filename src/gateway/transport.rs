@@ -6,7 +6,8 @@ pub(crate) struct Transport(Client);
 
 // Non-streaming model calls can run for minutes (Anthropic allows 10). A shorter
 // limit returns 502 after the provider has done and billed the work, and client
-// SDKs retry 502, so one prompt would be billed twice.
+// SDKs retry 502, so one prompt would be billed twice. The limit covers waiting
+// for the response head and then each body read, so a long stream is not cut.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(600);
 
 impl Transport {
@@ -58,12 +59,15 @@ impl Transport {
         if (300..400).contains(&status) {
             return Ok(ProviderResponse {
                 status,
-                body: Vec::new(),
+                body: Box::new(std::io::empty()),
             });
         }
         // No error_for_status(), text conversion, decompression or JSON parsing.
-        let body = response.bytes().map_err(|_| ())?.to_vec();
-        Ok(ProviderResponse { status, body })
+        // The body is read only while relaying, so nothing is buffered here.
+        Ok(ProviderResponse {
+            status,
+            body: Box::new(response),
+        })
     }
 }
 
