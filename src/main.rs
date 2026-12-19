@@ -1,4 +1,4 @@
-mod agent_claude;
+mod agent;
 mod cli;
 mod display;
 mod gateway;
@@ -227,30 +227,38 @@ fn run(command: Command) -> Result<u8> {
             block_on(ws.init())?;
             writeln!(out, "Initialized {}", ws.scope_id())?;
         }
-        Command::InitClaude => {
-            agent_claude::check_version("claude").map_err(|err| err.to_string())?;
+        Command::InitAgent(agent) => {
+            agent::check_version(agent).map_err(|err| err.to_string())?;
             let ws = workspace()?;
             block_on(ws.init())?;
             writeln!(out, "Initialized {}", ws.scope_id())?;
-            match agent_claude::register(&home()?, &env::current_exe()?)
+            let label = agent.label();
+            match agent::register(agent, &home()?, &env::current_exe()?)
                 .map_err(|err| err.to_string())?
             {
-                agent_claude::Registered::Added(path) => {
-                    writeln!(out, "Registered the Claude Code hook in {}", path.display())?
+                agent::Registered::Added(path) => {
+                    writeln!(out, "Registered the {label} hook in {}", path.display())?
                 }
-                agent_claude::Registered::Already(path) => writeln!(
+                agent::Registered::Already(path) => writeln!(
                     out,
-                    "The Claude Code hook is already registered in {}",
+                    "The {label} hook is already registered in {}",
                     path.display()
                 )?,
             }
+            if agent == agent::Agent::Codex {
+                writeln!(
+                    out,
+                    "Codex runs a new hook only after you trust it: open Codex and review it in /hooks"
+                )?;
+            }
         }
-        Command::DetachClaude => {
-            let detached = agent_claude::detach(&home()?).map_err(|err| err.to_string())?;
+        Command::DetachAgent(agent) => {
+            let detached = agent::detach(agent, &home()?).map_err(|err| err.to_string())?;
             writeln!(
                 out,
-                "Removed {} Claude Code entries registered by tessbit",
-                detached.removed
+                "Removed {} {} entries registered by tessbit",
+                detached.removed,
+                agent.label()
             )?;
             if detached.kept > 0 {
                 eprintln!(
@@ -304,7 +312,7 @@ fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         let modes = Mode::ALL.map(Mode::name).join("|");
         eprintln!(
-            "Usage: tessbit --version | init [--agent claude] | detach --agent claude | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude|codex | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init [--agent claude|codex] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude|codex | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

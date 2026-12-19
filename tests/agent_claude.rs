@@ -334,3 +334,35 @@ fn a_new_settings_file_is_private() {
         0o600
     );
 }
+
+#[test]
+fn registering_from_another_path_replaces_the_old_entries() {
+    let sandbox = Sandbox::new("2.1.121");
+    let old = sandbox.0.join("bin/old-tessbit");
+    fs::copy(env!("CARGO_BIN_EXE_tessbit"), &old).unwrap();
+    let output = Command::new(&old)
+        .args(["init", "--agent", "claude"])
+        .env_clear()
+        .env("HOME", sandbox.0.join("home"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", sandbox.0.join("bin").display()),
+        )
+        .current_dir(sandbox.0.join("project"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    sandbox.ok(&["init", "--agent", "claude"]);
+    let (hook, filter) = ours();
+    let settings = sandbox.json();
+    assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
+    assert_eq!(settings["hooks"]["PostToolUse"], json!([hook]));
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["Bash(set -o pipefail)", filter])
+    );
+    let removed = sandbox.ok(&["detach", "--agent", "claude"]);
+    assert!(removed.contains("Removed 4 "), "{removed}");
+    assert_eq!(sandbox.json(), json!({}));
+}
