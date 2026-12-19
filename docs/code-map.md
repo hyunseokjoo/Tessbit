@@ -41,6 +41,7 @@ workspace database, token counting, and stats types.
 | `store/*.rs` | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `recall` (`recall`), `sessions` | `impl Workspace` methods |
 | `store/NNN_*.sql` | Schema migrations, applied in number order | — |
 | `tokens.rs` | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
+| `tokens/vocabulary.rs` | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
 | `metrics.rs` | Stats and usage report types | `Report` |
 | `display.rs` | Text rendering of `tessbit stats` | `display::stats` |
 
