@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/007_local_session.sql"),
     include_str!("store/008_memory_note.sql"),
     include_str!("store/009_stored_original.sql"),
+    include_str!("store/010_bit_policy.sql"),
 ];
 
 /// Git detection spawns subprocesses, so ids are computed on first use.
@@ -173,7 +174,7 @@ impl Workspace {
         Ok(())
     }
 
-    async fn existing(&self) -> Result<Option<SqliteConnection>> {
+    pub(crate) async fn existing(&self) -> Result<Option<SqliteConnection>> {
         if !self.db.try_exists()? {
             return Ok(None);
         }
