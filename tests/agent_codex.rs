@@ -260,13 +260,90 @@ fn registering_from_another_path_replaces_the_old_hook() {
             .contains("old-tessbit hook codex")
     );
 
+    // The user adds a hook after ours; Codex keys its trust by position.
+    let mut hooks: serde_json::Value =
+        serde_json::from_str(&sandbox.read("home/.codex/hooks.json")).unwrap();
+    let guard =
+        serde_json::json!({"hooks": [{"type": "command", "command": "/usr/local/bin/guard"}]});
+    hooks["hooks"]["PreToolUse"]
+        .as_array_mut()
+        .unwrap()
+        .push(guard.clone());
+    fs::write(sandbox.hooks(), hooks.to_string()).unwrap();
+
     sandbox.ok(&["init", "--agent", "codex"]);
-    assert_eq!(sandbox.read("home/.codex/hooks.json"), registered());
+    let hooks: serde_json::Value =
+        serde_json::from_str(&sandbox.read("home/.codex/hooks.json")).unwrap();
+    let pre = hooks["hooks"]["PreToolUse"].as_array().unwrap();
+    let exe = env!("CARGO_BIN_EXE_tessbit");
+    assert_eq!(pre.len(), 3);
+    assert_eq!(pre[0]["matcher"], "^Bash$");
+    assert_eq!(
+        pre[1]["hooks"][0]["command"],
+        format!("{exe} hook codex").as_str()
+    );
+    assert_eq!(pre[2], guard);
+
     let removed = sandbox.ok(&["detach", "--agent", "codex"]);
     assert!(removed.contains("Removed 1 Codex entries"), "{removed}");
+    assert!(removed.contains("/hooks"), "{removed}");
     assert!(
         !sandbox
             .read("home/.codex/hooks.json")
             .contains("hook codex")
     );
+    let again = sandbox.ok(&["detach", "--agent", "codex"]);
+    assert!(again.contains("Removed 0"), "{again}");
+}
+
+#[test]
+fn codex_home_is_resolved_before_it_is_recorded() {
+    let sandbox = Sandbox::new("0.179.0");
+    fs::create_dir_all(sandbox.path("project/rel")).unwrap();
+    std::os::unix::fs::symlink(sandbox.path("project/rel"), sandbox.path("link")).unwrap();
+
+    // Relative, then through a symlink: one file, one hook.
+    let relative = [("CODEX_HOME", PathBuf::from("rel"))];
+    assert!(
+        sandbox
+            .tessbit_with(&["init", "--agent", "codex"], &relative)
+            .status
+            .success()
+    );
+    let linked = [("CODEX_HOME", sandbox.path("link"))];
+    let output = sandbox.tessbit_with(&["init", "--agent", "codex"], &linked);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("already registered"),
+        "{output:?}"
+    );
+
+    // Detach from another directory still finds it.
+    let output = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        .args(["detach", "--agent", "codex"])
+        .env_clear()
+        .env("HOME", sandbox.path("home"))
+        .current_dir(sandbox.path("home"))
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Removed 1"),
+        "{output:?}"
+    );
+    assert!(
+        !sandbox
+            .read("project/rel/hooks.json")
+            .contains("hook codex")
+    );
+
+    let missing = [("CODEX_HOME", sandbox.path("nope"))];
+    let output = sandbox.tessbit_with(&["init", "--agent", "codex"], &missing);
+    assert!(!output.status.success());
+    assert!(!sandbox.path("nope").exists());
+}
+
+#[test]
+fn a_prerelease_version_is_accepted() {
+    let sandbox = Sandbox::new("0.180.0-alpha.2");
+    sandbox.ok(&["init", "--agent", "codex"]);
+    assert!(sandbox.hooks().exists());
 }

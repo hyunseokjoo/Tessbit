@@ -260,6 +260,12 @@ fn run(command: Command) -> Result<u8> {
                 detached.removed,
                 agent.label()
             )?;
+            if agent == agent::Agent::Codex && detached.removed > 0 {
+                writeln!(
+                    out,
+                    "Codex keys hook trust by position: review any hooks listed after it again in /hooks"
+                )?;
+            }
             if detached.kept > 0 {
                 eprintln!(
                     "tessbit: kept {} registered entries that were changed after registration",

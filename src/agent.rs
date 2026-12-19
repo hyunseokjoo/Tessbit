@@ -90,15 +90,26 @@ impl Agent {
         })
     }
 
-    pub fn settings_path(self, home: &Path) -> PathBuf {
+    /// The settings file, with its directory made absolute and canonical so
+    /// the recorded path names the same file from any working directory.
+    fn settings_path(self, home: &Path) -> Result<PathBuf> {
         let (var, dir, file) = match self {
             Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
             Self::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
         };
-        env::var_os(var)
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(|| home.join(dir), PathBuf::from)
-            .join(file)
+        let configured = env::var_os(var).filter(|dir| !dir.is_empty());
+        // Codex refuses a CODEX_HOME that does not exist; do not create one.
+        if self == Self::Codex
+            && let Some(dir) = &configured
+            && !Path::new(dir).is_dir()
+        {
+            return Err(format!("CODEX_HOME {} is not a directory", dir.display()).into());
+        }
+        Ok(canonical(
+            &configured
+                .map_or_else(|| home.join(dir), PathBuf::from)
+                .join(file),
+        ))
     }
 
     fn record_path(self, home: &Path) -> PathBuf {
@@ -212,6 +223,16 @@ fn same(raw: &RawValue, value: &Value) -> bool {
 
 /// Entries tessbit added: the settings file, the `sections` index and the value.
 type Record = Vec<(PathBuf, usize, Value)>;
+
+/// `path` with its directory resolved (absolute, symlinks followed) when it
+/// exists; the file name itself is kept so a symlinked settings file stays one.
+fn canonical(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => fs::canonicalize(dir).map_or(path.clone(), |dir| dir.join(name)),
+        _ => path,
+    }
+}
 
 fn read_record(path: &Path) -> Result<Record> {
     match fs::read(path) {
@@ -352,6 +373,7 @@ pub fn check_version(agent: Agent) -> Result<()> {
     let version = text
         .split_whitespace()
         .find_map(|word| {
+            let word = word.split(['-', '+']).next()?;
             let parts: Vec<u32> = word
                 .split('.')
                 .map(str::parse)
@@ -382,58 +404,73 @@ pub enum Registered {
 
 /// Add the missing entries; entries already present are left as they are.
 /// Entries a registration from another tessbit path (a reinstall, a dev build)
-/// recorded in this file are removed while still unchanged, so a moved or
-/// deleted binary leaves no hook behind. Call `check_version` first.
+/// recorded in this file are replaced in place while still unchanged, so a
+/// moved or deleted binary leaves no hook behind and the user's other hooks
+/// keep their positions (Codex keys hook trust by position). Call
+/// `check_version` first.
 pub fn register(agent: Agent, home: &Path, exe: &Path) -> Result<Registered> {
     let sections = agent.sections();
-    let path = agent.settings_path(home);
+    let path = agent.settings_path(home)?;
     let mut root = read_settings(&path)?;
     let record = agent.record_path(home);
     let mut recorded = read_record(&record)?;
     let current = agent.entries(exe)?;
-    let mut stale = Vec::new();
-    for (index, (file, section, entry)) in recorded.iter().enumerate() {
-        if *file != path || current.iter().any(|(s, e)| s == section && e == entry) {
-            continue;
-        }
-        let section = *sections
-            .get(*section)
-            .ok_or("corrupt registration record")?;
-        let mut items = array(&root, section)?;
-        if let Some(position) = items.iter().position(|item| same(item, entry)) {
-            items.remove(position);
-            set_array(&mut root, section, &items)?;
-            stale.push(index);
-        }
-    }
+    let stale = |(file, section, entry): &(PathBuf, usize, Value)| {
+        canonical(file) == path && !current.iter().any(|(s, e)| s == section && e == entry)
+    };
+    let mut changed = false;
     let mut added = Vec::new();
-    for (section, entry) in current {
-        let mut items = array(&root, sections[section])?;
-        if !items.iter().any(|item| same(item, &entry)) {
-            items.push(raw(&entry)?);
-            set_array(&mut root, sections[section], &items)?;
-            added.push((path.clone(), section, entry));
+    for (index, &section) in sections.iter().enumerate() {
+        let mut items: Vec<Option<Box<RawValue>>> =
+            array(&root, section)?.into_iter().map(Some).collect();
+        let mut free = Vec::new();
+        let mut edited = false;
+        for (_, _, entry) in recorded.iter().filter(|r| r.1 == index && stale(r)) {
+            let found = items
+                .iter()
+                .position(|item| item.as_deref().is_some_and(|item| same(item, entry)));
+            if let Some(position) = found {
+                items[position] = None;
+                free.push(position);
+            }
+        }
+        edited |= !free.is_empty();
+        free.reverse();
+        for (_, entry) in current.iter().filter(|(s, _)| *s == index) {
+            if items.iter().flatten().any(|item| same(item, entry)) {
+                continue;
+            }
+            let value = Some(raw(entry)?);
+            match free.pop() {
+                Some(position) => items[position] = value,
+                None => items.push(value),
+            }
+            added.push((path.clone(), index, entry.clone()));
+            edited = true;
+        }
+        if edited {
+            changed = true;
+            set_array(
+                &mut root,
+                section,
+                &items.into_iter().flatten().collect::<Vec<_>>(),
+            )?;
         }
     }
-    if added.is_empty() && stale.is_empty() {
+    if !changed {
         return Ok(Registered::Already(path));
     }
     let bytes = serialize(&root, sections)?;
     // Settings first: an entry is recorded only once it is really in the file,
     // so detach can never remove something the user added themselves.
     write_atomically(&path, &bytes)?;
-    let mut index = 0;
-    recorded.retain(|_| {
-        index += 1;
-        !stale.contains(&(index - 1))
-    });
+    recorded.retain(|entry| !stale(entry));
     for entry in added {
         if !recorded.contains(&entry) {
             recorded.push(entry);
         }
     }
-    fs::create_dir_all(record.parent().ok_or("record path has no parent")?)?;
-    fs::write(&record, serde_json::to_vec(&recorded)?)?;
+    write_atomically(&record, &serde_json::to_vec(&recorded)?)?;
     Ok(Registered::Added(path))
 }
 
