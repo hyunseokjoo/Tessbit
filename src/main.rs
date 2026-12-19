@@ -148,7 +148,7 @@ fn run(command: Command) -> Result<u8> {
                         None
                     }
                 },
-                |input, out| filter(Mode::Logs, input, out).map_err(io::Error::other),
+                |mode, input, out| filter(mode, input, out).map_err(io::Error::other),
             )?;
             #[cfg(unix)]
             if pipeline::detached() {
@@ -204,24 +204,29 @@ fn run(command: Command) -> Result<u8> {
                 warn(format_args!("tessbit: statistics unavailable: {err}"));
             }
         }
-        Command::HookClaude => {
-            if let Err(err) =
-                workspace().and_then(|ws| hook_claude::run(&ws, io::stdin().lock(), &mut out))
+        Command::HookClaude(store) => {
+            if let Err(err) = workspace()
+                .and_then(|ws| hook_claude::run(&ws, store, io::stdin().lock(), &mut out))
             {
                 eprintln!("tessbit: hook skipped: {err}");
             }
         }
-        Command::HookCodex => {
-            if let Err(err) = hook_codex::run(io::stdin().lock(), &mut out) {
+        Command::HookCodex(store) => {
+            if let Err(err) = hook_codex::run(store, io::stdin().lock(), &mut out) {
                 eprintln!("tessbit: hook skipped: {err}");
             }
         }
-        Command::Run(program, args) => {
-            let code = run::run(&program, &args, &workspace()?, &mut out)?;
+        Command::Run {
+            program,
+            args,
+            store,
+        } => {
+            let code = run::run(&program, &args, &workspace()?, store, &mut out)?;
             out.flush()?;
             return Ok(u8::try_from(code).unwrap_or(1));
         }
         Command::Recall(reference) => out.write_all(&block_on(workspace()?.recall(&reference))?)?,
+        Command::Forget(reference) => block_on(workspace()?.forget(&reference))?,
         Command::Stats { daily, json } => {
             let report = block_on(workspace()?.stats(daily))?;
             if json {
@@ -250,13 +255,13 @@ fn run(command: Command) -> Result<u8> {
             block_on(ws.init())?;
             writeln!(out, "Initialized {}", ws.scope_id())?;
         }
-        Command::InitAgent(agent) => {
+        Command::InitAgent(agent, store) => {
             agent::check_version(agent).map_err(|err| err.to_string())?;
             let ws = workspace()?;
             block_on(ws.init())?;
             writeln!(out, "Initialized {}", ws.scope_id())?;
             let label = agent.label();
-            match agent::register(agent, &home()?, &env::current_exe()?)
+            match agent::register(agent, &home()?, &env::current_exe()?, store)
                 .map_err(|err| err.to_string())?
             {
                 agent::Registered::Added(path) => {
@@ -346,7 +351,7 @@ fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         let modes = Mode::ALL.map(Mode::name).join("|");
         eprintln!(
-            "Usage: tessbit --version | init [--agent claude|codex] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude|codex | summarize <kind> --keep <new-file> | summarize <kind> --store [--pipeline] | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init [--agent claude|codex [--store]] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | forget <ref> | run [--store] -- <program> [args...] | hook claude|codex [--store] | summarize <kind> --keep <new-file> | summarize --store <kind> [--pipeline] | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

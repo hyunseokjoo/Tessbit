@@ -79,7 +79,7 @@ pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     )
 }
 
-fn wrap(bytes: &[u8], stem: &str) -> Option<Vec<u8>> {
+fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
     let event = bash_event(bytes, "PreToolUse")?;
     let mut input: Object = event.field("tool_input")?;
     let command = input.field::<String>("command")?;
@@ -88,7 +88,7 @@ fn wrap(bytes: &[u8], stem: &str) -> Option<Vec<u8>> {
     if !foreground {
         return None;
     }
-    let command = segments::rewrite(&command, stem, Agent::Claude)?;
+    let command = segments::rewrite(&command, stem, Agent::Claude, store)?;
     input.0.insert(
         "command".into(),
         serde_json::value::to_raw_value(&command).ok()?,
@@ -176,14 +176,19 @@ impl BashOutput {
     }
 }
 
-pub fn run(workspace: &Workspace, input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
+pub fn run(
+    workspace: &Workspace,
+    store: bool,
+    input: impl Read,
+    mut output: impl Write,
+) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());
     };
-    let Some(stem) = segments::filter_stem(&env::current_exe()?) else {
+    let Some(stem) = segments::stem(&env::current_exe()?) else {
         return Ok(());
     };
-    if let Some(json) = wrap(&bytes, &stem) {
+    if let Some(json) = wrap(&bytes, &stem, store) {
         output.write_all(&json)?;
         output.flush()?;
         return Ok(());
@@ -211,7 +216,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    const STEM: &str = " | /opt/tessbit filter --mode ";
+    const STEM: &str = " | /opt/tessbit ";
     const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";
 
     fn parse(bytes: &[u8]) -> Option<BashOutput> {
@@ -361,7 +366,7 @@ mod tests {
     }
 
     fn wrapped(event: &Value) -> Option<Value> {
-        wrap(&serde_json::to_vec(event).unwrap(), STEM)
+        wrap(&serde_json::to_vec(event).unwrap(), STEM, false)
             .map(|json| serde_json::from_slice(&json).unwrap())
     }
 
@@ -453,24 +458,22 @@ mod tests {
             wrapped(&pre("cd /r && git status && git diff")).unwrap()["hookSpecificOutput"]["updatedInput"]
                 ["command"],
             format!(
-                "set -o pipefail; cd /r && git status 2>&1{STEM}git-status --pipeline && git diff 2>&1{STEM}diff --pipeline"
+                "set -o pipefail; cd /r && git status 2>&1{STEM}filter --mode git-status --pipeline && git diff 2>&1{STEM}filter --mode diff --pipeline"
             )
         );
         let mut input = event();
-        input["tool_input"]["command"] =
-            json!(format!("cd /r && git diff | head -9{STEM}diff --pipeline"));
+        input["tool_input"]["command"] = json!(format!(
+            "cd /r && git diff | head -9{STEM}summarize --store diff --pipeline"
+        ));
         assert!(parse(&serde_json::to_vec(&input).unwrap()).is_none());
     }
 
     #[test]
     fn the_binary_path_is_quoted_only_when_needed() {
+        assert_eq!(segments::stem(Path::new("/opt/tessbit")).unwrap(), STEM);
         assert_eq!(
-            segments::filter_stem(Path::new("/opt/tessbit")).unwrap(),
-            STEM
-        );
-        assert_eq!(
-            segments::filter_stem(Path::new("/a b/it's/tessbit")).unwrap(),
-            r" | '/a b/it'\''s/tessbit' filter --mode "
+            segments::stem(Path::new("/a b/it's/tessbit")).unwrap(),
+            r" | '/a b/it'\''s/tessbit' "
         );
     }
 }

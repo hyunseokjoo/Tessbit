@@ -1,7 +1,7 @@
 use super::Workspace;
 use crate::Result;
 use sha2::{Digest, Sha256};
-use sqlx_core::{query::query, row::Row};
+use sqlx_core::{connection::Connection, query::query, row::Row};
 use std::io::{Cursor, Read};
 
 const NOT_FOUND: &str = "stored original not found";
@@ -35,6 +35,33 @@ impl Workspace {
         let original_bytes: i64 = row.try_get("original_bytes").map_err(|_| INVALID)?;
         let sha256: Vec<u8> = row.try_get("sha256").map_err(|_| INVALID)?;
         restore(&compressed, original_bytes, &sha256)
+    }
+}
+
+impl Workspace {
+    pub async fn forget(&self, reference: &str) -> Result<()> {
+        if !valid_reference(reference) {
+            return Err("invalid original reference".into());
+        }
+        let Some(mut conn) = self.existing().await? else {
+            return Err(NOT_FOUND.into());
+        };
+        let mut tx = conn.begin().await?;
+        let removed = query(
+            "DELETE FROM stored_original
+             WHERE scope_id = ? AND reference >= ? AND reference < ? || 'g'",
+        )
+        .bind(self.scope_id())
+        .bind(reference)
+        .bind(reference)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        match removed {
+            0 => Err(NOT_FOUND.into()),
+            1 => Ok(tx.commit().await?),
+            _ => Err(AMBIGUOUS.into()),
+        }
     }
 }
 

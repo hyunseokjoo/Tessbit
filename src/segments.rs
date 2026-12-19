@@ -63,14 +63,11 @@ pub(crate) enum Agent {
     Codex,
 }
 
-pub(crate) fn filter_stem(exe: &std::path::Path) -> Option<String> {
-    Some(format!(
-        " | {} filter --mode ",
-        crate::hook_claude::shell_path(exe)?
-    ))
+pub(crate) fn stem(exe: &std::path::Path) -> Option<String> {
+    Some(format!(" | {} ", crate::hook_claude::shell_path(exe)?))
 }
 
-pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String> {
+pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent, store: bool) -> Option<String> {
     let lower = command.to_ascii_lowercase();
     if command.contains(stem.trim_start())
         || command.split('$').skip(1).any(|rest| {
@@ -104,11 +101,11 @@ pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String>
         let pipefail_ok = last_piped.is_none_or(|last| index > last);
         let mut pipefail_set = inserts.iter().any(|(_, text)| text == PIPEFAIL);
         for pipeline in list {
-            let Some(mode) = pipeline_mode(pipeline, single, agent) else {
+            let Some(wrap) = pipeline_wrap(pipeline, single, agent, store) else {
                 continue;
             };
             let last = pipeline.last()?;
-            let filter = format!("{stem}{} --pipeline", mode.name());
+            let filter = format!("{stem}{wrap} --pipeline");
             if pipeline.len() > 1 {
                 inserts.push((last.end, filter));
             } else if pipefail_ok {
@@ -139,7 +136,7 @@ pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String>
     (out.len() <= MAX_COMMAND).then_some(out)
 }
 
-fn pipeline_mode(pipeline: &[Stage], single: bool, agent: Agent) -> Option<Mode> {
+fn pipeline_wrap(pipeline: &[Stage], single: bool, agent: Agent, store: bool) -> Option<String> {
     let (first, rest) = pipeline.split_first()?;
     let (name, args) = program(&first.words)?;
     if SHELL_BUILTINS.contains(&name) {
@@ -160,11 +157,15 @@ fn pipeline_mode(pipeline: &[Stage], single: bool, agent: Agent) -> Option<Mode>
         }
     }
     let words: Vec<&str> = std::iter::once(name).chain(args.iter().copied()).collect();
-    mode(&words).or(match agent {
+    if store && let Some(kind) = summary(&words) {
+        return Some(format!("summarize --store {kind}"));
+    }
+    let mode = mode(&words).or(match agent {
         _ if !single => None,
         Agent::Claude => Some(Mode::Logs),
         Agent::Codex => (words == ["cargo", "test"]).then_some(Mode::Logs),
-    })
+    })?;
+    Some(format!("filter --mode {}", mode.name()))
 }
 
 fn line_count(tail: bool, args: &[&str]) -> bool {
@@ -212,23 +213,13 @@ pub(crate) fn mode(words: &[&str]) -> Option<Mode> {
         "ls" => Some(Mode::Paths),
         "wc" => Some(Mode::Wc),
         "git" => {
-            let mut args = args;
-            while let Some((first, rest)) = args.split_first().filter(|(f, _)| f.starts_with('-')) {
-                args = if matches!(*first, "-C" | "-c") {
-                    rest.get(1..)?
-                } else {
-                    rest
-                };
-            }
-            let (sub, rest) = args.split_first()?;
+            let (sub, rest) = git(args)?;
             let has = |prefix: &str| rest.iter().any(|a| a.starts_with(prefix));
-            match *sub {
+            match sub {
                 "grep" => search(rest),
                 "ls-files" => Some(Mode::Paths),
                 "diff" if has("--name-only") => Some(Mode::Paths),
-                "diff" if !has("--stat") && !has("--numstat") && !has("--name-status") => {
-                    Some(Mode::Diff)
-                }
+                "diff" if patch(rest) => Some(Mode::Diff),
                 "status" if !has("-s") && !has("--short") && !has("--porcelain") => {
                     Some(Mode::GitStatus)
                 }
@@ -238,6 +229,57 @@ pub(crate) fn mode(words: &[&str]) -> Option<Mode> {
         }
         _ => None,
     }
+}
+
+pub(crate) fn summary(words: &[&str]) -> Option<&'static str> {
+    let (program, args) = words.split_first()?;
+    let (program, args) = match program.rsplit('/').next()? {
+        "npx" => args.split_first()?,
+        _ => (program, args),
+    };
+    let sub = |index: usize, name: &str| args.get(index) == Some(&name);
+    Some(match program.rsplit('/').next()? {
+        "cargo" if sub(0, "test") => "cargo-test",
+        "cargo" if sub(0, "build") || sub(0, "check") || sub(0, "clippy") => "cargo-build",
+        "pytest" => "pytest",
+        "python" | "python3" if sub(0, "-m") && sub(1, "pytest") => "pytest",
+        "vitest" => "vitest",
+        "jest" => "jest",
+        "tsc" => "tsc",
+        "gh" if (sub(0, "pr") || sub(0, "issue")) && sub(1, "list") => "gh-list",
+        "git" => {
+            let (sub, rest) = git(args)?;
+            let has = |prefix: &str| rest.iter().any(|a| a.starts_with(prefix));
+            match sub {
+                "diff" if !has("--name-only") && patch(rest) => "diff",
+                "show" => "git-show",
+                "log" if !has("--oneline") && !has("--format") && !has("--pretty") => "git-log",
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn git<'a, 'b>(args: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
+    let mut args = args;
+    while let Some((first, rest)) = args.split_first().filter(|(f, _)| f.starts_with('-')) {
+        args = if matches!(*first, "-C" | "-c") {
+            rest.get(1..)?
+        } else {
+            rest
+        };
+    }
+    let (sub, rest) = args.split_first()?;
+    Some((sub, rest))
+}
+
+fn patch(args: &[&str]) -> bool {
+    !args.iter().any(|a| {
+        ["--stat", "--numstat", "--name-status"]
+            .iter()
+            .any(|p| a.starts_with(p))
+    })
 }
 
 fn short_flags<'a>(args: &'a [&str]) -> impl Iterator<Item = char> + 'a {
@@ -446,18 +488,22 @@ fn word(command: &str, start: usize, plain: &mut bool) -> Option<usize> {
 mod tests {
     use super::*;
 
-    const STEM: &str = " | /opt/tessbit filter --mode ";
+    const STEM: &str = " | /opt/tessbit ";
 
     fn claude(command: &str) -> Option<String> {
-        rewrite(command, STEM, Agent::Claude)
+        rewrite(command, STEM, Agent::Claude, false)
     }
 
     fn codex(command: &str) -> Option<String> {
-        rewrite(command, STEM, Agent::Codex)
+        rewrite(command, STEM, Agent::Codex, false)
     }
 
     fn f(mode: &str) -> String {
-        format!("{STEM}{mode} --pipeline")
+        format!("{STEM}filter --mode {mode} --pipeline")
+    }
+
+    fn s(kind: &str) -> String {
+        format!("{STEM}summarize --store {kind} --pipeline")
     }
 
     #[test]
@@ -631,6 +677,7 @@ mod tests {
             "command cd /tmp",
             "time cd /usr",
             &format!("grep x .{}", f("matches")),
+            &format!("git diff{}", s("diff")),
         ] {
             assert_eq!(claude(command), None, "{command:?}");
         }
@@ -713,6 +760,79 @@ mod tests {
             (&["cat", "a"], None),
         ] {
             assert_eq!(mode(words), expected, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn stored_summaries_replace_modes_only_when_storage_is_on() {
+        let stored = |command: &str, agent| rewrite(command, STEM, agent, true);
+        assert_eq!(
+            stored("cd /r && git status && git diff", Agent::Claude).unwrap(),
+            format!(
+                "set -o pipefail; cd /r && git status 2>&1{} && git diff 2>&1{}",
+                f("git-status"),
+                s("diff")
+            )
+        );
+        assert_eq!(
+            stored("git diff A B | head -150; cargo test", Agent::Claude).unwrap(),
+            format!(
+                "git diff A B | head -150{}; set -o pipefail; cargo test 2>&1{}",
+                s("diff"),
+                s("cargo-test")
+            )
+        );
+        assert_eq!(
+            stored("cat a; git log -5", Agent::Claude).unwrap(),
+            format!("cat a; set -o pipefail; git log -5 2>&1{}", s("git-log"))
+        );
+        assert_eq!(
+            stored("cat a; ls -la", Agent::Claude),
+            claude("cat a; ls -la")
+        );
+        assert_eq!(stored("git log --oneline; cat a", Agent::Claude), None);
+        assert_eq!(stored("git diff --stat; cat a", Agent::Claude), None);
+        assert_eq!(
+            stored("cargo test", Agent::Codex).unwrap(),
+            format!("set -o pipefail; cargo test{}", s("cargo-test"))
+        );
+        assert_eq!(
+            stored("cd /r && git diff HEAD", Agent::Codex).unwrap(),
+            format!("set -o pipefail; cd /r && git diff HEAD{}", s("diff"))
+        );
+        assert_eq!(stored("cargo test 2>&1", Agent::Codex), None);
+        assert_eq!(
+            claude("cd /r && git diff").unwrap(),
+            format!("set -o pipefail; cd /r && git diff 2>&1{}", f("diff"))
+        );
+    }
+
+    #[test]
+    fn summary_table() {
+        for (words, expected) in [
+            (&["git", "diff", "A", "B"][..], Some("diff")),
+            (&["git", "-C", "d", "show", "HEAD"], Some("git-show")),
+            (&["git", "log", "-3"], Some("git-log")),
+            (&["git", "log", "--format=%H"], None),
+            (&["git", "log", "--pretty=oneline"], None),
+            (&["git", "diff", "--name-only"], None),
+            (&["git", "diff", "--numstat"], None),
+            (&["git", "status"], None),
+            (&["cargo", "test", "-q"], Some("cargo-test")),
+            (&["cargo", "clippy"], Some("cargo-build")),
+            (&["cargo", "run"], None),
+            (&["pytest", "-q"], Some("pytest")),
+            (&["python3", "-m", "pytest"], Some("pytest")),
+            (&["python3", "-m", "http.server"], None),
+            (&["npx", "vitest", "run"], Some("vitest")),
+            (&["npx", "jest"], Some("jest")),
+            (&["/usr/local/bin/tsc", "--noEmit"], Some("tsc")),
+            (&["gh", "pr", "list"], Some("gh-list")),
+            (&["gh", "pr", "view", "1"], None),
+            (&["npx"], None),
+            (&["grep", "-rn", "x"], None),
+        ] {
+            assert_eq!(summary(words), expected, "{words:?}");
         }
     }
 
