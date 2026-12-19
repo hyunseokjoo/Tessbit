@@ -8,7 +8,6 @@ import tempfile
 
 from usage import ROOT, counter, profile
 
-# Label membership is fixed. No transcript text can become an argument.
 MODES = {
     "json": ("jq", "curl", "gh api"),
     "logs": ("cargo test", "npm test", "pytest", "vitest", "make"),
@@ -22,6 +21,7 @@ MODES = {
     "git-status": ("git status",),
     "git-log": ("git log",),
     "git-branch": ("git branch",),
+    "git-push": ("git push",),
     "wc": ("wc",),
 }
 

@@ -1,6 +1,7 @@
 mod diff;
 mod engine;
 mod git_branch;
+mod git_push;
 mod git_status;
 mod json;
 mod logs;
@@ -45,10 +46,11 @@ pub enum Mode {
     Wc,
     LsLong,
     GitBranch,
+    GitPush,
 }
 
 impl Mode {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Pass,
         Self::Logs,
         Self::Json,
@@ -60,6 +62,7 @@ impl Mode {
         Self::Wc,
         Self::LsLong,
         Self::GitBranch,
+        Self::GitPush,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -79,6 +82,7 @@ impl Mode {
             Self::Wc => "wc",
             Self::LsLong => "ls-long",
             Self::GitBranch => "git-branch",
+            Self::GitPush => "git-push",
         }
     }
 }
@@ -114,6 +118,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Wc => &[&wc::WcBit],
         Mode::LsLong => &[&ls_long::LsLongBit],
         Mode::GitBranch => &[&git_branch::GitBranchBit],
+        Mode::GitPush => &[&git_push::GitPushBit],
     }
 }
 
