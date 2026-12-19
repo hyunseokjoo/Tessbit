@@ -1,17 +1,3 @@
-//! Adjacent directory runs, with no filesystem access or path normalization.
-//!
-//! Wire format: `@paths/2`, then ` ROOT` when every path shares a directory
-//! prefix, then one line per run. A line whose first token ends in `/` is a
-//! directory (below ROOT) followed by the names in it; any other line lists
-//! paths below ROOT. Tokens are space-separated; a token with a space is
-//! wrapped in `"`. Inside a token, `{a..b}` counts up as in bash (zero-padded
-//! when an endpoint has a leading zero); a counted run keeps its first and
-//! last names literal. Quotes and braces are reserved, so inputs containing
-//! them pass through. The output ends with a newline only if the input did.
-//! Only LF-delimited, unquoted path lists are recognized. CRLF, control bytes,
-//! shell/listing punctuation, blank lines, directory entries, and mixed text
-//! pass through. All validation and token counting happen before returning data.
-
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -40,7 +26,6 @@ fn path_parts(line: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    // A long listing can still contain a slash in its filename column.
     let first = body.split_whitespace().next()?;
     if first.len() >= 10
         && matches!(
@@ -53,8 +38,6 @@ fn path_parts(line: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    // Root files (`Cargo.toml`) and `find` entries (`.`, `src`) have no
-    // directory; they stay literal lines and never start a block.
     let Some(slash) = body.rfind('/') else {
         return Some(("", body));
     };
@@ -65,12 +48,11 @@ fn path_parts(line: &str) -> Option<(&str, &str)> {
     Some((directory, name))
 }
 
-/// `dir/` of a path, or `""` at the root.
-fn directory(path: &str) -> &str {
+pub(super) fn directory(path: &str) -> &str {
     &path[..path.rfind('/').map_or(0, |slash| slash + 1)]
 }
 
-fn push_token(line: &mut String, token: &str) {
+pub(super) fn push_token(line: &mut String, token: &str) {
     if !line.is_empty() {
         line.push(' ');
     }
@@ -83,7 +65,6 @@ fn push_token(line: &mut String, token: &str) {
     }
 }
 
-/// `shortcut_07.rs` → ("shortcut_", 7, digits, ".rs"): the last digit group.
 fn counter(name: &str) -> Option<(&str, u64, &str, &str)> {
     let end = name.rfind(|c: char| c.is_ascii_digit())? + 1;
     let start = name[..end]
@@ -94,7 +75,6 @@ fn counter(name: &str) -> Option<(&str, u64, &str, &str)> {
     Some((&name[..start], value, digits, &name[end..]))
 }
 
-/// The digits bash prints for `value` in a run that started with `first`.
 fn render(value: u64, first: &str) -> String {
     if first.len() > 1 && first.starts_with('0') {
         format!("{value:0width$}", width = first.len())
@@ -103,9 +83,7 @@ fn render(value: u64, first: &str) -> String {
     }
 }
 
-/// Names in order; five or more that count up by one in their last digit
-/// group become `first prefix{a..b}suffix last`.
-fn push_names(line: &mut String, names: &[&str]) {
+pub(super) fn push_names(line: &mut String, names: &[&str]) {
     let mut start = 0;
     while start < names.len() {
         let mut end = start + 1;
@@ -151,7 +129,6 @@ pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
         return Cow::Borrowed(text.as_bytes());
     };
 
-    // The longest directory prefix every path shares.
     let mut root = directory(paths[0]);
     for path in &paths[1..] {
         let shared = root
@@ -254,7 +231,6 @@ mod tests {
             names(&["v098", "v099", "v100", "v101", "v102"]),
             "v098 v{099..101} v102"
         );
-        // A width change or a gap ends the run.
         assert_eq!(
             names(&["a8", "a9", "a010", "a11", "a12"]),
             "a8 a9 a010 a11 a12"

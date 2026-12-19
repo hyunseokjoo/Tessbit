@@ -110,7 +110,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Paths => &[&paths::PathsBit, &read_blocks::ReadBlocksBit],
         Mode::Diff => &[&diff::DiffBit],
         Mode::ReadBlocks => &[&read_blocks::ReadBlocksBit],
-        Mode::GitStatus => &[&git_status::GitStatusBit, &read_blocks::ReadBlocksBit],
+        Mode::GitStatus => &[&git_status::GitStatusBit],
         Mode::Wc => &[&wc::WcBit],
         Mode::LsLong => &[&ls_long::LsLongBit],
         Mode::GitBranch => &[&git_branch::GitBranchBit],
