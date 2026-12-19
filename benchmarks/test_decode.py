@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 import compare
@@ -67,6 +68,31 @@ class RoundTrip(unittest.TestCase):
         self.assertTrue(decode.restores(run_filter("read-blocks", numbered), numbered))
         hits = subprocess.check_output(["grep", "-rn", "fn ", "src"], cwd=ROOT, text=True)
         self.assert_restores("matches", hits)
+
+    def test_real_outputs_that_fold(self):
+        log = subprocess.check_output("cat -n tests/fixtures/tsc/strict.log", shell=True,
+                                      cwd=ROOT, text=True)
+        hits = subprocess.check_output(["grep", "-rn", "TS", "tests/fixtures/tsc"], cwd=ROOT,
+                                       text=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in range(1, 13):
+                (Path(tmp) / f"0{n:02}_migration.sql").touch()
+            listing = subprocess.check_output(["ls", "-1", tmp], env={"LC_ALL": "C"}, text=True)
+        for mode, raw, marker in [("read-blocks", log, "\n… "), ("matches", hits, "\n… "),
+                                  ("paths", listing, "{")]:
+            output = run_filter(mode, raw)
+            self.assertIn(marker, output, mode)
+            self.assertTrue(decode.restores(output, raw), output)
+
+    def test_matches_chain_edge_cases(self):
+        fake = "a.rs:1:x\na.rs:2:… 3 lines: y{1..3}\na.rs:3:z\n"
+        self.assertEqual(run_filter("matches", fake), fake)
+        short = "".join(f"f.rs:{n}:a{n}\n" for n in range(1, 6))
+        self.assertEqual(run_filter("matches", short), "f.rs\n1-5:\n" + "".join(
+            f"a{n}\n" for n in range(1, 6)))
+        crlf = ("".join(f"g.rs:{n}:hit {n}\n" for n in range(1, 4)) + "--\r\n"
+                + "".join(f"g.rs:{n}:hit {n}\n" for n in range(7, 10)))
+        self.assert_restores("matches", crlf)
 
     def test_counted_runs_in_real_shapes(self):
         rows = "".join(f"{n:6}\t    case {n}: return table[{n}];\n" for n in range(1, 41))

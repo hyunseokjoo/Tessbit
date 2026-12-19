@@ -112,7 +112,7 @@ def matches(text):
             i += len(bodies) + 1
             continue
         record = NUMBERED.fullmatch(line)
-        if line in ("--\n", "--"):
+        if line in ("--\n", "--\r\n", "--"):
             out.append(line)
         elif record and path is not None:
             out.append(f"{path}{record[2]}{line}")
