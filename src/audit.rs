@@ -115,7 +115,6 @@ struct Over {
 struct Tally {
     since: i64,
     seen: HashSet<String>,
-    seen_results: HashSet<String>,
     skipped: Skipped,
     usage: [u64; 5],
     prefix: u64,
@@ -132,6 +131,7 @@ struct Session<'a> {
     first: Option<u64>,
     last_at: Option<i64>,
     labels: HashMap<String, String>,
+    seen_results: HashSet<String>,
     results: Vec<(usize, u32, String, u64)>,
 }
 
@@ -145,6 +145,7 @@ impl<'a> Session<'a> {
             first: None,
             last_at: None,
             labels: HashMap::new(),
+            seen_results: HashSet::new(),
             results: Vec::new(),
         }
     }
@@ -184,7 +185,7 @@ impl<'a> Session<'a> {
     }
 
     fn result(&mut self, id: Option<&str>, text: &str) {
-        if id.is_some_and(|id| !self.tally.seen_results.insert(id.to_owned())) {
+        if id.is_some_and(|id| !self.seen_results.insert(id.to_owned())) {
             return;
         }
         let Ok(tokens) = check_token_spans(text, "").and_then(|()| count_tokens(text)) else {
@@ -340,12 +341,29 @@ fn seconds(timestamp: Option<&str>) -> Option<i64> {
     let field = |range: std::ops::Range<usize>| ts.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
     let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
+    let zone = &ts[19..];
+    let zone = zone.strip_prefix('.').map_or(zone, |fraction| {
+        fraction.trim_start_matches(|c: char| c.is_ascii_digit())
+    });
+    let offset = match *zone.as_bytes() {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2]
+            if [h1, h2, m1, m2].iter().all(u8::is_ascii_digit) =>
+        {
+            let digit = |b: u8| i64::from(b - b'0');
+            let minutes = (digit(h1) * 10 + digit(h2)) * 60 + digit(m1) * 10 + digit(m2);
+            if sign == b'-' { -minutes } else { minutes }
+        }
+        _ => return None,
+    };
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let yoe = year - era * 400;
     let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some((era * 146_097 + doe - 719_468) * 86_400 + hour * 3600 + minute * 60 + second)
+    Some(
+        (era * 146_097 + doe - 719_468) * 86_400 + hour * 3600 + minute * 60 + second - offset * 60,
+    )
 }
 
 fn words(command: &str) -> Option<Vec<Option<String>>> {
