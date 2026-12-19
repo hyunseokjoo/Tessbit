@@ -1,0 +1,83 @@
+PASS __tests__/tab24.test.js
+PASS __tests__/tab21.test.js
+FAIL __tests__/panel.test.js
+  ● panel › rejects missing key
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 401
+    Received: 403
+
+      2 | describe("panel", () => {
+      3 |   test("rejects missing key", () => {
+    > 4 |     expect(status()).toBe(401);
+        |                      ^
+      5 |   });
+      6 |   test("accepts key", () => {
+      7 |     expect(status("k")).toBe(200);
+
+      at Object.toBe (__tests__/panel.test.js:4:22)
+
+PASS __tests__/tab20.test.js
+PASS __tests__/tab17.test.js
+PASS __tests__/tab22.test.js
+PASS __tests__/tab19.test.js
+PASS __tests__/tab15.test.js
+PASS __tests__/skip.test.js
+  ● Console
+
+    console.warn
+      deprecated option used
+
+    > 1 | test("works", () => { console.warn("deprecated option used"); expect(1).toBe(1); });
+        |                               ^
+      2 | test.skip("later", () => {});
+      3 | test.todo("someday");
+      4 |
+
+      at Object.warn (__tests__/skip.test.js:1:31)
+
+PASS __tests__/tab13.test.js
+PASS __tests__/tab23.test.js
+PASS __tests__/tab18.test.js
+PASS __tests__/tab10.test.js
+PASS __tests__/tab14.test.js
+PASS __tests__/tab16.test.js
+PASS __tests__/tab12.test.js
+PASS __tests__/tab11.test.js
+PASS __tests__/tab8.test.js
+PASS __tests__/tab3.test.js
+PASS __tests__/tab6.test.js
+PASS __tests__/tab2.test.js
+PASS __tests__/tab1.test.js
+PASS __tests__/tab7.test.js
+PASS __tests__/tab5.test.js
+PASS __tests__/tab9.test.js
+PASS __tests__/tab4.test.js
+PASS __tests__/tab0.test.js
+
+Summary of all failing tests
+FAIL __tests__/panel.test.js
+  ● panel › rejects missing key
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 401
+    Received: 403
+
+      2 | describe("panel", () => {
+      3 |   test("rejects missing key", () => {
+    > 4 |     expect(status()).toBe(401);
+        |                      ^
+      5 |   });
+      6 |   test("accepts key", () => {
+      7 |     expect(status("k")).toBe(200);
+
+      at Object.toBe (__tests__/panel.test.js:4:22)
+
+
+Test Suites: 1 failed, 26 passed, 27 total
+Tests:       1 failed, 1 skipped, 1 todo, 52 passed, 55 total
+Snapshots:   0 total
+Time:        1.081 s
+Ran all test suites.
