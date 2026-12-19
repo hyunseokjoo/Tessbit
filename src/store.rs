@@ -41,8 +41,6 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/015_memory_delivery.sql"),
 ];
 
-/// Git detection spawns subprocesses, so ids are computed on first use.
-/// A no-op call (e.g. recording without a database) never pays for it.
 pub struct Workspace {
     cwd: PathBuf,
     worktree: OnceLock<Option<PathBuf>>,
@@ -80,13 +78,11 @@ impl Workspace {
         &self.project().0
     }
 
-    /// Project id and whether it is trustworthy enough to register.
     fn project(&self) -> &(String, bool) {
         self.project.get_or_init(|| {
             let scope_root = self.scope_root();
             let worktree = self.worktree.get().unwrap().as_deref();
             let common_dir = worktree.and_then(verified_common_dir);
-            // A broken Git marker must not pin legacy history to a directory fallback.
             let verified = common_dir.is_some()
                 || (worktree.is_none()
                     && !has_git_marker(&self.cwd)
@@ -107,8 +103,6 @@ impl Workspace {
         let conn = SqliteConnectOptions::new()
             .filename(&self.db)
             .foreign_keys(true)
-            // Concurrent hook processes share this file; a peer's commit on a slow
-            // disk can hold the lock well past a few hundred milliseconds.
             .busy_timeout(busy)
             .connect()
             .await?;
@@ -188,8 +182,6 @@ impl Workspace {
         self.existing_waiting(Duration::from_secs(5)).await
     }
 
-    /// Like `existing`, but every query on the connection, including the
-    /// version check, waits at most `busy` for another writer's lock.
     pub(crate) async fn existing_waiting(
         &self,
         busy: Duration,
@@ -231,7 +223,6 @@ fn hash_path(namespace: &[u8], path: &Path) -> String {
 
 fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut git = Command::new("git");
-    // Scope belongs to the directory, not a caller's Git environment overrides.
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             git.env_remove(name);
@@ -246,9 +237,6 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-/// The nearest ancestor holding `.git`, as `git rev-parse --show-cdup` would report it.
-/// Plain checkouts and linked worktrees are read from disk, because a git spawn costs
-/// more than the rest of a pass-through call; any other layout asks git.
 fn worktree_root(cwd: &Path) -> Option<PathBuf> {
     let (root, marker) = cwd.ancestors().find_map(|dir| {
         let marker = dir.join(".git");
@@ -258,17 +246,11 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
         }
     })?;
     match plain_git_dir(&marker) {
-        // Inside the repository's own .git directory Git reports no work tree.
         Some(git_dir) if !cwd.starts_with(&git_dir) => Some(root.to_path_buf()),
         _ => git_worktree_root(cwd),
     }
 }
 
-/// The git dir of an ordinary checkout or linked worktree marker, or `None` when its
-/// layout needs Git's own rules.
-// ponytail: config-driven layouts (core.worktree, core.bare, includes) are delegated to
-// git. The disk path does not apply safe.directory, so a repository owned by another
-// user resolves here where git would refuse it.
 fn plain_git_dir(marker: &Path) -> Option<PathBuf> {
     let kind = marker.symlink_metadata().ok()?.file_type();
     let git_dir = if kind.is_dir() {
@@ -292,8 +274,6 @@ fn plain_git_dir(marker: &Path) -> Option<PathBuf> {
     plain.then_some(git_dir)
 }
 
-/// Whether a config line can move the work tree away from the `.git` parent.
-/// Keys are matched by name, so branch names containing "worktree" stay plain.
 fn changes_layout(line: &str) -> bool {
     let line = line.trim().to_ascii_lowercase();
     if line.starts_with("[include") {
@@ -312,7 +292,6 @@ fn changes_layout(line: &str) -> bool {
 
 fn git_worktree_root(cwd: &Path) -> Option<PathBuf> {
     let output = git_output(cwd, &["rev-parse", "--is-inside-work-tree", "--show-cdup"])?;
-    // --show-cdup contains only ../ components, so no OS path decoding is needed.
     let mut lines = std::str::from_utf8(&output).ok()?.lines();
     if lines.next()? != "true" {
         return None;
@@ -451,7 +430,6 @@ mod tests {
         );
         fs::create_dir(root.join("linked/sub")).unwrap();
         git("bare.git", &["init", "--quiet", "--bare"]);
-        // Branch names containing "worktree" must not disable the disk path.
         git("main", &["branch", "my-worktree-branch"]);
         git(
             "main",
@@ -496,12 +474,24 @@ mod tests {
         ] {
             assert!(!changes_layout(line), "{line}");
         }
-        // A config-driven layout is delegated to git and still agrees.
         git("main", &["config", "core.bare", "true"]);
         assert!(plain_git_dir(&root.join("main/.git")).is_none());
         let cwd = root.join("main/sub");
         assert_eq!(worktree_root(&cwd), git_worktree_root(&cwd));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn read_backlink_accepts_64_kib_and_rejects_one_byte_more() {
+        let dir = std::env::temp_dir().join(format!("tessbit-backlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("gitdir");
+        fs::write(&path, vec![b'x'; 64 * 1024]).unwrap();
+        assert_eq!(read_backlink(&path).map(|b| b.len()), Some(64 * 1024));
+        fs::write(&path, vec![b'x'; 64 * 1024 + 1]).unwrap();
+        assert_eq!(read_backlink(&path), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -527,7 +517,6 @@ mod tests {
         });
     }
 
-    /// A v3 database holding two identical filter calls and one usage row.
     async fn v3_home(name: &str) -> (PathBuf, Workspace, SqliteConnection) {
         let home = std::env::temp_dir().join(format!("tessbit-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
@@ -592,7 +581,6 @@ mod tests {
             ws.init().await.unwrap();
             assert_eq!(snapshot(&mut conn).await, first);
 
-            // New calls never reuse an ID, even after the newest call is gone.
             let max = *first.0.last().unwrap();
             query("DELETE FROM filter_event WHERE id = ?")
                 .bind(max)
@@ -635,7 +623,6 @@ mod tests {
                 .bind(tokens.map(|t| t.1))
                 .bind(unmeasured.map(str::to_owned))
             };
-            // Half-measured rows are not a valid state.
             assert!(
                 link(ws.scope_id(), None, None)
                     .execute(&mut conn)
@@ -664,7 +651,6 @@ mod tests {
                     .await
                     .is_err()
             );
-            // A counting failure is stored without tokenizer metadata or counts.
             query(
                 "INSERT INTO token_measurement(scope_id, call_id, unmeasured)
                  SELECT ?, max(id), 'tokenizer unavailable' FROM filter_event",
