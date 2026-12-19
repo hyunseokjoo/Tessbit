@@ -20,6 +20,9 @@ Measured with `python3 -B benchmarks/compare.py --runs 21` against rtk 1.4.0, wi
 | develop | Credited saved | Raw saved | Real-usage weighted | Kept | p50 ms | p95 ms | p50 ms, initialized git repo (`unknown` control only) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `2d49085` | **6,316 / 450** | 6,316 / 5,381 | pending #238 | 90/90 · 76/90 | 11.54 / 5.07 | 13.26 / 7.37 | 3.53 / 5.03 |
+| `9e91f3c` + #216 (TB-128) | **7,310 / 450** | 7,310 / 5,381 | pending #238 | 90/90 · 76/90 | 12.55 / 5.55 | 16.14 / 9.25 | 4.39 / 6.24 |
+
+The #216 row changes only git: credited and raw 1,064 → 1,089 against rtk's 33 and 892, with 16/16 facts kept. Develop `9e91f3c` (after #255's scoring change) measured 7,285 / 450 in the same session, with no other build running.
 
 The real-usage-weighted column waits for the weights and formula in #238. No weights are assumed here.
 
