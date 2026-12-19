@@ -348,7 +348,7 @@ mod tests {
                 .fetch_one(&mut conn)
                 .await
                 .unwrap();
-            assert_eq!(version, 13);
+            assert_eq!(version, 14);
             let session: (i64, String, String, String) = sqlx_core::query_as::query_as(
                 "SELECT id, scope_id, agent, external_id FROM local_session",
             )

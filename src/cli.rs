@@ -19,6 +19,8 @@ pub enum Command {
     Bit { name: String, enabled: bool },
     MemorySearch(String),
     MemorySwitch(String),
+    MemoryPin(i64),
+    MemoryUnpin,
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
@@ -62,6 +64,10 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Run(program.clone(), args.to_vec()))
         }
         [arg, id] if arg == "recall" => Ok(Command::Recall(id.to_str().ok_or(())?.to_owned())),
+        [arg, sub, id] if arg == "memory" && sub == "pin" => Ok(Command::MemoryPin(
+            id.to_str().ok_or(())?.parse().map_err(|_| ())?,
+        )),
+        [arg, sub] if arg == "memory" && sub == "unpin" => Ok(Command::MemoryUnpin),
         [arg, sub, name] if arg == "memory" && sub == "switch" => {
             Ok(Command::MemorySwitch(name.to_str().ok_or(())?.to_owned()))
         }

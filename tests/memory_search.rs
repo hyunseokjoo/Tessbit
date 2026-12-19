@@ -315,3 +315,76 @@ fn switch_is_per_worktree_keeps_notes_and_rejects_bad_names() {
     block_on(main.switch_space("default")).unwrap();
     assert_eq!(home.search("main", "note"), [before]);
 }
+
+#[test]
+fn pin_is_shared_by_space_and_status_shows_only_the_id() {
+    let home = Home::new();
+    let status = |dir| {
+        let out = home.tessbit(dir, &["status"], "");
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        text.lines()
+            .filter(|line| line.starts_with("Memory space:") || line.starts_with("Pinned note:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(status("main"), "Memory space: default\nPinned note: none");
+    let first = home.add("main", "first secret body");
+    let second = home.add("main", "second secret body");
+    let foreign = home.add("other", "other project note");
+    let pin = |id: i64| home.tessbit("main", &["memory", "pin", &id.to_string()], "");
+
+    for id in [first, second, second] {
+        assert!(pin(id).status.success());
+    }
+    let pinned = format!("Memory space: default\nPinned note: {second}");
+    assert_eq!(status("main"), pinned);
+    assert_eq!(status("linked"), pinned);
+
+    // Unknown IDs and notes of another project or space keep the current pin.
+    block_on(home.workspace("main").switch_space("side")).unwrap();
+    let side = home.add("main", "side note");
+    block_on(home.workspace("main").switch_space("default")).unwrap();
+    for bad in [foreign, side, 999_999] {
+        let out = pin(bad);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+    }
+    assert!(
+        !home
+            .tessbit("main", &["memory", "pin", "abc"], "")
+            .status
+            .success()
+    );
+    assert_eq!(status("main"), pinned);
+
+    // Another space shows only its own pin.
+    block_on(home.workspace("main").switch_space("side")).unwrap();
+    assert_eq!(status("main"), "Memory space: side\nPinned note: none");
+    assert_eq!(status("linked"), pinned);
+}
+
+#[test]
+fn unpin_clears_only_the_selected_space_and_is_repeatable() {
+    let home = Home::new();
+    let ws = |dir| home.workspace(dir);
+    let kept = home.add("main", "kept default note");
+    let other = home.add("other", "other project pin");
+    block_on(ws("other").pin_note(other)).unwrap();
+    block_on(ws("main").switch_space("side")).unwrap();
+    let side = home.add("main", "side pinned note");
+    block_on(ws("main").pin_note(side)).unwrap();
+    block_on(ws("main").switch_space("default")).unwrap();
+    block_on(ws("main").pin_note(kept)).unwrap();
+
+    for _ in 0..2 {
+        let out = home.tessbit("linked", &["memory", "unpin"], "");
+        assert!(out.status.success(), "{out:?}");
+    }
+    let selection = |dir| block_on(ws(dir).memory_selection()).unwrap().unwrap();
+    assert_eq!(selection("main"), ("default".to_owned(), None));
+    assert_eq!(selection("other"), ("default".to_owned(), Some(other)));
+    assert_eq!(home.search("main", "kept"), [kept]);
+    block_on(ws("main").switch_space("side")).unwrap();
+    assert_eq!(selection("main"), ("side".to_owned(), Some(side)));
+    assert_eq!(selection("linked"), ("default".to_owned(), None));
+}

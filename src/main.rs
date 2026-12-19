@@ -185,6 +185,14 @@ fn run(command: Command) -> Result<u8> {
             block_on(workspace()?.switch_space(&name))?;
             writeln!(out, "Memory space: {name}")?;
         }
+        Command::MemoryPin(id) => {
+            block_on(workspace()?.pin_note(id))?;
+            writeln!(out, "Pinned note: {id}")?;
+        }
+        Command::MemoryUnpin => {
+            block_on(workspace()?.unpin_note())?;
+            writeln!(out, "Pinned note: none")?;
+        }
         Command::Status => {
             let ws = workspace()?;
             writeln!(
@@ -193,6 +201,10 @@ fn run(command: Command) -> Result<u8> {
                 ws.scope_id(),
                 block_on(ws.initialized())?
             )?;
+            if let Some((space, pin)) = block_on(ws.memory_selection())? {
+                let pin = pin.map_or("none".to_owned(), |id| id.to_string());
+                writeln!(out, "Memory space: {space}\nPinned note: {pin}")?;
+            }
         }
     }
     out.flush()?;
@@ -202,7 +214,7 @@ fn run(command: Command) -> Result<u8> {
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff|read-blocks|git-status] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode pass|logs|json|matches|paths|diff|read-blocks|git-status] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
