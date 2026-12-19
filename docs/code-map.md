@@ -1,0 +1,55 @@
+# Tessbit code map: where things live
+
+Every command starts in `src/main.rs`: `cli::parse` turns the arguments into a
+`cli::Command`, and `run` in `main.rs` dispatches it. `run`, `hook`, `summarize`,
+`gateway` and `init/detach --agent` go to their own module below. `init`, `status`,
+`stats`, `usage import`, `recall`, `bit` and `memory …` are a few lines in `run`
+that call `Workspace` methods in `store/`.
+The library crate (`src/lib.rs`) holds what commands share: filters, the
+workspace database, token counting, and stats types.
+
+## Source (`src/`)
+
+| Path | Responsibility | Entry point |
+|------|----------------|-------------|
+| `main.rs` | Binary: command dispatch, `stats --json` shape | `main`, `run(Command)` |
+| `cli.rs` | Argument parsing into `Command` | `cli::parse` |
+| `lib.rs` | Public library API (re-exports) | — |
+| `bits/` | Generic line filters ("Bits") used by `tessbit filter --mode <mode>` | `Mode::ALL`, `bits::filter` |
+| `bits/mod.rs` | `Mode` registry, `Bit` trait, `OutputGuard` | `Mode::ALL`, `Mode::parse` |
+| `bits/engine.rs` | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
+| `bits/spool.rs` | Bounded temporary storage for large input | — |
+| `bits/<name>.rs` | One filter each: `diff`, `git_branch`, `git_status`, `json`, `logs` (+ `logs/large.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
+| `bit_policy.rs` | Per-scope on/off switch for each Bit (`tessbit bit`) | `BitPolicy::filter_with` |
+| `summarize/` | Per-tool summarizers for `tessbit summarize <kind> --keep <file>` | `summarize::run` |
+| `summarize/<tool>.rs` | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
+| `run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
+| `pipeline.rs` | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
+| `hook_claude.rs` | `tessbit hook claude`: Claude Code Bash hook adapter | `hook_claude::run` |
+| `hook_codex.rs` | `tessbit hook codex`: Codex PreToolUse adapter | `hook_codex::run` |
+| `agent.rs` | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `agent::register`, `agent::detach` |
+| `gateway.rs` | `tessbit gateway`: loopback HTTP proxy to one model provider | `gateway::run` |
+| `gateway/transport.rs` | Upstream HTTPS client | `Transport::exchange` |
+| `gateway/sse.rs` | Watches relayed SSE for first output text | `FirstText::feed` |
+| `gateway/tls_tests.rs` | TLS tests for `transport.rs` (test-only) | — |
+| `store.rs` | `Workspace`: SQLite path, migrations, scope/project ids | `Workspace::new`, `init` |
+| `store/*.rs` | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `recall` (`recall`), `sessions` | `impl Workspace` methods |
+| `store/NNN_*.sql` | Schema migrations, applied in number order | — |
+| `tokens.rs` | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
+| `metrics.rs` | Stats and usage report types | `Report` |
+| `display.rs` | Text rendering of `tessbit stats` | `display::stats` |
+
+## Outside `src/`
+
+| Path | Responsibility |
+|------|----------------|
+| `tests/` | Integration tests, one file per feature (`summary_*.rs` for summarizers, filter names for Bits) |
+| `tests/common/` | Shared test helpers |
+| `tests/gateway/`, `tests/fixtures/` | Gateway sub-tests and recorded tool output |
+| `benches/filters.rs` | `cargo bench` throughput for filters |
+| `benchmarks/` | Token comparison against rtk (`compare.py`, `corpus.py`, `RESULTS.md`) |
+| `examples/` | Offline filter and task-cost evaluations |
+| `assets/` | Embedded tokenizer ranks |
+| `npm/`, `pyproject.toml`, `scripts/` | npm and Python wheel packaging |
+| `.github/workflows/ci.yml` | CI checks |
+| `docs/` | This map, [Gateway](GATEWAY.md), [stats JSON](stats-json.md) |

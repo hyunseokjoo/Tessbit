@@ -43,6 +43,9 @@ See [issues](https://github.com/hyunseokjoo/Tessbit/issues) for planned integrat
 
 ## Development
 
+See [docs/code-map.md](docs/code-map.md) for where each
+command and module lives, and [docs/GATEWAY.md](docs/GATEWAY.md) for the Gateway.
+
 Use [rustup](https://rustup.rs/) to install the stable toolchain declared in
 `rust-toolchain.toml`, including rust-analyzer, Clippy, and rustfmt.
 
