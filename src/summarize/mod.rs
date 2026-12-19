@@ -2,6 +2,7 @@
 mod cargo;
 mod gh;
 mod git_log;
+mod git_show;
 mod jest;
 mod json;
 mod logs;
@@ -29,6 +30,7 @@ pub enum Kind {
     Tsc,
     GhList,
     GitLog,
+    GitShow,
     Jest,
 }
 
@@ -45,6 +47,7 @@ impl Kind {
             "tsc" => Some(Self::Tsc),
             "gh-list" => Some(Self::GhList),
             "git-log" => Some(Self::GitLog),
+            "git-show" => Some(Self::GitShow),
             "jest" => Some(Self::Jest),
             _ => None,
         }
@@ -62,6 +65,7 @@ impl Kind {
             Self::Tsc => tsc::summarize(text),
             Self::GhList => gh::summarize(text),
             Self::GitLog => git_log::summarize(text),
+            Self::GitShow => git_show::summarize(text),
             Self::Jest => jest::summarize(text),
         }
     }
