@@ -133,28 +133,24 @@ fn write_refs(text: &str, out: &mut dyn Write) -> io::Result<()> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let excluded = excluded(&lines);
     let mut folded = vec![false; lines.len()];
-    let mut first = HashMap::new();
+    let mut shown: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut i = 0;
     while i < lines.len() {
-        let start = i;
-        let quote = quote(lines[start]);
-        let earlier = *first.entry(quote).or_insert(start);
-        i += 1;
-        if earlier == start || excluded[start] || quote.chars().count() < 8 {
-            out.write_all(lines[start].as_bytes())?;
-            continue;
-        }
-        let len = (0..)
-            .take_while(|&k| {
-                earlier + k < start
-                    && start + k < lines.len()
-                    && lines[earlier + k] == lines[start + k]
-                    && !excluded[earlier + k]
-                    && !excluded[start + k]
-                    && !folded[earlier + k]
-            })
-            .count();
-        let segment = &lines[start..start + len];
+        let quote = quote(lines[i]);
+        let len = match shown.get(quote) {
+            Some(&(earlier, 1)) if quote.chars().count() >= 8 => (0..)
+                .take_while(|&k| {
+                    earlier + k < i
+                        && i + k < lines.len()
+                        && lines[earlier + k] == lines[i + k]
+                        && !excluded[earlier + k]
+                        && !excluded[i + k]
+                        && !folded[earlier + k]
+                })
+                .count(),
+            _ => 0,
+        };
+        let segment = &lines[i..i + len];
         if len >= 6
             && segment
                 .iter()
@@ -164,15 +160,14 @@ fn write_refs(text: &str, out: &mut dyn Write) -> io::Result<()> {
                 >= 120
         {
             let ending = split_line(segment[len - 1]).1;
-            let reference = format!("… {len}{MARK}{quote}{ending}");
-            if reference.len() < segment.concat().len() {
-                out.write_all(reference.as_bytes())?;
-                folded[start..start + len].fill(true);
-                i = start + len;
-                continue;
-            }
+            write!(out, "… {len}{MARK}{quote}{ending}")?;
+            folded[i..i + len].fill(true);
+            i += len;
+            continue;
         }
-        out.write_all(lines[start].as_bytes())?;
+        shown.entry(quote).or_insert((i, 0)).1 += 1;
+        out.write_all(lines[i].as_bytes())?;
+        i += 1;
     }
     Ok(())
 }
@@ -189,18 +184,25 @@ mod tests {
     }
 
     fn restore(output: &str) -> String {
+        let mut shown: Vec<&str> = vec![];
         let mut lines: Vec<&str> = vec![];
         for line in output.split_inclusive('\n') {
-            match split_line(line)
-                .0
+            let body = line.trim_end_matches(['\r', '\n']);
+            match body
                 .strip_prefix("… ")
-                .and_then(|rest| rest.split_once(MARK))
+                .and_then(|rest| rest.split_once(" lines repeat from: "))
             {
                 Some((count, quoted)) => {
-                    let at = lines.iter().position(|l| quote(l) == quoted).unwrap();
-                    lines.extend_from_within(at..at + count.parse::<usize>().unwrap());
+                    let at: Vec<usize> = (0..shown.len())
+                        .filter(|&k| shown[k].trim().chars().take(60).eq(quoted.chars()))
+                        .collect();
+                    assert_eq!(at.len(), 1, "{quoted:?} must name one earlier line");
+                    lines.extend(&shown[at[0]..at[0] + count.parse::<usize>().unwrap()]);
                 }
-                None => lines.push(line),
+                None => {
+                    shown.push(line);
+                    lines.push(line);
+                }
             }
         }
         lines.concat()
@@ -222,7 +224,7 @@ mod tests {
         assert_eq!(
             output,
             format!(
-                "== member alpha\n{error}finished alpha\n== member beta\n… 8{MARK}error line 0: could not resolve the workspace member\nfinished beta\n== member gamma\n… 8{MARK}error line 0: could not resolve the workspace member\n"
+                "== member alpha\n{error}finished alpha\n== member beta\n… 8 lines repeat from: error line 0: could not resolve the workspace member\nfinished beta\n== member gamma\n… 8 lines repeat from: error line 0: could not resolve the workspace member\n"
             )
         );
         assert_eq!(restore(&output), input);
@@ -261,6 +263,7 @@ mod tests {
     #[test]
     fn ineligible_segments_stay_unchanged() {
         let six = block("error", 6);
+        let first = six.lines().next().unwrap();
         let long = "a line that is long enough to count as text\n";
         let cycle = "first cycle line with enough text\nsecond cycle line with enough text\nthird cycle line with enough text\n".repeat(3);
         let diff = "diff --git a/f b/f\n@@ -1,8 +1,8 @@\n".to_string() + &block(" ctx", 8);
@@ -271,7 +274,9 @@ mod tests {
             .map(|i| format!("src/some/long/directory/file_{i}.rs\n"))
             .collect();
         for input in [
-            format!("{}\n{six}x\n{six}", six.lines().next().unwrap()),
+            format!("{first}\nx\n{six}y\n{six}"),
+            format!("{six}x\n{first}\ny\n{six}"),
+            format!("{}x\n{}", rows(6, 19), rows(6, 19)),
             format!("{}x\n{}", block("error", 5), block("error", 5)),
             format!("{}x\n{}", "   \n".repeat(6), "   \n".repeat(6)),
             format!("short\n{}x\nshort\n{}", block("e", 5), block("e", 5)),
@@ -280,12 +285,38 @@ mod tests {
             format!("{diff}x\n{diff}"),
             format!("{grep}x\n{grep}"),
             format!("{paths}x\n{paths}"),
-            format!("{six}… 6{MARK}x\n{six}"),
+            format!("{six}… 6 lines repeat from: x\n{six}"),
         ] {
             let mut runs = vec![];
             write_runs(&input, &mut runs).unwrap();
             assert_eq!(logs(&input).as_bytes(), runs, "{input:?}");
         }
+    }
+
+    fn rows(count: usize, width: usize) -> String {
+        (0..count)
+            .map(|i| format!("{i}{}\n", "r".repeat(width - 1)))
+            .collect()
+    }
+
+    #[test]
+    fn quote_is_trimmed_to_sixty_characters_and_text_starts_at_120() {
+        let line = format!("  \t{} tail that is cut off  \n", "é".repeat(58) + "ab");
+        let block = format!("{line}{}", block("rest", 5));
+        let input = format!("{block}x\n{block}");
+        let output = logs(&input);
+        let quote = "é".repeat(58) + "ab";
+        assert_eq!(
+            output,
+            format!("{block}x\n… 6 lines repeat from: {quote}\n")
+        );
+        assert_eq!(restore(&output), input);
+        let exact = rows(6, 20);
+        let output = logs(&format!("{exact}x\n{exact}"));
+        assert_eq!(
+            output,
+            format!("{exact}x\n… 6 lines repeat from: 0rrrrrrrrrrrrrrrrrrr\n")
+        );
     }
 
     #[test]
@@ -294,8 +325,8 @@ mod tests {
         let a = block("a", 6);
         let input = format!("{c}{a}{a}{c}{a}{a}");
         let output = logs(&input);
-        let to_a = format!("… 6{MARK}a line 0: could not resolve the workspace member\n");
-        let to_c = format!("… 12{MARK}c line 0: could not resolve the workspace member\n");
+        let to_a = "… 6 lines repeat from: a line 0: could not resolve the workspace member\n";
+        let to_c = "… 12 lines repeat from: c line 0: could not resolve the workspace member\n";
         assert_eq!(output, format!("{c}{a}{to_a}{to_c}{to_a}"));
         assert_eq!(restore(&output), input);
     }

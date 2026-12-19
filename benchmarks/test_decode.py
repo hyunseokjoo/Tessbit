@@ -94,6 +94,13 @@ class RoundTrip(unittest.TestCase):
                 + "".join(f"g.rs:{n}:hit {n}\n" for n in range(7, 10)))
         self.assert_restores("matches", crlf)
 
+    def test_repeated_blocks(self):
+        block = "".join(f"error {n}: could not resolve the workspace member\n" for n in range(8))
+        raw = f"== alpha\n{block}== beta\n{block}"
+        output = run_filter("logs", raw)
+        self.assertIn("… 8 lines repeat from: error 0:", output)
+        self.assertTrue(decode.restores(output, raw), output)
+
     def test_counted_runs_in_real_shapes(self):
         rows = "".join(f"{n:6}\t    case {n}: return table[{n}];\n" for n in range(1, 41))
         self.assert_restores("read-blocks", rows)

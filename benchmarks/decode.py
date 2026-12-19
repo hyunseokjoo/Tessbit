@@ -4,6 +4,7 @@ MARKER = re.compile(r"… ([0-9]+) lines: (.*\n?)", re.S)
 BRACE = re.compile(r"\{([0-9]+)\.\.([0-9]+)\}")
 RANGE = re.compile(r"([0-9]+)-([0-9]+)([:-])\n")
 NUMBERED = re.compile(r"([0-9]+)([:-])(.*)", re.S)
+REPEAT = re.compile(r"… ([0-9]+) lines repeat from: (.*?)\r?\n?")
 
 
 def lines(text):
@@ -126,12 +127,27 @@ def matches(text):
     return "".join(out)
 
 
+def repeats(text):
+    shown, out = [], []
+    for line in lines(text):
+        found = REPEAT.fullmatch(line)
+        if not found:
+            shown.append(line)
+            out.append(line)
+            continue
+        at = [i for i, row in enumerate(shown) if row.strip()[:60] == found[2]]
+        if len(at) != 1:
+            return None
+        out += shown[at[0]:at[0] + int(found[1])]
+    return "".join(out)
+
+
 def candidates(text):
     blocks = read_blocks(text)
     if blocks is None:
         return []
     found = [blocks]
-    for decoder in (paths, matches):
+    for decoder in (paths, matches, repeats):
         decoded = decoder(blocks)
         if decoded is not None:
             found.append(decoded)
