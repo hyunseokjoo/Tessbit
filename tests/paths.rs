@@ -1,4 +1,3 @@
-//! The independent decoder is deliberately separate from the encoder.
 mod common;
 use tessbit::count_tokens;
 
@@ -9,7 +8,6 @@ fn compact(input: &str) -> Vec<u8> {
 }
 
 fn restore(encoded: &[u8]) -> Vec<u8> {
-    // Paths mode runs read-blocks after path factoring; undo that first.
     let text = common::expand(std::str::from_utf8(encoded).unwrap());
     let (header, body) = text.split_once('\n').unwrap();
     let root = common::tokens(header.strip_prefix("@paths/2").unwrap().trim_start())
@@ -52,8 +50,6 @@ fn round_trip(input: &str) -> String {
 
 #[test]
 fn paths_find_40_complete_round_trip_and_o200k_measurement() {
-    // Exact synthetic find case in #93 benchmarks/corpus.py, without loading
-    // any other corpus or user material. Never skip a path for token savings.
     let parent = "packages/editor/src/preferences/panels/";
     let input = (0..40)
         .map(|n| format!("{parent}shortcut_{n:02}.rs\n"))
@@ -194,8 +190,6 @@ fn paths_root_and_dot_segments_are_literal() {
     assert!(output.contains("editor/../preferences/./ first.rs second.rs"));
 }
 
-// Real repository listings: root files and `find` directory entries have no
-// slash. They stay literal; the directory runs between them still group.
 #[test]
 fn paths_real_listings_with_root_files_and_directory_entries() {
     let ls_files = ".github/workflows/ci.yml\n.gitignore\nCargo.lock\nCargo.toml\nGATEWAY.md\nREADME.md\n\

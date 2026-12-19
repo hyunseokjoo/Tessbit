@@ -1,16 +1,3 @@
-//! Default (long, English) `git status` printed the way `git status -sb` does.
-//!
-//! `On branch X` and its tracking sentence become `## X...origin/X [ahead 1]`.
-//! Each entry becomes `XY path`: a staged change fills X, an unstaged change
-//! fills Y, and untracked files are `??`. A file changed in both areas keeps
-//! two lines. Adjacent entries with the same code in one directory share a
-//! line, `XY dir/ name name`, as in `filter --mode paths` (a path or name
-//! with a space is quoted, counted runs become `first p{a..b}s last`). The
-//! fixed `(use "git ...")` hints, blank lines and the `no changes added` /
-//! `nothing added` footers are dropped. Conflicts, renames, copies, short or
-//! `-z` formats, `--column` layout, submodule `(new commits)` suffixes, other
-//! locales, quotes or braces in paths, and any unknown line pass through.
-
 use super::paths::{directory, push_names, push_token};
 use std::io::{self, Write};
 use std::iter::Peekable;
@@ -35,16 +22,13 @@ const STATUSES: [(&str, char); 4] = [
     ("typechange: ", 'T'),
 ];
 
-/// Lines kept as they are.
 const LITERAL: [&str; 3] = ["HEAD detached ", "No commits yet", "nothing to commit"];
 
-/// Footers that only repeat what the entries already show.
 const DROPPED: [&str; 2] = [
     "no changes added to commit",
     "nothing added to commit but untracked files present",
 ];
 
-/// `## X...U [ahead 1, behind 2]` from the branch line and its tracking text.
 fn branch(name: &str, lines: &mut Peekable<Lines>) -> Option<String> {
     let mut header = format!("## {name}");
     let Some(tracking) = lines.next_if(|line| line.starts_with("Your branch ")) else {
@@ -78,7 +62,6 @@ fn branch(name: &str, lines: &mut Peekable<Lines>) -> Option<String> {
     Some(header)
 }
 
-/// `(XY, path)` for one entry line; `section` is `_ `, ` _` or `??`.
 fn entry<'a>(line: &'a str, section: &str) -> Option<(String, &'a str)> {
     let rest = line.strip_prefix('\t')?;
     let (code, path) = if section == "??" {
@@ -90,9 +73,6 @@ fn entry<'a>(line: &'a str, section: &str) -> Option<(String, &'a str)> {
             &rest[word.len()..],
         )
     };
-    // A submodule's `sm (new commits)` suffix looks like part of the path, and
-    // `--column` layout puts several untracked names on one line, sometimes
-    // one space apart.
     if path.is_empty()
         || path.starts_with(' ')
         || path.ends_with(')')
@@ -137,7 +117,6 @@ fn compact(text: &str) -> Option<String> {
     Some(out.join("\n") + "\n")
 }
 
-/// One line per run of adjacent entries with the same code and directory.
 fn flush(out: &mut Vec<String>, entries: &mut Vec<(String, &str)>) {
     let mut start = 0;
     while start < entries.len() {

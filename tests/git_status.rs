@@ -15,7 +15,6 @@ const WORDS: [(&str, char); 4] = [
     ("typechange", 'T'),
 ];
 
-/// (area, status word, path) for every entry of long-format input.
 fn original(input: &str) -> Vec<(String, String, String)> {
     let mut area = "";
     let mut entries = Vec::new();
@@ -38,8 +37,6 @@ fn original(input: &str) -> Vec<(String, String, String)> {
     entries
 }
 
-/// Independent decoder: `XY path` or `XY dir/ name name` lines back to
-/// (area, status word, path). Returns the `##` header too.
 fn restore(output: &str) -> (String, Vec<(String, String, String)>) {
     let mut header = String::new();
     let mut entries = Vec::new();
@@ -190,36 +187,28 @@ fn tracking_sentences_become_the_short_header() {
 fn unsupported_status_shapes_pass_through() {
     let entries = "\tmodified:   src/a.rs\n\tmodified:   src/b.rs\n";
     for input in [
-        // conflicts and renames
         format!("On branch x\nUnmerged paths:\n\tboth modified:   src/a.rs\n{entries}"),
         format!(
             "On branch x\nChanges to be committed:\n\trenamed:    src/a.rs -> src/c.rs\n{entries}"
         ),
-        // short, porcelain and -z formats
         " M src/a.rs\n M src/b.rs\n?? src/c.rs\n".to_owned(),
         "## develop\n M src/a.rs\0 M src/b.rs\0".to_owned(),
-        // another locale
         format!("현재 브랜치 develop\n커밋하도록 정하지 않은 변경 사항:\n{entries}"),
-        // unknown tracking sentence
         format!(
             "On branch x\nYour branch is somewhere else.\nChanges not staged for commit:\n{entries}"
         ),
-        // quoted and brace paths
         format!(
             "On branch x\nChanges not staged for commit:\n{entries}\tmodified:   \"src/\\tab.rs\"\n"
         ),
         format!(
             "On branch x\nChanges not staged for commit:\n\tmodified:   src/{{a}}.rs\n{entries}"
         ),
-        // submodule suffixes and --column layout
         format!(
             "On branch x\nChanges not staged for commit:\n{entries}\tmodified:   sm (new commits)\n"
         ),
         "On branch x\nUntracked files:\n\taa  bb  gen/new\n".to_owned(),
         "On branch x\nUntracked files:\n\taa bb\n".to_owned(),
-        // a parenthesized line that is not a git hint
         format!("On branch x\nChanges not staged for commit:\n  (note)\n{entries}"),
-        // entries outside a section, CRLF, no final newline
         format!("On branch x\n{entries}"),
         format!("On branch x\r\nChanges not staged for commit:\r\n{entries}"),
         format!(

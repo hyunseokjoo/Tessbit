@@ -1,7 +1,3 @@
-//! Helpers shared by integration tests.
-
-/// Independent decoder: expands every `… N lines: ` marker the way bash
-/// expands `{a..b}` (zero-padded when an endpoint has a leading zero).
 pub fn expand(output: &str) -> String {
     let mut restored = String::new();
     for line in output.split_inclusive('\n') {
@@ -52,7 +48,6 @@ pub fn expand(output: &str) -> String {
     restored
 }
 
-/// Space-separated tokens; `"..."` holds a token with spaces.
 #[allow(dead_code)]
 pub fn tokens(mut line: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
@@ -67,7 +62,6 @@ pub fn tokens(mut line: &str) -> Vec<&str> {
     tokens
 }
 
-/// A `{a..b}` token is a run of names, expanded like the read-blocks marker.
 #[allow(dead_code)]
 pub fn names(token: &str) -> Vec<String> {
     let Some((_, range)) = token.split_once('{') else {
