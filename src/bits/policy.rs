@@ -1,8 +1,3 @@
-//! Scope-local policy shared by the CLI and future Hook callers.
-//!
-//! The v10 `bit_policy_disabled` table stores only disabled registered Bits.
-//! Absence of a row means enabled; CLI and Hook callers share the same gate.
-
 use crate::{Filtered, Mode, Result, Workspace};
 use sqlx_core::{query::query, query_scalar::query_scalar};
 use std::{
@@ -63,8 +58,6 @@ impl BitPolicy {
         }
     }
 
-    /// The enabled callback owns transformation and any cache lookup.
-    /// A disabled Bit streams the original bytes without invoking that callback.
     pub fn filter_with<R: Read, W: Write>(
         &self,
         mode: Mode,
@@ -74,15 +67,12 @@ impl BitPolicy {
     ) -> io::Result<Filtered> {
         match Bit::for_mode(mode) {
             Some(bit) if !self.is_enabled(bit) => crate::filter(Mode::Pass, input, output),
-            // Modes without a Bit have nothing to toggle and always apply.
             _ => enabled_filter(mode, input, output),
         }
     }
 }
 
 impl Workspace {
-    /// Read current policy each time, including when a process has a warm cache.
-    /// Uninitialized scopes retain the existing default filter behavior.
     pub async fn bit_policy(&self) -> Result<BitPolicy> {
         let mut policy = BitPolicy::default();
         let Some(mut conn) = self.existing().await? else {
@@ -99,8 +89,6 @@ impl Workspace {
         Ok(policy)
     }
 
-    /// Persist a target state, rather than toggling the previous state.
-    /// Validate the name before opening the database or changing anything.
     pub async fn set_bit_enabled(&self, name: &str, enabled: bool) -> Result<()> {
         let bit = Bit::try_from(name)?;
         let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
@@ -118,7 +106,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// CLI and Hook entry point: load policy before the enabled/cache callback.
     pub async fn filter_with_policy<R: Read, W: Write>(
         &self,
         mode: Mode,
@@ -317,13 +304,13 @@ mod tests {
                 .await
                 .unwrap();
             for sql in [
-                include_str!("store/001_scope.sql"),
-                include_str!("store/002_filters.sql"),
-                include_str!("store/003_usage.sql"),
-                include_str!("store/004_measurement.sql"),
-                include_str!("store/005_project.sql"),
-                include_str!("store/006_memory_space.sql"),
-                include_str!("store/007_local_session.sql"),
+                include_str!("../store/001_scope.sql"),
+                include_str!("../store/002_filters.sql"),
+                include_str!("../store/003_usage.sql"),
+                include_str!("../store/004_measurement.sql"),
+                include_str!("../store/005_project.sql"),
+                include_str!("../store/006_memory_space.sql"),
+                include_str!("../store/007_local_session.sql"),
             ] {
                 raw_sql(sql).execute(&mut conn).await.unwrap();
             }
@@ -402,7 +389,6 @@ mod tests {
                 (Mode::Json, &b"{ \"a\": 1 }\n"[..]),
             ] {
                 let bit = Bit::for_mode(mode).unwrap();
-                // Populate and hit a synthetic cache keyed by mode and input.
                 let mut cached = Vec::new();
                 let counts = ws
                     .filter_with_policy(mode, bytes, &mut cached, crate::filter)

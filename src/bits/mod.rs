@@ -8,6 +8,7 @@ mod logs;
 mod ls_long;
 mod matches;
 mod paths;
+pub mod policy;
 mod read_blocks;
 mod spool;
 mod wc;

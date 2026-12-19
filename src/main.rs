@@ -1,11 +1,11 @@
 mod audit;
 mod cli;
 mod commands;
-mod display;
 mod gateway;
 mod hooks;
 #[cfg(unix)]
 mod pipeline;
+mod report;
 mod summarize;
 
 use std::{env, process::ExitCode};

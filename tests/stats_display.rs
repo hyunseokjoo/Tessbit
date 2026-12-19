@@ -10,7 +10,7 @@ use std::{
 };
 use tessbit::{FilterStats, MeasurementStats, OptimizationStats, Report, Workspace};
 
-#[path = "../src/display.rs"]
+#[path = "../src/report/text.rs"]
 mod display;
 
 struct Project(PathBuf);
@@ -83,7 +83,6 @@ impl Drop for Project {
     }
 }
 
-// Stable stored measurements exercise the actual CLI independently of tokenizer changes.
 async fn call(
     conn: &mut SqliteConnection,
     ws: &Workspace,
@@ -149,7 +148,6 @@ fn mixed_modes_show_weighted_totals_and_utc_days_in_both_cli_tables() {
         call(&mut conn, &ws, 0, "json", Some((4000, 2000, "v1"))).await;
         call(&mut conn, &ws, 0, "logs", None).await;
         call(&mut conn, &ws, 1, "json", None).await;
-        // Explicitly unmeasured calls and legacy calls both belong in the counts.
         query(
             "INSERT INTO token_measurement(scope_id, call_id, unmeasured)
              SELECT scope_id, id, 'tokenizer_unavailable' FROM filter_event

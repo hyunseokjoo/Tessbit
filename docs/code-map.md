@@ -18,7 +18,7 @@ workspace database, token counting, and stats types.
 | `commands/filter.rs` | `tessbit filter` (`--store`, `--pipeline`) | `filter::filter` |
 | `commands/summarize.rs` | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
 | `commands/run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
-| `commands/stats.rs` | `tessbit stats` (and the `stats --json` shape), `status`, `usage import` | `stats::stats` |
+| `commands/stats.rs` | `tessbit stats` (text or JSON via `report/`), `status`, `usage import` | `stats::stats` |
 | `commands/audit.rs` | `tessbit audit` entry: passes the home and `CLAUDE_CONFIG_DIR` to `audit.rs` | `audit::audit` |
 | `commands/memory.rs` | `tessbit memory add/search/switch/pin/unpin/preview`, `recall`, `forget` | `memory::add` |
 | `commands/bit.rs` | `tessbit bit enable\|disable` | `bit::bit` |
@@ -31,8 +31,8 @@ workspace database, token counting, and stats types.
 | `bits/mod.rs` | `Mode` registry, `Bit` trait, `OutputGuard` | `Mode::ALL`, `Mode::parse` |
 | `bits/engine.rs` | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
 | `bits/spool.rs` | Bounded temporary storage for large input | — |
+| `bits/policy.rs` | Per-scope on/off switch for each Bit (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
 | `bits/<name>.rs` | One filter each: `diff`, `git_branch`, `git_status`, `json`, `logs` (+ `logs/large.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
-| `bit_policy.rs` | Per-scope on/off switch for each Bit (`tessbit bit`) | `BitPolicy::filter_with` |
 | `summarize/` | Per-tool summarizers for `tessbit summarize <kind> --keep <file>` | `summarize::run` |
 | `summarize/<tool>.rs` | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
 | `pipeline.rs` | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
@@ -53,8 +53,10 @@ workspace database, token counting, and stats types.
 | `store/NNN_*.sql` | Schema migrations, applied in number order | — |
 | `tokens.rs` | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
 | `tokens/vocabulary.rs` | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
-| `metrics.rs` | Stats and usage report types | `Report` |
-| `display.rs` | Text rendering of `tessbit stats` | `display::stats` |
+| `report.rs` | Declares the binary's report modules below | — |
+| `report/metrics.rs` | Stats and usage report types (library, re-exported as `tessbit::Report` and friends) | `Report` |
+| `report/text.rs` | Text rendering of `tessbit stats` | `text::stats` |
+| `report/json.rs` | The `tessbit stats --json` shape ([stats JSON](stats-json.md)) | `json::write_stats_json` |
 | `audit.rs` | `tessbit audit`: token cost breakdown from local Claude Code and Codex transcripts | `audit::run` |
 
 ## Outside `src/`
