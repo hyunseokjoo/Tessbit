@@ -27,7 +27,7 @@ const MAX_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
 // Preserve every response value verbatim, including nested/unknown values and
 // numeric representations. Reject duplicate keys instead of choosing a value.
-struct Object(BTreeMap<String, Box<RawValue>>);
+pub(crate) struct Object(pub(crate) BTreeMap<String, Box<RawValue>>);
 
 impl<'de> Deserialize<'de> for Object {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -54,7 +54,7 @@ impl<'de> Deserialize<'de> for Object {
 }
 
 impl Object {
-    fn field<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+    pub(crate) fn field<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
         serde_json::from_str(self.0.get(key)?.get()).ok()
     }
 }
@@ -64,7 +64,7 @@ struct BashOutput {
     fields: BTreeMap<String, Box<RawValue>>,
 }
 
-fn read(mut input: impl Read) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read(mut input: impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     input
         .by_ref()
@@ -73,7 +73,7 @@ fn read(mut input: impl Read) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= MAX_EVENT_BYTES).then_some(bytes))
 }
 
-fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
+pub(crate) fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
     let event: Object = serde_json::from_slice(bytes).ok()?;
     (event.field::<String>("hook_event_name")? == name
         && event.field::<String>("tool_name")? == "Bash")
@@ -81,7 +81,7 @@ fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
 }
 
 /// The text `wrap` appends to a command; `None` when this binary's path is not UTF-8.
-fn wrap_suffix(exe: &Path) -> Option<String> {
+pub(crate) fn wrap_suffix(exe: &Path) -> Option<String> {
     let exe = exe.to_str()?;
     let exe = if exe
         .chars()
@@ -95,7 +95,7 @@ fn wrap_suffix(exe: &Path) -> Option<String> {
 }
 
 // Turns on pipefail so the command's exit code, not the filter's, reaches Claude.
-const PIPEFAIL: &str = "set -o pipefail; ";
+pub(crate) const PIPEFAIL: &str = "set -o pipefail; ";
 
 // Builtins and precommand modifiers whose effect is lost inside a pipeline,
 // which runs them in a subshell.

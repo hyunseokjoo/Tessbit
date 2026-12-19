@@ -2,6 +2,7 @@ mod cli;
 mod display;
 mod gateway;
 mod hook_claude;
+mod hook_codex;
 #[cfg(unix)]
 mod pipeline;
 mod run;
@@ -179,6 +180,12 @@ fn run(command: Command) -> Result<u8> {
                 eprintln!("tessbit: hook skipped: {err}");
             }
         }
+        Command::HookCodex => {
+            // Same contract as the Claude hook: never break the tool call.
+            if let Err(err) = hook_codex::run(io::stdin().lock(), &mut out) {
+                eprintln!("tessbit: hook skipped: {err}");
+            }
+        }
         Command::Run(program, args) => {
             let code = run::run(&program, &args, &workspace()?, &mut out)?;
             out.flush()?;
@@ -258,7 +265,7 @@ fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         let modes = Mode::ALL.map(Mode::name).join("|");
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude|codex | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };
