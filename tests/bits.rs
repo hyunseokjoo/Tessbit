@@ -1,3 +1,5 @@
+#[path = "common/child.rs"]
+mod child;
 mod common;
 
 #[path = "bits/bit_engine.rs"]

@@ -178,17 +178,15 @@ fn large_log_output_write_and_flush_errors_reach_the_caller() {
 #[test]
 fn memory_stays_bounded_for_generated_long_lines() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "large_logs::bounded_memory_child", "--nocapture"])
+        .args([
+            "--exact",
+            &crate::child::exact(module_path!(), "bounded_memory_child"),
+            "--nocapture",
+        ])
         .env("TESSBIT_MEMORY_CHILD", "1")
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    print!("{}", String::from_utf8_lossy(&output.stdout));
+    crate::child::assert_ran_one(&output);
 }
 
 #[test]
@@ -359,18 +357,13 @@ mod unix {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "large_logs::unix::signal_state_child",
+                &crate::child::exact(module_path!(), "signal_state_child"),
                 "--nocapture",
             ])
             .env("TESSBIT_SIGNAL_CHILD", "1")
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::child::assert_ran_one(&output);
     }
 
     #[test]

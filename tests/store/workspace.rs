@@ -129,19 +129,20 @@ impl Drop for Project {
     }
 }
 
-fn run_with_isolated_git_env(name: &str, run: impl FnOnce()) {
-    if std::env::var("TESSBIT_IDENTITY_TEST").as_deref() == Ok(name) {
+fn run_with_isolated_git_env(module: &str, name: &str, run: impl FnOnce()) {
+    let name = crate::child::exact(module, name);
+    if std::env::var("TESSBIT_IDENTITY_TEST").as_deref() == Ok(name.as_str()) {
         run();
         return;
     }
     let p = Project::new();
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &name, "--nocapture"])
         .env_clear()
         .env("HOME", &p.0)
         .env("USERPROFILE", &p.0)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("TESSBIT_IDENTITY_TEST", name)
+        .env("TESSBIT_IDENTITY_TEST", &name)
         .env("TESSBIT_IDENTITY_TEMP", &p.0)
         .env("GIT_DIR", p.0.join("a/.git"))
         .env("GIT_COMMON_DIR", p.0.join("b/.git"))
@@ -155,7 +156,7 @@ fn run_with_isolated_git_env(name: &str, run: impl FnOnce()) {
         .spawn()
         .unwrap();
     let out = bounded_output(child, Duration::from_secs(15));
-    assert!(out.status.success(), "{out:?}");
+    crate::child::assert_ran_one(&out);
 }
 
 fn bounded_output(mut child: Child, timeout: Duration) -> Output {
