@@ -8,15 +8,25 @@ pub enum Command {
     Init,
     Status,
     ImportUsage,
-    Stats { daily: bool, json: bool },
+    Stats {
+        daily: bool,
+        json: bool,
+    },
     Gateway(SocketAddr),
-    Filter { mode: Mode, store: bool },
+    Filter {
+        mode: Mode,
+        store: bool,
+        pipeline: bool,
+    },
     Summarize(summarize::Kind, OsString),
     MemoryAdd,
     Recall(String),
     Run(OsString, Vec<OsString>),
     HookClaude,
-    Bit { name: String, enabled: bool },
+    Bit {
+        name: String,
+        enabled: bool,
+    },
     MemorySearch(String),
     MemorySwitch(String),
     MemoryPin(i64),
@@ -78,11 +88,12 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
         [arg, flags @ ..] if arg == "filter" => {
-            let (mut mode, mut store) = (None, false);
+            let (mut mode, mut store, mut pipeline) = (None, false, false);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match flag.to_str() {
                     Some("--store") if !store => store = true,
+                    Some("--pipeline") if !pipeline => pipeline = true,
                     Some("--mode") if mode.is_none() => {
                         mode = Some(
                             flags
@@ -98,6 +109,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Filter {
                 mode: mode.unwrap_or(Mode::Pass),
                 store,
+                pipeline,
             })
         }
         _ => Err(()),

@@ -91,7 +91,7 @@ fn wrap_suffix(exe: &Path) -> Option<String> {
     } else {
         format!("'{}'", exe.replace('\'', r"'\''"))
     };
-    Some(format!(" | {exe} filter --mode logs"))
+    Some(format!(" | {exe} filter --mode logs --pipeline"))
 }
 
 // Turns on pipefail so the command's exit code, not the filter's, reaches Claude.
@@ -157,7 +157,7 @@ fn wrappable(command: &str) -> bool {
     }
     command
         .split_whitespace()
-        .find(|word| !word.contains('='))
+        .find(|word| !word.contains('=') && *word != "time")
         .is_some_and(|program| {
             program
                 .chars()
@@ -181,8 +181,12 @@ fn wrap(bytes: &[u8], suffix: &str) -> Option<Vec<u8>> {
     }
     input.0.insert(
         "command".into(),
-        serde_json::value::to_raw_value(&format!("{PIPEFAIL}{}{suffix}", command.trim_end()))
-            .ok()?,
+        serde_json::value::to_raw_value(&format!(
+            "{PIPEFAIL}{} 2>&1{suffix}",
+            // Merge stderr so the filter keeps both streams in their original order.
+            command.trim_end().trim_end_matches(" 2>&1")
+        ))
+        .ok()?,
     );
 
     #[derive(Serialize)]
@@ -310,7 +314,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    const SUFFIX: &str = " | /opt/tessbit filter --mode logs";
+    const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";
 
     fn parse(bytes: &[u8]) -> Option<BashOutput> {
         BashOutput::parse(bytes, SUFFIX)
@@ -476,7 +480,10 @@ mod tests {
             wrapped(&event).unwrap(),
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": expected}})
         );
-        assert!(wrapped(&pre("./gradlew test")).is_some());
+        assert_eq!(
+            wrapped(&pre("./gradlew test")).unwrap()["hookSpecificOutput"]["updatedInput"]["command"],
+            format!("set -o pipefail; ./gradlew test 2>&1{SUFFIX}")
+        );
         let mut foreground = pre("a");
         foreground["tool_input"]["run_in_background"] = json!(false);
         assert!(wrapped(&foreground).is_some());
@@ -504,6 +511,19 @@ mod tests {
             "",
             "   ",
             &format!("a{SUFFIX}"),
+            "a > /dev/null",
+            "a > out 2>&1",
+            "a 2> err",
+            "a < in",
+            "a2>&1",
+            "a \\",
+            "\\cd /tmp",
+            "'cd' /tmp",
+            "command cd /tmp",
+            "chdir /tmp",
+            "noglob cd /tmp",
+            "time cd /usr",
+            "A=1 time cd /usr",
         ] {
             assert!(wrapped(&pre(command)).is_none(), "{command:?}");
         }
@@ -535,7 +555,7 @@ mod tests {
         assert_eq!(wrap_suffix(Path::new("/opt/tessbit")).unwrap(), SUFFIX);
         assert_eq!(
             wrap_suffix(Path::new("/a b/it's/tessbit")).unwrap(),
-            r" | '/a b/it'\''s/tessbit' filter --mode logs"
+            r" | '/a b/it'\''s/tessbit' filter --mode logs --pipeline"
         );
     }
 }

@@ -86,7 +86,7 @@ fn unknown_mode_prints_only_diagnostics() {
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]\n"
+            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]\n"
         )
     );
 }

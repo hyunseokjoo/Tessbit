@@ -2,6 +2,8 @@ mod cli;
 mod display;
 mod gateway;
 mod hook_claude;
+#[cfg(unix)]
+mod pipeline;
 mod run;
 mod summarize;
 
@@ -112,11 +114,23 @@ fn run(command: Command) -> Result<u8> {
         Command::Gateway(address) => gateway::run(address, workspace().ok(), &mut out)?,
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
         Command::Bit { name, enabled } => block_on(workspace()?.set_bit_enabled(&name, enabled))?,
-        Command::Filter { mode, store } => {
+        Command::Filter {
+            mode,
+            store,
+            pipeline,
+        } => {
             outlive_interrupts();
+            let mut input: Box<dyn Read> = match pipeline {
+                #[cfg(unix)]
+                true => Box::new(pipeline::StageInput),
+                _ => Box::new(io::stdin().lock()),
+            };
             let filtered = if store {
-                let mut input = Vec::new();
-                io::stdin().lock().read_to_end(&mut input)?;
+                let input = {
+                    let mut bytes = Vec::new();
+                    input.read_to_end(&mut bytes)?;
+                    bytes
+                };
                 match workspace().and_then(|ws| block_on(ws.store_original(&input))) {
                     Ok(reference) => {
                         let filtered = filter(mode, &input[..], &mut out)?;
@@ -135,8 +149,13 @@ fn run(command: Command) -> Result<u8> {
                     }
                 }
             } else {
-                filter(mode, io::stdin().lock(), &mut out)?
+                filter(mode, input, &mut out)?
             };
+            #[cfg(unix)]
+            if pipeline::detached() {
+                out.flush()?;
+                pipeline::drain_in_background();
+            }
             if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered))) {
                 let _ = writeln!(
                     io::stderr().lock(),
@@ -231,7 +250,7 @@ fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         let modes = Mode::ALL.map(Mode::name).join("|");
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

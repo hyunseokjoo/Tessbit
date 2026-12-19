@@ -271,8 +271,8 @@ fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
     assert_eq!(updated["description"], "kept");
     let command = updated["command"].as_str().unwrap();
     assert!(
-        command.starts_with("set -o pipefail; ./flaky.sh \"a b\" | ")
-            && command.ends_with("tessbit filter --mode logs"),
+        command.starts_with("set -o pipefail; ./flaky.sh \"a b\" 2>&1 | ")
+            && command.ends_with("tessbit filter --mode logs --pipeline"),
         "{command}"
     );
 
@@ -288,9 +288,9 @@ fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
     assert_eq!(ran.status.code(), Some(3));
     assert_eq!(
         String::from_utf8(ran.stdout.clone()).unwrap(),
-        "retrying connection to db ×30\ndone a b\n"
+        "retrying connection to db ×30\ndone a b\nboom\n"
     );
-    assert_eq!(ran.stderr, b"boom\n");
+    assert!(ran.stderr.is_empty());
 
     // PostToolUse for a wrapped command leaves the already-filtered output alone.
     let mut post = event();
@@ -317,7 +317,7 @@ fn a_signalled_pipeline_still_delivers_filtered_output() {
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let command = format!(
-        "set -o pipefail; ./hang.sh | {} filter --mode logs",
+        "set -o pipefail; ./hang.sh 2>&1 | {} filter --mode logs --pipeline",
         env!("CARGO_BIN_EXE_tessbit")
     );
     let child = Command::new("/bin/bash")
@@ -347,4 +347,83 @@ fn a_signalled_pipeline_still_delivers_filtered_output() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "retrying ×3\n");
     assert!(!output.status.success());
+}
+
+#[cfg(unix)]
+fn script(dir: &std::path::Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Run a rewritten-style pipeline the way Claude Code's Bash tool would.
+#[cfg(unix)]
+fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let output = Command::new(shell)
+        .args([
+            "-c",
+            &format!(
+                "set -o pipefail; {command} 2>&1 | {} filter --mode logs --pipeline",
+                env!("CARGO_BIN_EXE_tessbit")
+            ),
+        ])
+        .env_clear()
+        .env("HOME", &sandbox.home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&sandbox.project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output, started.elapsed())
+}
+
+/// A command that leaves a background process holding stdout returns when the
+/// command exits, as it does without tessbit, and the background process is
+/// not killed by a closed pipe.
+#[cfg(unix)]
+#[test]
+fn a_background_child_does_not_hold_the_call_open() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "bgsrv.sh",
+        "#!/bin/sh\n(sleep 1; while :; do echo tick; sleep 0.1; done) &\necho \"pid=$!\"\necho 'server started'\nexit 5\n",
+    );
+    for shell in ["/bin/bash", "/bin/zsh"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let (output, elapsed) = pipeline(&sandbox, shell, "./bgsrv.sh");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let pid: i32 = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("pid="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(stdout.ends_with("server started\n"), "{shell}: {stdout}");
+        assert_eq!(output.status.code(), Some(5), "{shell}");
+        assert!(elapsed.as_secs() < 30, "{shell}: {elapsed:?}");
+        // Past its first write after we returned, the writer is still running.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "{shell}: writer died");
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// stderr is merged before the filter, so both streams keep their order.
+#[cfg(unix)]
+#[test]
+fn stdout_and_stderr_keep_their_order() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "mixed.sh",
+        "#!/bin/sh\necho 1; echo 2 >&2; echo 3; echo 4 >&2; echo 5\nexit 4\n",
+    );
+    let (output, _) = pipeline(&sandbox, "/bin/bash", "./mixed.sh");
+    assert_eq!(output.stdout, b"1\n2\n3\n4\n5\n");
+    assert_eq!(output.status.code(), Some(4));
 }
