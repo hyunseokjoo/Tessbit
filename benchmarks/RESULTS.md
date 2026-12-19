@@ -102,8 +102,9 @@ The first review covered the README, Gateway notes, 77 earlier issue bodies, PR 
 | `77aa7ea` | #120 | 668 / 5,081 | 90/90 · 76/90 | 47.74 / 8.95 | 131.57 / 17.42 | 532, JSON only |
 | `328f428` | #119 | 668 / 5,081 | 90/90 · 76/90 | 39.64 / 8.75 | 139.97 / 14.20 | 532, JSON only |
 | `f12238c` | #100 oversized logs | 668 / 5,081 | 90/90 · 76/90 | 29.49 / 7.76 | 192.84 / 14.56 | 532, JSON only |
+| `6120e7b` | 2026-12-19: summary/filter modes from #123, #131, #134, #136, #137, #148; #148 logs added 837 | 3,247 / 5,081 | 90/90 · 76/90 | 10.64 / 7.37 | 22.22 / 11.49 | 532 default, 1,933 with those modes |
 
-Each row uses 21 samples per case. The first precedes the checklist correction. Subsequent runs use file-specific search checks and numeric boundaries. Starting with `a830748` the Vitest checks distinguish test totals from file totals. All 17 input hashes, output token counts and observed exits were unchanged. Concurrent builds varied. These times include machine contention, so they cannot isolate the effect of a storage or reporting change.
+Each row uses 21 samples per case. The first precedes the checklist correction. Subsequent runs use file-specific search checks and numeric boundaries. Starting with `a830748` the Vitest checks distinguish test totals from file totals. Through `f12238c` all 17 input hashes, output token counts and observed exits were unchanged. At `6120e7b` the inputs, exits and rtk counts still match `reference.json`, and Tessbit's output changed in the eight cases that now use those modes. Concurrent builds varied. These times include machine contention, so they cannot isolate the effect of a storage or reporting change.
 
 At `8b220ce` the original local sample had identical per-command counts to the baseline. Later runs used synthetic inputs and repository commands only. The native and nested Codex JSON parsing corrections have synthetic regression coverage. They may affect the earlier private estimates.
 
