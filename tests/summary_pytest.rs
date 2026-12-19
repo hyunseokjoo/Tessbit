@@ -184,6 +184,14 @@ fn real_verbose_run_with_reasons_and_warnings() {
         assert!(text.contains(kept), "{kept}");
     }
     assert!(!text.contains("PASSED"));
+    // Session header, progress columns and the docs link stay in full.log only.
+    for dropped in ["platform ", "rootdir: ", "%]", "-- Docs:"] {
+        assert!(!text.contains(dropped), "{dropped}: {text}");
+    }
+    assert!(
+        text.starts_with("test_api.py::test_skip SKIPPED (slow)\n"),
+        "{text}"
+    );
     assert!(text.ends_with(" omitted | cat -- full.log]\n"));
     assert!(
         tessbit::count_tokens(&text).unwrap() * 3 < tessbit::count_tokens(REAL_V).unwrap(),

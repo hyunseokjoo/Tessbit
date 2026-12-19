@@ -1,9 +1,12 @@
 //! Recognize a complete verbose pytest run. Do not classify traceback lines as results.
+//! Passing rows, the session header (platform, rootdir, ...), progress
+//! columns and the warnings docs link are dropped; the original is kept.
 fn heading(line: &str, title: &str) -> bool {
     line.starts_with("===") && line.ends_with("===") && line.trim_matches('=').trim() == title
 }
 
-fn row(line: &str) -> Option<(&str, &str)> {
+/// `(name, status, row without its progress column)`.
+fn row(line: &str) -> Option<(&str, &str, &str)> {
     let line = if let Some((row, percent)) = line.rsplit_once(" [") {
         let progress = percent
             .trim_start()
@@ -30,7 +33,7 @@ fn row(line: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    Some((name, status))
+    Some((name, status, line))
 }
 
 fn totals(line: &str) -> Option<(&str, [usize; 4])> {
@@ -88,8 +91,6 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
         {
             return None;
         }
-        output.push_str(line);
-        output.push('\n');
     };
     if passed == 0
         || totals
@@ -108,7 +109,7 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
         if line.is_empty() {
             continue;
         }
-        let (name, status) = row(line)?;
+        let (name, status, shown) = row(line)?;
         let index = match status {
             "PASSED" => 0,
             "FAILED" if failures.insert(name) => 1,
@@ -118,7 +119,7 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
         };
         observed[index] += 1;
         if index != 0 {
-            output.push_str(line);
+            output.push_str(shown);
             output.push('\n');
         }
         rows += 1;
@@ -139,7 +140,7 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
         {
             return None;
         }
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with("-- Docs: https://docs.pytest.org/") {
             continue;
         }
         if !has_details && !in_summary && row(line).is_some() {
