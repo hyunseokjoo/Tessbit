@@ -235,3 +235,35 @@ fn real_failures_in_two_files_become_short_tracebacks() {
          [113 omitted | cat -- full.log]\n"
     );
 }
+
+// Real `pytest 9.2.0 -vv` and `CI=1 pytest -v` output (paths shortened): both
+// print the whole message under each summary entry, blank lines included.
+// Such an entry stays whole; dropping only its first line would leave
+// `tail detail` under the next test.
+#[test]
+fn real_multi_line_summary_entries_with_blank_lines_stay_whole() {
+    for input in [
+        include_str!("fixtures/pytest/blank-lines-vv.log"),
+        include_str!("fixtures/pytest/blank-lines-ci.log"),
+    ] {
+        let (result, original) = run(input, 1);
+        assert_eq!(original.unwrap(), input.as_bytes());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(
+            text,
+            "FAILED test_blank.py::test_a\n\
+             test_blank.py:4 > pytest.fail(\"head\\n\\ntail detail\")\n\
+             E Failed: head\nE tail detail\n\
+             FAILED test_blank.py::test_two\n\
+             test_blank.py:7 > pytest.fail(\"top\\n\\n\\nbottom detail\")\n\
+             E Failed: top\nE bottom detail\n\
+             FAILED test_blank.py::test_b\n\
+             test_blank.py:10 > raise ValueError(\"other\")\n\
+             E ValueError: other\n\
+             FAILED test_blank.py::test_a - Failed: head\ntail detail\n\
+             FAILED test_blank.py::test_two - Failed: top\nbottom detail\n\
+             3 failed, 1 passed\n[31 omitted | cat -- full.log]\n",
+            "{text}"
+        );
+    }
+}

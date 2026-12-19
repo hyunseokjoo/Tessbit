@@ -359,12 +359,13 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
                 for (i, line) in section.iter().enumerate() {
                     // Drop a one-line `FAILED id - message` when the block above
                     // already shows that message (pytest may cut it with `...`).
-                    // `-vv` and CI print multi-line messages; those stay.
+                    // `-vv` and CI print multi-line messages, blank lines
+                    // included; those stay. pytest puts no blank line between
+                    // entries, so only the next entry or the end closes one.
                     let single = section.get(i + 1).is_none_or(|next| {
-                        next.is_empty()
-                            || ["FAILED ", "ERROR ", "SKIPPED ", "XFAIL ", "XPASS "]
-                                .iter()
-                                .any(|entry| next.starts_with(entry))
+                        ["FAILED ", "ERROR ", "SKIPPED ", "XFAIL ", "XPASS "]
+                            .iter()
+                            .any(|entry| next.starts_with(entry))
                     });
                     let shown = single
                         && line
@@ -523,6 +524,17 @@ mod tests {
                 .unwrap()
                 .0
                 .contains("FAILED a.py::test_y - AssertionError: bad\nassert False\n")
+        );
+        // Blank lines inside such a message do not end the entry.
+        let blank = FAILING.replace(
+            " - AssertionError: bad\n",
+            " - AssertionError: bad\n\n\ntail\n",
+        );
+        assert!(
+            summarize(&blank)
+                .unwrap()
+                .0
+                .contains("FAILED a.py::test_y - AssertionError: bad\ntail\n")
         );
         let heading = FAILING.replace(
             "E       AssertionError",
