@@ -440,3 +440,33 @@ fn summarize_diff_keeps_the_original_and_prints_a_recovery_line() {
          @@ -1,9 +1,9 @@\n=8\n-old\n+new\n[8 omitted | cat -- full.log]\n"
     );
 }
+
+#[test]
+fn summary_keeps_ends_of_long_added_runs_and_every_removed_line() {
+    let added: String = (1..=30).map(|i| format!("+line {i}\n")).collect();
+    let new_file = format!(
+        "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\nindex 0000000..bf544b2\n\
+         --- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,30 @@\n{added}"
+    );
+    let removed: String = (1..=12).map(|i| format!("-old {i}\n")).collect();
+    let short: String = (1..=9).map(|i| format!("+new {i}\n")).collect();
+    let edit = git_file(
+        "src/edit.rs",
+        &format!("@@ -1,13 +1,10 @@ fn edit() {{\n keep\n{removed}{short}"),
+    );
+    let input = format!("{new_file}{edit}");
+    let (out, omitted) = tessbit::diff_summary(&input).unwrap();
+    let head: String = (1..=6).map(|i| format!("+line {i}\n")).collect();
+    assert!(
+        out.contains(&format!(
+            "@@ -0,0 +1,30 @@\n{head}… 22 more added lines\n+line 29\n+line 30\n"
+        )),
+        "{out}"
+    );
+    // Removed lines, headers and a run with only one line to hide stay whole.
+    assert!(out.contains(&format!("{removed}{short}")), "{out}");
+    assert!(
+        out.contains("--- a/src/edit.rs\n+++ b/src/edit.rs\n@@ -1,13 +1,10 @@ fn edit() {\n=1\n")
+    );
+    assert_eq!(omitted, 22 + 1);
+}
