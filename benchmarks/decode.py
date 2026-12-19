@@ -1,20 +1,3 @@
-"""Independent decoders for Tessbit's lossless range notations (issue #225).
-
-This module shares no code with the Rust filters. It reads the published
-wire formats only:
-
-- read-blocks: `… N lines: TEXT` stands for N lines; each `{a..b}` in TEXT
-  counts from a to b, one value per line, as bash brace expansion would.
-- paths: `@paths/2[ ROOT]`, then one line per run. A first token ending in
-  `/` is a directory followed by names in it; other tokens are paths. A
-  token may be `"quoted"` and may hold one `{a..b}` counter.
-- matches: a path header, then records `N:body`, `N-body`, `:body` or `--`,
-  where `a-b:` / `a-b-` stands for the b - a + 1 bodies that follow.
-
-`restores(output, raw)` is the scoring rule: a notation keeps the facts it
-hides only when one of these decoders gives back `raw` byte for byte. The
-same rule applies to every tool's output.
-"""
 import re
 
 MARKER = re.compile(r"… ([0-9]+) lines: (.*\n?)", re.S)
@@ -24,12 +7,10 @@ NUMBERED = re.compile(r"([0-9]+)([:-])(.*)", re.S)
 
 
 def lines(text):
-    """Lines ending at LF only, keeping the ending; the last may lack one."""
     return re.findall(r"[^\n]*\n|[^\n]+", text)
 
 
 def count(a, b):
-    """bash `{a..b}`: a zero-padded endpoint pads every value to the widest."""
     first, last = int(a), int(b)
     step = 1 if last >= first else -1
     padded = any(len(x) > 1 and x.startswith("0") for x in (a, b))
@@ -38,7 +19,6 @@ def count(a, b):
 
 
 def expand(template, n=None):
-    """Values for each `{a..b}` in `template`, one line per value."""
     parts = BRACE.split(template)
     literals, columns = parts[::3], [count(a, b) for a, b in zip(parts[1::3], parts[2::3])]
     if not columns or (n is not None and any(len(c) != n for c in columns)):

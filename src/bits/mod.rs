@@ -48,8 +48,6 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Every mode, in the order `filter --mode` lists them. A new mode goes
-    /// here, in `name` and in `mode_bits`; the CLI picks it up from these.
     pub const ALL: [Self; 11] = [
         Self::Pass,
         Self::Logs,
@@ -85,46 +83,30 @@ impl Mode {
     }
 }
 
-// Exact token measurement and JSON transformation stay bounded by this limit.
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 
-/// A transform in an ordered pipeline. Implementations write one candidate and
-/// propagate I/O errors; they do not choose output or report per-stage savings.
-///
-/// Large-input support is opt-in and must use bounded buffers. Its default is a
-/// streaming identity transform, so bounded-only Bits safely pass large input.
-/// The engine owns original recovery, final protection, writes and final flush.
 pub trait Bit {
     fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()>;
 
-    /// Used when the original input exceeds 8 MiB, even if a prior Bit shrank it.
     fn filter_large(&self, input: &mut dyn Read, output: &mut dyn Write) -> io::Result<()> {
         io::copy(input, output)?;
         Ok(())
     }
 }
 
-/// Protection applied once, to the complete original and final candidate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum OutputGuard {
-    /// Never grow bytes; when measurable also reject growth in o200k_base tokens.
     #[default]
     Tokens,
-    /// Diagnostic byte-only protection. Measured token savings may be negative.
     Bytes,
 }
 
-// Mode is the existing CLI adapter and the built-in registration point. Future
-// pattern modules implement Bit and add their explicit mode here; composition
-// callers instead supply an ordered &[&dyn Bit] to FilterEngine::new.
 fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
     match mode {
         Mode::Pass => &[],
         Mode::Logs => &[&LogBit],
         Mode::Json => &[&JsonBit],
-        // Read-blocks folds counted bodies (`validate({22..37})`) inside a range.
         Mode::Matches => &[&matches::MatchesBit, &read_blocks::ReadBlocksBit],
-        // Read-blocks still folds counted runs in mixed output that paths passes through.
         Mode::Paths => &[&paths::PathsBit, &read_blocks::ReadBlocksBit],
         Mode::Diff => &[&diff::DiffBit],
         Mode::ReadBlocks => &[&read_blocks::ReadBlocksBit],
@@ -139,9 +121,6 @@ pub fn filter(mode: Mode, input: impl Read, output: impl Write) -> io::Result<Fi
     FilterEngine::new(mode_bits(mode)).filter(input, output)
 }
 
-/// Diagnostic byte-guard path preserving whole-text measurement after successful
-/// writes and flush, including signed negative savings. The normal `filter`
-/// entry point uses token protection. Pass mode stays streaming and unmeasured.
 pub fn filter_with_counter(
     mode: Mode,
     input: impl Read,

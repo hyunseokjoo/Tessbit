@@ -113,7 +113,7 @@ class Privacy(unittest.TestCase):
         exec_call = 'tools.exec_command({cmd:"rg -n fn src"})'
         empty = {"chunk_id": "110f22", "wall_time_seconds": 0.1, "exit_code": 0,
                  "original_token_count": 0, "output": ""}
-        scripts = {  # script -> items printed after the header, as Codex records them
+        scripts = {
             f"text(await tools.write_stdin({{session_id:1}}));text((await {exec_call}).output)":
                 [json.dumps(empty), stdout],
             f"text(await {exec_call});text({{session:1}})":
@@ -182,36 +182,28 @@ class Scoring(unittest.TestCase):
             good = (f"{p}shortcuts.rs\n21-38:\n{bodies(range(21, 39))}"
                     f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
             self.assertFalse(compare.missing(case, good, case.status))
-            # Shortcuts 30-38 dropped; layout groups still hold every body.
             lossy = (f"{p}shortcuts.rs\n21-38:\n{bodies(range(21, 30))}"
                      f"{p}layout.rs\n32-38:\n{bodies(range(32, 39))}"
                      f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
             self.assertIn("shortcuts_38", compare.missing(case, lossy, case.status))
-            # A header whose range does not cover the line, or shifted bodies.
             short = good.replace("21-38:", "21-37:", 1)
             self.assertIn("shortcuts_38", compare.missing(case, short, case.status))
             shifted = good.replace("21-38:", "22-39:", 1)
             self.assertIn("shortcuts_29", compare.missing(case, shifted, case.status))
-            # An output that does not decode to the input byte for byte gets
-            # no credit for anything inside a range header, in any file (#225).
             overlong = good.replace("21-38:", "21-56:", 1)
             self.assertEqual(len(compare.missing(case, overlong, case.status)), 6)
-            # A one-line range is not a header the encoder writes.
             single = (f"{p}shortcuts.rs\n21-37:\n{bodies(range(21, 38))}38-38:\n"
                       f"{bodies([38])}{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
             self.assertEqual(len(compare.missing(case, single, case.status)), 6)
-            # Only LF ends a body, and only ASCII digits make a header.
             for stray in ("\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028"):
                 split = good.replace("validate(30)?;\n", f"validate(30)?;{stray}", 1)
                 self.assertTrue(compare.missing(case, split, case.status), repr(stray))
             wide = good.replace("21-38:", "２１-３８:")
             self.assertEqual(len(compare.missing(case, wide, case.status)), 6)
-            # Per-line records after a range in the same group still decode.
             mixed = (f"{p}shortcuts.rs\n21-23:\n{bodies(range(21, 24))}"
                      + "".join(f"{n}:    validate({n})?;\n" for n in range(24, 39))
                      + f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
             self.assertEqual(compare.missing(case, mixed, case.status), [])
-            # A range over a group that lost lines 24-28 restores nothing.
             gap = mixed.replace("".join(f"{n}:    validate({n})?;\n" for n in range(24, 29)), "")
             self.assertEqual(len(compare.missing(case, gap, case.status)), 6)
 

@@ -1,4 +1,3 @@
-"""The scoring decoders restore real filter output byte for byte (#225)."""
 from pathlib import Path
 import subprocess
 import unittest
@@ -24,14 +23,11 @@ class Decoders(unittest.TestCase):
         self.assertEqual(decode.count("3", "1"), ["3", "2", "1"])
 
     def test_literal_braces_stay_literal(self):
-        # Outside a marker a `{1..3}` is source text, never a range.
         source = "for i in {1..3}; do echo $i; done\n" * 6
         self.assertEqual(decode.read_blocks(source), source)
         self.assertTrue(decode.restores(source, source))
-        # A marker whose ranges disagree with its count does not decode.
         self.assertIsNone(decode.read_blocks("… 4 lines: x{1..3}\n"))
         self.assertIsNone(decode.read_blocks("… 3 lines: x{1..3}{1..4}\n"))
-        # A range over source that already held `{1..3}` would not restore it.
         expanded = "".join(f"a{n} = b{{1..3}}\n" for n in range(1, 8))
         self.assertFalse(decode.restores("a1 = b{1..3}\n… 5 lines: a{2..6} = b{1..3}\n"
                                          "a7 = b{1..3}\n", expanded))
@@ -45,7 +41,6 @@ class Decoders(unittest.TestCase):
             swapped = "".join([lines[1], lines[0], *lines[2:]])
             if swapped != case.raw:
                 self.assertFalse(decode.restores(swapped, case.raw), case.name)
-            # rtk-style elision is not a range.
             self.assertFalse(decode.restores(lines[0] + "... +8 hidden\n", case.raw))
 
 
@@ -66,7 +61,6 @@ class RoundTrip(unittest.TestCase):
     def test_real_outputs_from_this_checkout(self):
         listing = subprocess.check_output(["ls", "-1", "src/bits"], cwd=ROOT,
                                           env={"LC_ALL": "C"}, text=True)
-        # Nothing in src/bits counts up, so paths may pass it through whole.
         self.assert_restores("paths", listing, shrinks=False)
         numbered = subprocess.check_output("cat -n src/cli.rs | sed -n '1,60p'", shell=True,
                                            cwd=ROOT, text=True)
@@ -75,7 +69,6 @@ class RoundTrip(unittest.TestCase):
         self.assert_restores("matches", hits)
 
     def test_counted_runs_in_real_shapes(self):
-        # Numbered reads and search hits over generated code fold and restore.
         rows = "".join(f"{n:6}\t    case {n}: return table[{n}];\n" for n in range(1, 41))
         self.assert_restores("read-blocks", rows)
         hits = "".join(f"src/gen/table.rs:{n}:    case {n}: return table[{n}];\n"

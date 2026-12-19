@@ -23,9 +23,6 @@ TOOLS = ("tessbit", "rtk")
 
 
 def missing(case, text, status):
-    # A range notation keeps the facts it hides only when an independent
-    # decoder gives back the input byte for byte (#225). Otherwise only the
-    # literal text counts. The rule is the same for every tool.
     checked = case.raw if decode.restores(text, case.raw) else text
     lost = [name for name, pattern in case.checks.items() if not re.search(pattern, checked)]
     if case.exact and text != case.raw:
@@ -62,8 +59,6 @@ def prepare(case, directory, tessbit, rtk):
 
 def execute(argv, data, cwd, env):
     if argv[-2:] == ["--keep", "full.log"]:
-        # Every timed process must incur the write and sync. Verify recovery
-        # outside the timer, including when the command is wrapped by Bash.
         with tempfile.TemporaryDirectory(dir=cwd) as tmp:
             result = invoke(argv, data, tmp, env)
             if result[0] != data:
@@ -83,8 +78,6 @@ def invoke(argv, data, cwd, env):
 
 
 def pipeline_status(argv, data, cwd, env, status):
-    # Check the observed status independently. A stdin filter cannot see the
-    # producer's exit code. Keep this separate from actual run/hook coverage.
     shell = 'code=$1; shift; { cat; exit "$code"; } | "$@"'
     return execute(["bash", "-o", "pipefail", "-c", shell, "bench", str(status), *argv],
                    data, cwd, env)
@@ -133,7 +126,6 @@ def summary(rows):
         times = sorted(t for r in results for t in r["times"])
         output = sum(r["output"] for r in results)
         saved = totals["input"] - output
-        # Missing a fact disqualifies savings, but never erases an expansion.
         credited = saved - sum(max(0, row["input"] - r["output"])
                                for row, r in zip(rows, results) if r["missing"])
         totals[tool] = dict(output=output, saved=saved, credited=credited,
@@ -175,8 +167,6 @@ def run(runs, tessbit, rtk, modes):
             directory.mkdir()
             commands = prepare(case, directory, tessbit, rtk)
             rows.append(run_case(case, commands, directory, env, count, runs))
-        # Hooks run inside an initialized Git repository; the cases above do not.
-        # This row repeats the control case there and stays out of the totals.
         repo = Path(tmp) / "initialized-git-repo"
         repo.mkdir()
         subprocess.run(["git", "init", "--quiet"], cwd=repo, env=env, check=True)

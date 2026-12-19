@@ -7,8 +7,6 @@ fn compact(input: &str) -> Vec<u8> {
     out
 }
 
-/// Matches left `input` alone; matches mode then runs read-blocks, which may
-/// only add `… N lines:` markers that expand back to the input.
 fn passed_through(input: &str) -> bool {
     let output = compact(input);
     let text = String::from_utf8(output).unwrap();
@@ -18,12 +16,7 @@ fn passed_through(input: &str) -> bool {
             .all(|line| line.starts_with("… ") || input.contains(line))
 }
 
-// Independent decoder: headers contain no colon, records start with the exact
-// original line number. Never sort or deduplicate records during reconstruction.
-/// Independent decoder step: `a-b:` / `a-b-` headers back to one
-/// `N:body` / `N-body` remainder per following line.
 fn expand_ranges(text: &str) -> String {
-    // Matches mode runs read-blocks last; undo that first.
     let text = &common::expand(text);
     let mut out = String::new();
     let mut lines = text.split_inclusive('\n');
@@ -97,8 +90,6 @@ fn matches_two_files_all_eighteen_records_restore_independently() {
             assert_eq!(output.matches(path).count(), 1);
         }
         assert_eq!(output.matches("\n21-38:\n").count(), 2, "{output}");
-        // Read-blocks folds the counted bodies of each file into one marker
-        // (one line shorter at the end when the final LF is missing).
         assert_eq!(output.matches("\n… ").count(), 2, "{output}");
         assert!(output.contains("\n… 16 lines:     validate({22..37})?;\n"));
         let expanded = common::expand(output);
@@ -171,8 +162,6 @@ fn matches_ansi_context_binary_ambiguous_truncated_and_short_pass_through() {
 
 #[test]
 fn matches_global_token_guard_retains_original_even_when_bytes_shrink() {
-    // This punctuation-bearing path has a cheaper colon suffix than LF in
-    // o200k_base. Singleton headers outweigh the small adjacent `a` run's gain.
     let path = "+,6d# lmb|;fj8 i#e?(";
     let input = format!("{path}:1:x\na:1:x\n{path}:1:x\na:1:x\n{path}:1:x\na:1:x\na:2:y\n");
     let candidate = format!("{path}\n1:x\na\n1:x\n{path}\n1:x\na\n1:x\n{path}\n1:x\na\n1:x\n2:y\n");
@@ -208,8 +197,6 @@ fn matches_unmeasurable_token_span_keeps_whole_input() {
     assert_eq!(output, input.as_bytes());
 }
 
-// Independent decoder for every record form: `N:` match, `N-` context,
-// `:` unnumbered, `--` separator; anything else is a path header.
 fn restore_any(compact: &[u8]) -> String {
     let text = &expand_ranges(std::str::from_utf8(compact).unwrap());
     let mut path = "";
@@ -275,8 +262,6 @@ fn matches_unnumbered_paths_factor_and_restore() {
         text.starts_with(&format!("{b}\n:      locale: value")),
         "{text}"
     );
-    // `git grep REV` output has a colon in its path prefix: the first colon
-    // splits, which still restores exactly.
     let rev: String = (0..4).map(|_| format!("{a}:  setLocale();\n")).collect();
     assert_eq!(restore_any(&compact(&rev)), rev);
 }
@@ -297,15 +282,10 @@ fn matches_ambiguous_context_headers_and_plain_text_pass_through() {
         .map(|n| format!("my dir/a.rs:    x {n};\n"))
         .collect();
     for input in [
-        // `src/a-1-b.rs:N:` also reads as context line 1 of `src/a`.
         format!("{hits}{near}"),
-        // A header `12-notes.md` would read as context line 12.
         numeric,
-        // No path-like prefix.
         yaml,
-        // Whitespace in an unnumbered path.
         spaced,
-        // A context line for no matched path.
         format!("{hits}src/b.rs-7-    other();\n"),
     ] {
         assert!(passed_through(&input), "{input}");
@@ -317,8 +297,6 @@ fn matches_counted_runs_fold_only_within_one_path_and_separator() {
     let a = "src/editor/shortcuts.rs";
     let b = "src/editor/layout.rs";
     let mut input = String::new();
-    // A run of 4 matches, a gap, a lone match, then a context run mixed
-    // with a match line (the separator changes).
     for n in 10..14 {
         input += &format!("{a}:{n}:    check({n})?;\n");
     }
@@ -327,7 +305,6 @@ fn matches_counted_runs_fold_only_within_one_path_and_separator() {
         input += &format!("{a}-{n}-    // note {n}\n");
     }
     input += &format!("{a}:33:    hit();\n{a}-34-    after();\n--\n");
-    // The next file continues the numbering; it must not join the run.
     for n in 35..38 {
         input += &format!("{b}:{n}:    set({n});\n");
     }
@@ -351,9 +328,6 @@ fn matches_counted_runs_fold_only_within_one_path_and_separator() {
         "{text}"
     );
 
-    // A body starting with `12:30` reads as `--column` output, and a context
-    // line that already reads as a range header would decode as one: both
-    // keep the whole input.
     let column = format!("{input}{a}:40:12:30 meeting\n");
     assert_eq!(compact(&column), column.as_bytes());
     let collision = format!("{a}:1:x\n{a}:2:y\n{a}:3:z\n{a}-4-5:\n");
@@ -370,7 +344,6 @@ fn matches_line_numbers_at_the_u64_limit_never_wrap() {
             max - 2,
             max - 1
         ),
-        // One past u64::MAX is not a number this filter folds.
         format!("a.rs:{max}:x\na.rs:18446744073709551616:y\na.rs:18446744073709551617:z\n"),
     ] {
         let output = compact(&input);
