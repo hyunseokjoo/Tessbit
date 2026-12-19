@@ -1,4 +1,3 @@
-"""Compare two installed CLIs without installing hooks or recording real commands."""
 import argparse
 from collections import defaultdict
 from dataclasses import replace
@@ -184,7 +183,8 @@ def run(runs, tessbit, rtk, modes):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Compare two installed CLIs without installing hooks or recording real commands.")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--tessbit", type=Path, default=ROOT / "target/release/tessbit")
     parser.add_argument("--rtk", type=Path, default=shutil.which("rtk"))
