@@ -67,18 +67,20 @@ pub(crate) fn stem(exe: &std::path::Path) -> Option<String> {
     Some(format!(" | {} ", super::shared::shell_path(exe)?))
 }
 
-pub(crate) fn ours(command: &str, stem: &str) -> bool {
-    command.contains(stem.trim_start())
-        || command
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|w| w[1] == "recall" && w[0].trim_end_matches('\'').ends_with("tessbit"))
+pub(crate) fn recalls(command: &str) -> bool {
+    parse(command).is_some_and(|script| {
+        script.lists.iter().flatten().flatten().any(|stage| {
+            program(&stage.words).is_some_and(|(name, args)| {
+                name.rsplit('/').next() == Some("tessbit") && args.first() == Some(&"recall")
+            })
+        })
+    })
 }
 
 pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent, store: bool) -> Option<String> {
     let lower = command.to_ascii_lowercase();
-    if ours(command, stem)
+    if command.contains(stem.trim_start())
+        || (store && recalls(command))
         || command.split('$').skip(1).any(|rest| {
             let rest = rest.trim_start_matches(['=', '~', '^', '#', '+']);
             ["?", "_", "status"]
@@ -687,8 +689,6 @@ mod tests {
             "time cd /usr",
             &format!("grep x .{}", f("matches")),
             &format!("git diff{}", s("diff")),
-            "tessbit recall orig_20df74c78bf3",
-            "cd /r && /usr/local/bin/tessbit recall orig_20df74c78bf3 | head -40",
         ] {
             assert_eq!(claude(command), None, "{command:?}");
         }
@@ -816,6 +816,29 @@ mod tests {
             claude("cd /r && git diff").unwrap(),
             format!("set -o pipefail; cd /r && git diff 2>&1{}", f("diff"))
         );
+    }
+
+    #[test]
+    fn recall_is_left_alone_only_when_storage_is_on() {
+        for command in [
+            "tessbit recall orig_20df74c78bf3",
+            "cd /r && /usr/local/bin/tessbit recall orig_20df74c78bf3 | head -40",
+        ] {
+            assert_eq!(
+                rewrite(command, STEM, Agent::Claude, true),
+                None,
+                "{command:?}"
+            );
+        }
+        assert!(claude("tessbit recall orig_20df74c78bf3").is_some());
+        for command in ["rg -n tessbit recall src", "mytessbit recall orig_x"] {
+            assert_eq!(
+                rewrite(command, STEM, Agent::Claude, true),
+                claude(command),
+                "{command:?}"
+            );
+            assert!(claude(command).is_some(), "{command:?}");
+        }
     }
 
     #[test]

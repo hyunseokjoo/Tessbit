@@ -22,24 +22,32 @@ pub fn run(
         args,
         workspace,
         output,
-        |mode, mut input, output| {
+        |mode, input, mut output| {
             let mut bytes = Vec::new();
+            let mut input = input.take(LIMIT + 1);
             input.read_to_end(&mut bytes)?;
+            let input = input.into_inner();
+            if bytes.len() as u64 > LIMIT {
+                return tessbit::filter(mode, io::Cursor::new(bytes).chain(input), output);
+            }
+            let mut filtered_bytes = Vec::new();
+            let filtered = tessbit::filter(mode, &bytes[..], &mut filtered_bytes)?;
+            let gain = tessbit::count_tokens(&notice_line(PLACEHOLDER)).is_ok_and(|cost| {
+                filtered
+                    .tokens
+                    .as_ref()
+                    .is_ok_and(|t| t.input_tokens > t.output_tokens + cost)
+            });
+            if !gain {
+                output.write_all(&filtered_bytes)?;
+                return Ok(filtered);
+            }
             let Ok(reference) = block_on(workspace.store_original(&bytes)) else {
                 eprintln!("tessbit: original storage unavailable; returned original output");
                 return tessbit::filter(Mode::Pass, &bytes[..], output);
             };
-            let filtered = tessbit::filter(mode, &bytes[..], output)?;
-            let line =
-                format!("tessbit: original stored; restore with: tessbit recall {reference}\n");
-            let cost = tessbit::count_tokens(&line).ok();
-            if let (Ok(tokens), Some(cost)) = (&filtered.tokens, cost)
-                && tokens.input_tokens > tokens.output_tokens + cost
-            {
-                notice = Some(line);
-            } else if let Err(err) = block_on(workspace.forget(&reference)) {
-                eprintln!("tessbit: unused original not removed: {err}");
-            }
+            output.write_all(&filtered_bytes)?;
+            notice = Some(notice_line(&reference));
             Ok(filtered)
         },
     )?;
@@ -47,6 +55,13 @@ pub fn run(
         eprint!("{line}");
     }
     Ok(code)
+}
+
+const LIMIT: u64 = 8 * 1024 * 1024;
+const PLACEHOLDER: &str = "orig_000000000000";
+
+fn notice_line(reference: &str) -> String {
+    format!("tessbit: original stored; restore with: tessbit recall {reference}\n")
 }
 
 fn run_with_filter<W: Write>(
@@ -428,5 +443,47 @@ mod tests {
             output,
             b"test alpha ... ok\ntest beta ... ok\ntest gamma ... ok\n"
         );
+    }
+
+    fn stored(workspace: &Workspace, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|i| block_on(workspace.store_original(format!("kept {i}\n").as_bytes())).unwrap())
+            .collect()
+    }
+
+    fn all_recallable(workspace: &Workspace, references: &[String]) -> bool {
+        references
+            .iter()
+            .all(|r| block_on(workspace.recall(r)).is_ok())
+    }
+
+    #[test]
+    fn a_store_run_without_gain_keeps_every_earlier_original() {
+        let sandbox = Sandbox::new();
+        let workspace = sandbox.workspace();
+        let references = stored(&workspace, 256);
+        let args = sandbox.args("printf 'one short line\\n'");
+        let mut output = Vec::new();
+        assert_eq!(
+            run(OsStr::new("/bin/sh"), &args, &workspace, true, &mut output).unwrap(),
+            0
+        );
+        assert_eq!(output, b"one short line\n");
+        assert!(all_recallable(&workspace, &references));
+    }
+
+    #[test]
+    fn a_store_run_over_the_limit_keeps_every_earlier_original() {
+        let sandbox = Sandbox::new();
+        let workspace = sandbox.workspace();
+        let references = stored(&workspace, 3);
+        let args = sandbox.args("head -c 70000000 /dev/urandom");
+        let mut output = Vec::new();
+        assert_eq!(
+            run(OsStr::new("/bin/sh"), &args, &workspace, true, &mut output).unwrap(),
+            0
+        );
+        assert_eq!(output.len(), 70_000_000);
+        assert!(all_recallable(&workspace, &references));
     }
 }

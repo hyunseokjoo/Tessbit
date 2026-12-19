@@ -53,12 +53,14 @@ fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
 }
 
 impl BashOutput {
-    fn parse(bytes: &[u8], stem: &str) -> Option<Self> {
+    fn parse(bytes: &[u8], stem: &str, store: bool) -> Option<Self> {
         let event = bash_event(bytes, "PostToolUse")?;
         if event
             .field::<Object>("tool_input")
             .and_then(|input| input.field::<String>("command"))
-            .is_some_and(|command| segments::ours(&command, stem))
+            .is_some_and(|command| {
+                command.contains(stem.trim_start()) || (store && segments::recalls(&command))
+            })
         {
             return None;
         }
@@ -129,7 +131,7 @@ pub fn run(
         output.flush()?;
         return Ok(());
     }
-    let Some(response) = BashOutput::parse(&bytes, &stem) else {
+    let Some(response) = BashOutput::parse(&bytes, &stem, store) else {
         return Ok(());
     };
     let mut filtered = Vec::new();
@@ -158,7 +160,7 @@ mod tests {
     const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";
 
     fn parse(bytes: &[u8]) -> Option<BashOutput> {
-        BashOutput::parse(bytes, STEM)
+        BashOutput::parse(bytes, STEM, false)
     }
 
     fn event() -> Value {
@@ -388,14 +390,10 @@ mod tests {
         let mut input = event();
         input["tool_input"]["command"] = json!(format!("set -o pipefail; cargo test{SUFFIX}"));
         assert!(parse(&serde_json::to_vec(&input).unwrap()).is_none());
-        for command in [
-            "tessbit recall orig_20df74c78bf3",
-            "'/a b/tessbit' recall orig_x",
-        ] {
-            input["tool_input"]["command"] = json!(command);
-            assert!(parse(&serde_json::to_vec(&input).unwrap()).is_none());
-            assert!(wrapped(&pre(command)).is_none());
-        }
+        input["tool_input"]["command"] = json!("tessbit recall orig_20df74c78bf3");
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(BashOutput::parse(&bytes, STEM, true).is_none());
+        assert!(parse(&bytes).is_some());
     }
 
     #[test]

@@ -219,6 +219,16 @@ if their own roots stay put. Symlink aliases resolve to the same canonical ident
 No existing records are migrated, merged, or connected by this API; `init` and storage
 continue to use scope IDs.
 
+### Stored originals
+
+`tessbit init --agent claude|codex --store` makes the hook keep the original
+output of each summarized segment, and `tessbit run --store -- <program>` does the
+same for one command. Recall one with `tessbit recall <ref>` and delete it with
+`tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
+(directory 0700, file 0600), at most 256 per scope and 64 MiB compressed; older
+ones are deleted first. SQLite may keep deleted bytes in free pages or the WAL
+until they are reused.
+
 ## Filter statistics
 
 After `init`, each successful filter records the mode, UTC timestamp, byte counts

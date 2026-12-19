@@ -148,4 +148,9 @@ fn store_flags_are_exact() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty());
     }
+    let log = heartbeat_log();
+    assert_eq!(
+        fixture.ok("a", &["summarize", "logs", "--store", "--pipeline"], &log),
+        fixture.ok("a", &["summarize", "--store", "logs", "--pipeline"], &log)
+    );
 }

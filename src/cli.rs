@@ -61,6 +61,11 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
             Ok(Command::Summarize(kind, file.clone()))
         }
+        [cmd, kind, store, rest @ ..]
+            if cmd == "summarize" && store == "--store" && kind != "--store" =>
+        {
+            parse([cmd, store, kind].into_iter().chain(rest).cloned())
+        }
         [cmd, store, kind, rest @ ..] if cmd == "summarize" && store == "--store" => {
             let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
             let pipeline = match rest {
