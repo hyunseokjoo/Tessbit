@@ -1,22 +1,5 @@
-//! Adapter for Codex PreToolUse on its `Bash` (`exec_command`) tool (#18).
-//!
-//! Codex accepts `updatedInput` only together with `permissionDecision: "allow"`,
-//! but that value approves nothing: exec policy, approval and sandbox still run
-//! on the rewritten command (codex-rs 0.179 `core/src/tools/registry.rs`,
-//! `exec_policy.rs`). Exec policy splits a `bash|zsh -lc` script made of plain
-//! words joined by `;` and `|`, checks every command and keeps the strictest
-//! result, so `cargo test` keeps its own rules as the first pipeline stage.
-//! Redirections or quoting would make that parse fail and the script be checked
-//! as one unknown command, so only the exact supported command is rewritten.
-//! For the same reason stderr cannot be merged with `2>&1` (a redirect node
-//! fails the parse, shell-command/src/bash.rs); it reaches Codex directly, ahead
-//! of the filtered stdout. `--pipeline` still ends the input when cargo exits.
-//!
-//! Known ceiling: in Codex's workspace-write or read-only sandbox the filter
-//! stage cannot write ~/.tessbit, so the call is not recorded; `--pipeline`
-//! keeps that silent so nothing is added to the model's result.
-
-use crate::hook_claude::{Object, PIPEFAIL, bash_event, read, wrap_suffix};
+use crate::hook_claude::{Object, bash_event, read};
+use crate::segments::{self, Agent};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
@@ -25,33 +8,21 @@ use std::{
     io::{Read, Write},
 };
 
-// ponytail: exact match only (#18 scope); widen to plain-word arguments later.
-// Known ceiling: the model may pick another shell through exec_command's `shell`
-// argument, which the hook cannot see; an old dash then rejects pipefail visibly.
-const SUPPORTED: &str = "cargo test";
-
-/// The PreToolUse instruction for the supported command, keeping every other
-/// input field verbatim; `None` leaves the call unchanged.
-fn wrap(bytes: &[u8], suffix: &str, login_shell: Option<&str>) -> Option<Vec<u8>> {
-    // Codex runs `<login shell> -lc <command>`; only bash and zsh are split by its
-    // exec policy and understand `set -o pipefail`. A quoted path would not parse.
-    if !matches!(login_shell, Some("bash" | "zsh")) || suffix.contains('\'') {
+fn wrap(bytes: &[u8], stem: &str, login_shell: Option<&str>) -> Option<Vec<u8>> {
+    if !matches!(login_shell, Some("bash" | "zsh")) || stem.contains('\'') {
         return None;
     }
     let event = bash_event(bytes, "PreToolUse")?;
-    // A remote target cannot run this host's tessbit path.
     if event.0.contains_key("tool_target_is_remote")
         && event.field::<bool>("tool_target_is_remote") != Some(false)
     {
         return None;
     }
     let mut input: Object = event.field("tool_input")?;
-    if input.field::<String>("command")?.trim() != SUPPORTED {
-        return None;
-    }
+    let command = segments::rewrite(input.field::<String>("command")?.trim(), stem, Agent::Codex)?;
     input.0.insert(
         "command".into(),
-        serde_json::value::to_raw_value(&format!("{PIPEFAIL}{SUPPORTED}{suffix}")).ok()?,
+        serde_json::value::to_raw_value(&command).ok()?,
     );
 
     #[derive(Serialize)]
@@ -78,12 +49,8 @@ fn wrap(bytes: &[u8], suffix: &str, login_shell: Option<&str>) -> Option<Vec<u8>
     Some(json)
 }
 
-/// File name of the current user's login shell from the passwd entry, which is
-/// what Codex runs commands with.
 fn login_shell() -> Option<String> {
     #[cfg(unix)]
-    // SAFETY: getpwuid returns a pointer into static storage or null; both
-    // pointers are checked before use and copied out immediately.
     unsafe {
         let entry = libc::getpwuid(libc::getuid());
         if entry.is_null() || (*entry).pw_shell.is_null() {
@@ -96,16 +63,14 @@ fn login_shell() -> Option<String> {
     None
 }
 
-/// Emit one rewrite instruction, or nothing. Never executes the command and
-/// records nothing; `tessbit filter` records the call once when it runs.
 pub fn run(input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());
     };
-    let Some(suffix) = wrap_suffix(&env::current_exe()?) else {
+    let Some(stem) = segments::filter_stem(&env::current_exe()?) else {
         return Ok(());
     };
-    if let Some(json) = wrap(&bytes, &suffix, login_shell().as_deref()) {
+    if let Some(json) = wrap(&bytes, &stem, login_shell().as_deref()) {
         output.write_all(&json)?;
         output.flush()?;
     }
@@ -117,6 +82,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    const STEM: &str = " | /opt/tessbit filter --mode ";
     const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";
 
     fn pre(command: &str) -> Value {
@@ -129,7 +95,7 @@ mod tests {
     }
 
     fn wrapped(event: &Value, shell: Option<&str>) -> Option<Value> {
-        wrap(&serde_json::to_vec(event).unwrap(), SUFFIX, shell)
+        wrap(&serde_json::to_vec(event).unwrap(), STEM, shell)
             .map(|json| serde_json::from_slice(&json).unwrap())
     }
 
@@ -150,6 +116,18 @@ mod tests {
     }
 
     #[test]
+    fn plain_compound_scripts_get_one_filter_per_pipeline() {
+        assert_eq!(
+            wrapped(
+                &pre("cd /w && git status && rg -n x src | head -20"),
+                Some("zsh")
+            )
+            .unwrap()["hookSpecificOutput"]["updatedInput"]["command"],
+            format!("cd /w && git status && rg -n x src | head -20{STEM}matches --pipeline")
+        );
+    }
+
+    #[test]
     fn a_local_target_is_rewritten() {
         let mut event = pre("cargo test");
         event["tool_target_is_remote"] = json!(false);
@@ -160,13 +138,14 @@ mod tests {
     fn anything_else_is_left_unchanged() {
         for command in [
             "cargo test --release",
-            "cargo  test",
             "cargo test 2>&1",
             "cargo test | tail",
             "cargo build",
             "npm test",
+            "cat a; cat b",
+            "grep x src > out",
             "",
-            &format!("{PIPEFAIL}cargo test{SUFFIX}"),
+            &format!("set -o pipefail; cargo test{SUFFIX}"),
         ] {
             assert!(wrapped(&pre(command), Some("zsh")).is_none(), "{command:?}");
         }
@@ -187,7 +166,7 @@ mod tests {
         }
         let quoted = wrap(
             &serde_json::to_vec(&pre("cargo test")).unwrap(),
-            " | '/a b/tessbit' filter --mode logs --pipeline",
+            " | '/a b/tessbit' filter --mode ",
             Some("zsh"),
         );
         assert!(quoted.is_none());

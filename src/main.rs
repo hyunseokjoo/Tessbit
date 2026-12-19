@@ -7,6 +7,7 @@ mod hook_codex;
 #[cfg(unix)]
 mod pipeline;
 mod run;
+mod segments;
 mod summarize;
 
 use cli::Command;

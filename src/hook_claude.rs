@@ -1,16 +1,4 @@
-//! Adapter for Claude Code Bash hooks.
-//!
-//! PostToolUse replaces the stdout of a command that exited 0. A nonzero exit
-//! fires PostToolUseFailure instead, which cannot replace output, so PreToolUse
-//! pipes simple commands through `tessbit filter` before they execute (#177).
-//!
-//! Contract: https://code.claude.com/docs/en/hooks#posttooluse-decision-control
-//! and https://code.claude.com/docs/en/hooks#pretooluse-decision-control
-//! All-tool replacement was announced in Claude Code's 2.1.121 changelog:
-//! https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21121
-//! This does not establish that a particular installed client applies the result.
-//! A call is recorded in stats once, and only when a replacement was emitted (#42).
-
+use crate::segments::{self, Agent};
 use futures_executor::block_on;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::value::RawValue;
@@ -22,11 +10,8 @@ use std::{
 };
 use tessbit::{Mode, Workspace};
 
-// Bound both parsing and buffering. Larger envelopes are unsupported, not errors.
 const MAX_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
-// Preserve every response value verbatim, including nested/unknown values and
-// numeric representations. Reject duplicate keys instead of choosing a value.
 pub(crate) struct Object(pub(crate) BTreeMap<String, Box<RawValue>>);
 
 impl<'de> Deserialize<'de> for Object {
@@ -80,15 +65,6 @@ pub(crate) fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
         .then_some(event)
 }
 
-/// The text `wrap` appends to a command; `None` when this binary's path is not UTF-8.
-pub(crate) fn wrap_suffix(exe: &Path) -> Option<String> {
-    Some(format!(
-        " | {} filter --mode logs --pipeline",
-        shell_path(exe)?
-    ))
-}
-
-/// `exe` as one shell word, quoted only when needed; `None` when not UTF-8.
 pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     let exe = exe.to_str()?;
     Some(
@@ -103,99 +79,19 @@ pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     )
 }
 
-// Turns on pipefail so the command's exit code, not the filter's, reaches Claude.
-pub(crate) const PIPEFAIL: &str = "set -o pipefail; ";
-
-// Builtins and precommand modifiers whose effect is lost inside a pipeline,
-// which runs them in a subshell.
-const SHELL_BUILTINS: &[&str] = &[
-    ".",
-    "alias",
-    "bg",
-    "builtin",
-    "cd",
-    "chdir",
-    "command",
-    "declare",
-    "dirs",
-    "disown",
-    "eval",
-    "exec",
-    "exit",
-    "export",
-    "fg",
-    "hash",
-    "history",
-    "jobs",
-    "local",
-    "logout",
-    "nocorrect",
-    "noglob",
-    "popd",
-    "pushd",
-    "read",
-    "readonly",
-    "return",
-    "set",
-    "setopt",
-    "shift",
-    "source",
-    "trap",
-    "typeset",
-    "ulimit",
-    "umask",
-    "unalias",
-    "unset",
-    "unsetopt",
-    "wait",
-];
-
-/// A command keeps its meaning as the first stage of a pipeline only when it is
-/// one simple command: no control operators, subshells, comments, line breaks or
-/// trailing line continuation, no redirection other than a final ` 2>&1` (zsh
-/// would copy redirected stdout into the pipe too), and a plain program name
-/// that is not a builtin changing the shell itself.
-// ponytail: rejects some safe commands (e.g. `rg "a|b"`) instead of parsing quotes.
-fn wrappable(command: &str) -> bool {
-    let command = command.trim_end();
-    let command = command.strip_suffix(" 2>&1").unwrap_or(command);
-    if command.ends_with('\\')
-        || command.contains(['|', '&', ';', '<', '>', '(', ')', '`', '#', '\n', '\r'])
-    {
-        return false;
-    }
-    command
-        .split_whitespace()
-        .find(|word| !word.contains('=') && *word != "time")
-        .is_some_and(|program| {
-            program
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_./+-@%:,".contains(c))
-                && !SHELL_BUILTINS.contains(&program)
-        })
-}
-
-/// The PreToolUse instruction that pipes a simple Bash command's stdout through
-/// `tessbit filter`, keeping every other input field verbatim. The command stays
-/// its own pipeline stage, so Claude Code still matches its allow, ask and deny
-/// rules against it.
-fn wrap(bytes: &[u8], suffix: &str) -> Option<Vec<u8>> {
+fn wrap(bytes: &[u8], stem: &str) -> Option<Vec<u8>> {
     let event = bash_event(bytes, "PreToolUse")?;
     let mut input: Object = event.field("tool_input")?;
     let command = input.field::<String>("command")?;
     let foreground = !input.0.contains_key("run_in_background")
         || input.field::<bool>("run_in_background") == Some(false);
-    if !foreground || !wrappable(&command) {
+    if !foreground {
         return None;
     }
+    let command = segments::rewrite(&command, stem, Agent::Claude)?;
     input.0.insert(
         "command".into(),
-        serde_json::value::to_raw_value(&format!(
-            "{PIPEFAIL}{} 2>&1{suffix}",
-            // Merge stderr so the filter keeps both streams in their original order.
-            command.trim_end().trim_end_matches(" 2>&1")
-        ))
-        .ok()?,
+        serde_json::value::to_raw_value(&command).ok()?,
     );
 
     #[derive(Serialize)]
@@ -221,14 +117,12 @@ fn wrap(bytes: &[u8], suffix: &str) -> Option<Vec<u8>> {
 }
 
 impl BashOutput {
-    /// `suffix` marks commands `wrap` already piped through `tessbit filter`,
-    /// which filtered and recorded them.
-    fn parse(bytes: &[u8], suffix: &str) -> Option<Self> {
+    fn parse(bytes: &[u8], stem: &str) -> Option<Self> {
         let event = bash_event(bytes, "PostToolUse")?;
         if event
             .field::<Object>("tool_input")
             .and_then(|input| input.field::<String>("command"))
-            .is_some_and(|command| command.ends_with(suffix))
+            .is_some_and(|command| command.contains(stem.trim_start()))
         {
             return None;
         }
@@ -245,7 +139,6 @@ impl BashOutput {
         })
     }
 
-    /// Returns whether a replacement instruction was written.
     fn write_replacement(mut self, bytes: Vec<u8>, mut output: impl Write) -> io::Result<bool> {
         if bytes.len() >= self.stdout.len() {
             return Ok(false);
@@ -270,8 +163,6 @@ impl BashOutput {
             hook_event_name: &'static str,
             updated_tool_output: BTreeMap<String, Box<RawValue>>,
         }
-        // Serialize before the first write so malformed/unsupported input never
-        // emits a partial replacement instruction.
         let json = serde_json::to_vec(&Response {
             hook_specific_output: Replacement {
                 hook_event_name: "PostToolUse",
@@ -285,21 +176,19 @@ impl BashOutput {
     }
 }
 
-/// Emit one rewrite or replacement object, or nothing when the event cannot be
-/// shortened. Never execute the Bash command or install hooks.
 pub fn run(workspace: &Workspace, input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());
     };
-    let Some(suffix) = wrap_suffix(&env::current_exe()?) else {
+    let Some(stem) = segments::filter_stem(&env::current_exe()?) else {
         return Ok(());
     };
-    if let Some(json) = wrap(&bytes, &suffix) {
+    if let Some(json) = wrap(&bytes, &stem) {
         output.write_all(&json)?;
         output.flush()?;
         return Ok(());
     }
-    let Some(response) = BashOutput::parse(&bytes, &suffix) else {
+    let Some(response) = BashOutput::parse(&bytes, &stem) else {
         return Ok(());
     };
     let mut filtered = Vec::new();
@@ -309,7 +198,6 @@ pub fn run(workspace: &Workspace, input: impl Read, mut output: impl Write) -> t
         &mut filtered,
         tessbit::filter,
     )?;
-    // The replacement is already written; a stats failure must not affect it.
     if response.write_replacement(filtered, output)?
         && let Err(err) = block_on(workspace.record(Mode::Logs, measured))
     {
@@ -323,10 +211,11 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    const STEM: &str = " | /opt/tessbit filter --mode ";
     const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";
 
     fn parse(bytes: &[u8]) -> Option<BashOutput> {
-        BashOutput::parse(bytes, SUFFIX)
+        BashOutput::parse(bytes, STEM)
     }
 
     fn event() -> Value {
@@ -445,8 +334,6 @@ mod tests {
 
     #[test]
     fn policy_pass_output_emits_no_instruction() {
-        // TB-15's disabled path copies the original stdout without invoking the
-        // enabled filter. Verify the adapter's observable response to that pass.
         let input = serde_json::to_vec(&event()).unwrap();
         let response = parse(&input).unwrap();
         let mut passed = Vec::new();
@@ -474,7 +361,7 @@ mod tests {
     }
 
     fn wrapped(event: &Value) -> Option<Value> {
-        wrap(&serde_json::to_vec(event).unwrap(), SUFFIX)
+        wrap(&serde_json::to_vec(event).unwrap(), STEM)
             .map(|json| serde_json::from_slice(&json).unwrap())
     }
 
@@ -502,6 +389,7 @@ mod tests {
     fn commands_whose_meaning_depends_on_the_shell_are_left_alone() {
         for command in [
             "a | b",
+            "a | head -3",
             "a && b",
             "a || b",
             "a; b",
@@ -560,11 +448,29 @@ mod tests {
     }
 
     #[test]
-    fn the_binary_path_is_quoted_only_when_needed() {
-        assert_eq!(wrap_suffix(Path::new("/opt/tessbit")).unwrap(), SUFFIX);
+    fn compound_commands_get_one_filter_per_pipeline() {
         assert_eq!(
-            wrap_suffix(Path::new("/a b/it's/tessbit")).unwrap(),
-            r" | '/a b/it'\''s/tessbit' filter --mode logs --pipeline"
+            wrapped(&pre("cd /r && git status && git diff")).unwrap()["hookSpecificOutput"]["updatedInput"]
+                ["command"],
+            format!(
+                "set -o pipefail; cd /r && git status 2>&1{STEM}git-status --pipeline && git diff 2>&1{STEM}diff --pipeline"
+            )
+        );
+        let mut input = event();
+        input["tool_input"]["command"] =
+            json!(format!("cd /r && git diff | head -9{STEM}diff --pipeline"));
+        assert!(parse(&serde_json::to_vec(&input).unwrap()).is_none());
+    }
+
+    #[test]
+    fn the_binary_path_is_quoted_only_when_needed() {
+        assert_eq!(
+            segments::filter_stem(Path::new("/opt/tessbit")).unwrap(),
+            STEM
+        );
+        assert_eq!(
+            segments::filter_stem(Path::new("/a b/it's/tessbit")).unwrap(),
+            r" | '/a b/it'\''s/tessbit' filter --mode "
         );
     }
 }
