@@ -1,18 +1,3 @@
-//! `tessbit init --agent <agent>` and `tessbit detach --agent <agent>`.
-//!
-//! Claude Code (#40, #41): the merged hook path (#186) in the user settings,
-//! `<tessbit> hook claude` for Bash on PreToolUse and PostToolUse, plus the two
-//! allow rules the PreToolUse rewrite needs (`set -o pipefail` and
-//! `<tessbit> filter`), without which every rewritten command asks for approval.
-//!
-//! Codex (#19, #20): `<tessbit> hook codex` (#18) for Bash on PreToolUse in
-//! `$CODEX_HOME/hooks.json`. Codex runs a new user hook only after the user
-//! trusts it in `/hooks`; tessbit never approves it on their behalf.
-//!
-//! The settings file is validated first and replaced atomically; every other
-//! key and entry is kept verbatim and in order. What was added is recorded in
-//! `~/.tessbit/agents/<agent>.json`, so detach removes exactly those entries.
-
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeMap};
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -53,14 +38,11 @@ impl Agent {
 
     fn min_version(self) -> [u32; 3] {
         match self {
-            // PostToolUse `updatedToolOutput` for built-in tools arrived in 2.1.121.
             Self::Claude => [2, 1, 121],
-            // ponytail: the oldest release the #18 rewrite was checked against.
             Self::Codex => [0, 179, 0],
         }
     }
 
-    /// Where each registered entry lives: (outer key, inner key) of an array.
     fn sections(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Claude => &[
@@ -72,9 +54,8 @@ impl Agent {
         }
     }
 
-    /// The entries this binary registers, as (`sections` index, value).
     fn entries(self, exe: &Path) -> Result<Vec<(usize, Value)>> {
-        let exe = crate::hook_claude::shell_path(exe).ok_or("tessbit path is not UTF-8")?;
+        let exe = super::shared::shell_path(exe).ok_or("tessbit path is not UTF-8")?;
         let hook = json!({
             "matcher": "Bash",
             "hooks": [{"type": "command", "command": format!("{exe} hook {}", self.name())}]
@@ -90,15 +71,12 @@ impl Agent {
         })
     }
 
-    /// The settings file, with its directory made absolute and canonical so
-    /// the recorded path names the same file from any working directory.
     fn settings_path(self, home: &Path) -> Result<PathBuf> {
         let (var, dir, file) = match self {
             Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
             Self::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
         };
         let configured = env::var_os(var).filter(|dir| !dir.is_empty());
-        // Codex refuses a CODEX_HOME that does not exist; do not create one.
         if self == Self::Codex
             && let Some(dir) = &configured
             && !Path::new(dir).is_dir()
@@ -119,7 +97,6 @@ impl Agent {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// A JSON object whose keys keep their order and whose values stay verbatim.
 #[derive(Default)]
 struct Ordered(Vec<(String, Box<RawValue>)>);
 
@@ -186,7 +163,6 @@ fn raw(value: &impl Serialize) -> Result<Box<RawValue>> {
     Ok(serde_json::value::to_raw_value(value)?)
 }
 
-/// The array at `outer.inner`, empty when absent; an error for any other shape.
 fn array(root: &Ordered, (outer, inner): (&str, &str)) -> Result<Vec<Box<RawValue>>> {
     root.object(outer)?
         .get(inner)
@@ -196,8 +172,6 @@ fn array(root: &Ordered, (outer, inner): (&str, &str)) -> Result<Vec<Box<RawValu
         })
 }
 
-/// Write `items` back to `outer.inner`, dropping the key (and an emptied outer
-/// object) when nothing is left.
 fn set_array(
     root: &mut Ordered,
     (outer, inner): (&str, &str),
@@ -221,11 +195,8 @@ fn same(raw: &RawValue, value: &Value) -> bool {
     serde_json::from_str::<Value>(raw.get()).is_ok_and(|parsed| parsed == *value)
 }
 
-/// Entries tessbit added: the settings file, the `sections` index and the value.
 type Record = Vec<(PathBuf, usize, Value)>;
 
-/// `path` with its directory resolved (absolute, symlinks followed) when it
-/// exists; the file name itself is kept so a symlinked settings file stays one.
 fn canonical(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     match (path.parent(), path.file_name()) {
@@ -252,8 +223,6 @@ fn read_settings(path: &Path) -> Result<Ordered> {
     }
 }
 
-/// Replace `path` with `bytes` by renaming a sibling temporary file created
-/// with the original's mode (0600 for a new file), following a symlink.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let dir = path.parent().ok_or("settings path has no parent")?;
@@ -285,8 +254,6 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 
-/// Re-indent valid JSON text by two spaces per level, keeping every token
-/// (key order, number spelling, string escapes) exactly as written.
 fn reindent(json: &str, depth: usize) -> String {
     let mut out = String::new();
     let mut depth = depth;
@@ -337,8 +304,6 @@ fn reindent(json: &str, depth: usize) -> String {
     out
 }
 
-/// Two-space indented JSON. The sections tessbit edits are re-indented; every
-/// other value is written exactly as it was read.
 fn serialize(root: &Ordered, sections: &[(&str, &str)]) -> Result<Vec<u8>> {
     let mut out = String::from("{");
     for (index, (key, value)) in root.0.iter().enumerate() {
@@ -356,7 +321,6 @@ fn serialize(root: &Ordered, sections: &[(&str, &str)]) -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-/// Fail unless the agent's CLI on PATH reports a supported `X.Y.Z` version.
 pub fn check_version(agent: Agent) -> Result<()> {
     let output = Command::new(agent.name())
         .arg("--version")
@@ -369,7 +333,6 @@ pub fn check_version(agent: Agent) -> Result<()> {
             )
         })?;
     let text = String::from_utf8_lossy(&output.stdout);
-    // `2.1.121 (Claude Code)`, `codex-cli 0.179.0`
     let version = text
         .split_whitespace()
         .find_map(|word| {
@@ -402,12 +365,6 @@ pub enum Registered {
     Already(PathBuf),
 }
 
-/// Add the missing entries; entries already present are left as they are.
-/// Entries a registration from another tessbit path (a reinstall, a dev build)
-/// recorded in this file are replaced in place while still unchanged, so a
-/// moved or deleted binary leaves no hook behind and the user's other hooks
-/// keep their positions (Codex keys hook trust by position). Call
-/// `check_version` first.
 pub fn register(agent: Agent, home: &Path, exe: &Path) -> Result<Registered> {
     let sections = agent.sections();
     let path = agent.settings_path(home)?;
@@ -461,8 +418,6 @@ pub fn register(agent: Agent, home: &Path, exe: &Path) -> Result<Registered> {
         return Ok(Registered::Already(path));
     }
     let bytes = serialize(&root, sections)?;
-    // Settings first: an entry is recorded only once it is really in the file,
-    // so detach can never remove something the user added themselves.
     write_atomically(&path, &bytes)?;
     recorded.retain(|entry| !stale(entry));
     for entry in added {
@@ -476,12 +431,9 @@ pub fn register(agent: Agent, home: &Path, exe: &Path) -> Result<Registered> {
 
 pub struct Detached {
     pub removed: usize,
-    /// Recorded entries no longer present verbatim (edited or already removed).
     pub kept: usize,
 }
 
-/// Remove exactly the recorded entries that are still present unchanged, in
-/// the settings file each was added to.
 pub fn detach(agent: Agent, home: &Path) -> Result<Detached> {
     let sections = agent.sections();
     let record = agent.record_path(home);
