@@ -342,3 +342,33 @@ fn matches_counted_runs_fold_only_within_one_path_and_separator() {
     let collision = format!("{a}:1:x\n{a}:2:y\n{a}:3:z\n{a}-4-5:\n");
     assert_eq!(compact(&collision), collision.as_bytes());
 }
+
+#[test]
+fn matches_line_numbers_at_the_u64_limit_never_wrap() {
+    let max = u64::MAX;
+    for input in [
+        format!("a.rs:{}:x\na.rs:{}:y\na.rs:3:z\n", max - 1, max),
+        format!(
+            "a.rs:{}:x\na.rs:{}:y\na.rs:{max}:z\na.rs:0:w\n",
+            max - 2,
+            max - 1
+        ),
+        // One past u64::MAX is not a number this filter folds.
+        format!("a.rs:{max}:x\na.rs:18446744073709551616:y\na.rs:18446744073709551617:z\n"),
+    ] {
+        let output = compact(&input);
+        assert_eq!(restore_any(&output), input, "{input:?}");
+        let text = std::str::from_utf8(&output).unwrap();
+        assert!(!text.contains("-0:"), "{text}");
+    }
+    let run = format!(
+        "a.rs:{}:x\na.rs:{}:y\na.rs:{max}:z\na.rs:0:w\n",
+        max - 2,
+        max - 1
+    );
+    let text = String::from_utf8(compact(&run)).unwrap();
+    assert!(
+        text.contains(&format!("\n{}-{max}:\nx\ny\nz\n0:w\n", max - 2)),
+        "{text}"
+    );
+}
