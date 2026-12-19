@@ -12,7 +12,7 @@ printf '{ "name": "a b", "count": 2 }' | ./target/debug/tessbit filter --mode js
 | Command | Behavior |
 | --- | --- |
 | `filter` or `filter --mode pass` | Stream all bytes unchanged. |
-| `filter --mode logs` | Collapse consecutive identical lines only when the output is shorter. |
+| `filter --mode logs` | Collapse consecutive identical lines, then replace a block of 6 or more lines (120+ non-space characters) that repeats an earlier block in the same output with `… N lines repeat from: <first line, trimmed, up to 60 characters>`, only when the output is shorter. Diff hunks, `path:line:` matches and path lists are left as is. |
 | `filter --mode json` | Remove structural whitespace from valid JSON while preserving duplicate keys, string contents and numeric literals. |
 
 The two transforming modes buffer up to 8 MiB plus one byte to check size.
