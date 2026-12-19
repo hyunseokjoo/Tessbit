@@ -27,6 +27,7 @@ workspace database, token counting, and stats types.
 | `pipeline.rs` | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
 | `hook_claude.rs` | `tessbit hook claude`: Claude Code Bash hook adapter | `hook_claude::run` |
 | `hook_codex.rs` | `tessbit hook codex`: Codex PreToolUse adapter | `hook_codex::run` |
+| `segments.rs` | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
 | `agent.rs` | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `agent::register`, `agent::detach` |
 | `gateway.rs` | `tessbit gateway`: loopback HTTP proxy to one model provider | `gateway::run` |
 | `gateway/transport.rs` | Upstream HTTPS client | `Transport::exchange` |
