@@ -24,22 +24,9 @@ def facts(**items):
 def search_hit(path, line):
     # Raw path:line:body, or a file header followed only by numbered hits.
     # A second header ends the group even when it contains the same numbers.
-    # A lossless range header `a-b:` directly in that group lists bodies a..b
-    # in order, so the body for `line` follows bodies a..line-1.
-    header = rf"^(?:\[file\] )?{re.escape(path)}"
-    hits = r"(?:[ \t]*\d+:[^\n]*\n)*"
-    grouped = rf"(?: \(\d+\))?:?\n{hits}[ \t]*"
-    body = rf"[ \t]*validate\({line}\)\?;$"
-    numbered = header + rf"(?::|{grouped}){line}:{body}"
-    ends = "|".join(str(end) for end in range(line, line + 200))
-    # The skipped lines are exactly the bodies start..line-1, so the match
-    # cannot run past the group into another file's bodies.
-    ranges = "|".join(
-        rf"{start}-(?:{ends}):\n"
-        + "".join(rf"[ \t]*validate\({n}\)\?;\n" for n in range(start, line))
-        for start in range(max(0, line - 199), line + 1))
-    ranged = header + rf"(?: \(\d+\))?\n{hits}(?:{ranges}){body}"
-    return rf"(?m)(?:{numbered})|(?:{ranged})"
+    header = rf"(?m)^(?:\[file\] )?{re.escape(path)}"
+    grouped = r"(?: \(\d+\))?:?\n(?:[ \t]*\d+:[^\n]*\n)*[ \t]*"
+    return header + rf"(?::|{grouped}){line}:[ \t]*validate\({line}\)\?;$"
 
 
 def cases():

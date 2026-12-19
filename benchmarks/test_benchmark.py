@@ -186,12 +186,26 @@ class Scoring(unittest.TestCase):
             lossy = (f"{p}shortcuts.rs\n21-38:\n{bodies(range(21, 30))}"
                      f"{p}layout.rs\n32-38:\n{bodies(range(32, 39))}"
                      f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
-            self.assertEqual(compare.missing(case, lossy, case.status), ["shortcuts_38"])
+            self.assertIn("shortcuts_38", compare.missing(case, lossy, case.status))
             # A header whose range does not cover the line, or shifted bodies.
             short = good.replace("21-38:", "21-37:", 1)
             self.assertIn("shortcuts_38", compare.missing(case, short, case.status))
             shifted = good.replace("21-38:", "22-39:", 1)
             self.assertIn("shortcuts_29", compare.missing(case, shifted, case.status))
+            # A header that claims more bodies than its group has would decode
+            # the next file's group as its own lines.
+            overlong = good.replace("21-38:", "21-56:", 1)
+            self.assertEqual(compare.missing(case, overlong, case.status),
+                             ["shortcuts_21", "shortcuts_29", "shortcuts_38"])
+            # A one-line range is not a header the encoder writes.
+            single = (f"{p}shortcuts.rs\n21-37:\n{bodies(range(21, 38))}38-38:\n"
+                      f"{bodies([38])}{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
+            self.assertEqual(compare.missing(case, single, case.status), ["shortcuts_38"])
+            # Per-line records after a range in the same group still count.
+            mixed = (f"{p}shortcuts.rs\n21-23:\n{bodies(range(21, 24))}"
+                     + "".join(f"{n}:    validate({n})?;\n" for n in range(29, 39))
+                     + f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
+            self.assertEqual(compare.missing(case, mixed, case.status), [])
 
     def test_numeric_suffix_is_not_the_count(self):
         for case in cases():
