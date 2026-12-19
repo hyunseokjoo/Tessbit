@@ -1,5 +1,6 @@
 mod diff;
 mod engine;
+mod git_status;
 mod json;
 mod logs;
 mod matches;
@@ -37,6 +38,7 @@ pub enum Mode {
     Paths,
     Diff,
     ReadBlocks,
+    GitStatus,
 }
 
 impl Mode {
@@ -49,6 +51,7 @@ impl Mode {
             Self::Paths => "paths",
             Self::Diff => "diff",
             Self::ReadBlocks => "read-blocks",
+            Self::GitStatus => "git-status",
         }
     }
 }
@@ -95,6 +98,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Paths => &[&paths::PathsBit, &read_blocks::ReadBlocksBit],
         Mode::Diff => &[&diff::DiffBit],
         Mode::ReadBlocks => &[&read_blocks::ReadBlocksBit],
+        Mode::GitStatus => &[&git_status::GitStatusBit, &read_blocks::ReadBlocksBit],
     }
 }
 

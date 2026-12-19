@@ -76,7 +76,7 @@ def cases():
               + "\tdeleted:    src/legacy.rs\n\nUntracked files:\n\tsrc/new.rs\n")
     yield Case("git", "git-status", status, "git-status",
                dict(facts(branch="develop", changed="shortcut_13.rs", new="src/new.rs"),
-                    deletion=r"(?:deleted:|D\b|-)\s*src/legacy\.rs"))
+                    deletion=r"(?:deleted:|D\b|-)\s*src/legacy\.rs"), "git-status")
     log = "".join(f"commit {i:040x}\nAuthor: Sam <sam@example.org>\n"
                   f"Date:   Mon Jan 5 10:00:00 2026 +0000\n\n    Fix panel {i:02}\n\n"
                   for i in range(18, 0, -1))
