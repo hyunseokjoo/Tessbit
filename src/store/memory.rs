@@ -1,6 +1,7 @@
 use super::Workspace;
 use crate::Result;
-use sqlx_core::query_scalar::query_scalar;
+use sqlx_core::{query_as::query_as, query_scalar::query_scalar};
+use sqlx_sqlite::SqliteConnection;
 
 impl Workspace {
     /// Saves one explicit note in the memory space this worktree selected and
@@ -29,5 +30,118 @@ impl Workspace {
         .fetch_optional(&mut conn)
         .await?;
         Ok(id.ok_or("no memory space is selected here; run tessbit init in a project")?)
+    }
+}
+
+const SEARCH_LIMIT: i64 = 5;
+const EXCERPT_CHARS: usize = 240;
+/// `snippet` wraps each hit in these, so the excerpt can be cut around it.
+const HIT_START: char = '\u{1}';
+const HIT_END: char = '\u{2}';
+
+impl Workspace {
+    /// Up to five notes of this worktree's selected space that match `query`
+    /// as plain text, best BM25 score first and ties by ID, each with a
+    /// one-line excerpt of at most 240 characters.
+    pub async fn search_notes(&self, query: &str) -> Result<Vec<(i64, String)>> {
+        let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
+        // The whole query is one quoted phrase, so `*`, `OR` and quotes stay literal.
+        let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+        let mut found = self.matching(&mut conn, &phrase).await?;
+        // `SessionStart에서` is one token; retry a lone ASCII identifier as a prefix.
+        let mut chars = query.chars();
+        let identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric())
+            && query.len() >= 3;
+        if found.is_empty() && identifier {
+            found = self.matching(&mut conn, &format!("{phrase} *")).await?;
+        }
+        Ok(found
+            .into_iter()
+            .map(|(id, snippet)| (id, excerpt(&snippet)))
+            .collect())
+    }
+
+    async fn matching(
+        &self,
+        conn: &mut SqliteConnection,
+        fts_query: &str,
+    ) -> Result<Vec<(i64, String)>> {
+        // Space filter comes before LIMIT, so other spaces never push results out.
+        Ok(query_as(
+            "SELECT note.id, snippet(memory_note_fts, 0, char(1), char(2), '…', 64)
+             FROM memory_note_fts
+             JOIN memory_note AS note ON note.id = memory_note_fts.rowid
+             JOIN scope_memory_space AS chosen
+               ON chosen.project_id = note.project_id AND chosen.space_id = note.space_id
+             WHERE memory_note_fts MATCH ? AND chosen.scope_id = ?
+             ORDER BY bm25(memory_note_fts), note.id
+             LIMIT ?",
+        )
+        .bind(fts_query)
+        .bind(self.scope_id())
+        .bind(SEARCH_LIMIT)
+        .fetch_all(conn)
+        .await?)
+    }
+}
+
+/// One line of at most 240 characters that keeps the first hit, with `…`
+/// marking text cut on either side.
+fn excerpt(marked: &str) -> String {
+    let line = marked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hit = line.chars().position(|c| c == HIT_START).unwrap_or(0);
+    let chars: Vec<char> = line
+        .chars()
+        .filter(|&c| c != HIT_START && c != HIT_END)
+        .collect();
+    if chars.len() <= EXCERPT_CHARS {
+        return chars.into_iter().collect();
+    }
+    // A third of the window is context before the hit, unless the note ends sooner.
+    let start = hit
+        .saturating_sub(EXCERPT_CHARS / 3)
+        .min(chars.len() - EXCERPT_CHARS);
+    let end = start + EXCERPT_CHARS;
+    let (from, to) = (
+        start + usize::from(start > 0),
+        end - usize::from(end < chars.len()),
+    );
+    let mut text = String::from(if start > 0 { "…" } else { "" });
+    text.extend(&chars[from..to]);
+    if end < chars.len() {
+        text.push('…');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excerpt_is_one_line_and_cut_on_char_boundaries() {
+        assert_eq!(excerpt("a\n  \u{1}b\u{2}\tc "), "a b c");
+        let exact = "가".repeat(EXCERPT_CHARS);
+        assert_eq!(excerpt(&exact), exact);
+        let long = excerpt(&"가".repeat(EXCERPT_CHARS + 1));
+        assert_eq!(long.chars().count(), EXCERPT_CHARS);
+        assert!(long.ends_with("가…"));
+    }
+
+    #[test]
+    fn excerpt_keeps_a_hit_far_into_the_note() {
+        for (before, after) in [(1000, 1000), (1000, 3), (3, 1000)] {
+            let marked = format!(
+                "{} \u{1}needle\u{2} {}",
+                "앞".repeat(before),
+                "뒤".repeat(after)
+            );
+            let text = excerpt(&marked);
+            assert!(text.contains("needle"), "{before}/{after}: {text}");
+            assert_eq!(text.chars().count(), EXCERPT_CHARS);
+            assert_eq!(text.starts_with('…'), before > 100);
+            assert_eq!(text.ends_with('…'), after > 200);
+        }
     }
 }

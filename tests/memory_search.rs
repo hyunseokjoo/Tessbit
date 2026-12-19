@@ -1,0 +1,275 @@
+use futures_executor::block_on;
+use sqlx_core::{
+    connection::{ConnectOptions, Connection},
+    query::query,
+    query_scalar::query_scalar,
+};
+use sqlx_sqlite::SqliteConnectOptions;
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+};
+use tessbit::Workspace;
+
+/// `main` and its linked worktree `linked` form one Git project; `other` is a
+/// separate directory project.
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tessbit-memory-search-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        for dir in ["main", "other"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for args in [
+            &["init", "--quiet"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+            &["worktree", "add", "--quiet", "-b", "linked", "../linked"],
+        ] {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(root.join("main"))
+                .env_clear()
+                .env("HOME", &root)
+                .env("XDG_CONFIG_HOME", root.join("config"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let home = Self(root);
+        for dir in ["main", "linked", "other"] {
+            block_on(home.workspace(dir).init()).unwrap();
+        }
+        home
+    }
+
+    fn workspace(&self, dir: &str) -> Workspace {
+        Workspace::new(&self.0.join(dir), &self.0).unwrap()
+    }
+
+    fn tessbit(&self, dir: &str, args: &[&str], stdin: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+            .args(args)
+            .current_dir(self.0.join(dir))
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
+            .env("XDG_CONFIG_HOME", self.0.join("config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn add(&self, dir: &str, note: &str) -> i64 {
+        block_on(self.workspace(dir).add_note(note)).unwrap()
+    }
+
+    fn search(&self, dir: &str, query: &str) -> Vec<i64> {
+        block_on(self.workspace(dir).search_notes(query))
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn cli_searches_only_the_current_project_space() {
+    let home = Home::new();
+    let add = |dir, note: &str| {
+        let out = home.tessbit(dir, &["memory", "add"], note);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let ours = add("main", "결정: 검색은 FTS5 \"BM25\" 순서");
+    add("other", "결정: 검색은 FTS5 다른 프로젝트");
+
+    let search = |dir, query| {
+        let out = home.tessbit(dir, &["memory", "search", query], "");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let expected = format!("{ours}\t결정: 검색은 FTS5 \"BM25\" 순서\n");
+    for query in ["결정", "FTS5", "\"BM25\"", "BM25\" 순서"] {
+        assert_eq!(search("main", query), expected, "{query}");
+    }
+    // The linked worktree selected the same default space of the same project.
+    assert_eq!(search("linked", "FTS5"), expected);
+    assert_eq!(search("main", "없는검색어"), "");
+}
+
+#[test]
+fn ties_break_by_id_and_only_five_are_returned() {
+    let home = Home::new();
+    let ids: Vec<i64> = (0..7).map(|_| home.add("main", "same tie note")).collect();
+    assert_eq!(home.search("main", "tie"), ids[..5]);
+}
+
+#[test]
+fn other_projects_and_spaces_never_push_results_out() {
+    let home = Home::new();
+    // Denser matches elsewhere would outrank ours if they were not filtered first.
+    for _ in 0..6 {
+        home.add("other", "budget budget budget");
+    }
+    block_on(async {
+        let mut conn = SqliteConnectOptions::new()
+            .filename(home.0.join(".tessbit/tessbit.db"))
+            .connect()
+            .await
+            .unwrap();
+        let project = home.workspace("main").project_id().to_owned();
+        query("INSERT INTO memory_space(project_id, name) VALUES (?, 'side')")
+            .bind(&project)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let side: i64 = query_scalar("SELECT id FROM memory_space WHERE name = 'side'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        for _ in 0..6 {
+            query("INSERT INTO memory_note(project_id, space_id, body) VALUES (?, ?, 'budget budget')")
+                .bind(&project)
+                .bind(side)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        conn.close().await.unwrap();
+    });
+    let ours = home.add("main", "a long note that mentions the budget only once");
+    assert_eq!(home.search("main", "budget"), [ours]);
+}
+
+#[test]
+fn korean_particles_fall_back_to_prefix_only_without_exact_hits() {
+    let home = Home::new();
+    let particle = home.add("main", "SessionStart에서 고정 메모를 전달한다");
+    let fts = home.add("main", "FTS5에서 BM25로 정렬한다");
+    assert_eq!(home.search("main", "SessionStart"), [particle]);
+    assert_eq!(home.search("main", "FTS5"), [fts]);
+
+    let exact = home.add("main", "SessionStart hook output");
+    assert_eq!(home.search("main", "SessionStart"), [exact]);
+
+    // User syntax never widens the match.
+    for query in [
+        "*",
+        "Session*",
+        "SessionStart OR FTS5",
+        "\"FTS5\" OR \"hook\"",
+        "\"",
+    ] {
+        assert!(home.search("main", query).is_empty(), "{query}");
+    }
+}
+
+#[test]
+fn excerpt_is_one_line_within_240_characters() {
+    let home = Home::new();
+    let body = format!("머리말\n{}", "긴한글문장 ".repeat(100));
+    let id = home.add("main", &body);
+    let found = block_on(home.workspace("main").search_notes("머리말")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, id);
+    assert!(found[0].1.starts_with("머리말 긴한글문장"));
+    assert!(!found[0].1.contains('\n'));
+    assert!(found[0].1.chars().count() <= 240);
+    assert!(found[0].1.ends_with('…'));
+}
+
+#[test]
+fn excerpt_shows_a_hit_past_the_first_240_characters() {
+    let home = Home::new();
+    let filler = |word: &str, n| vec![word; n].join(" ");
+    let english = home.add(
+        "main",
+        &format!(
+            "{} needlehit {}",
+            filler("configuration", 150),
+            filler("configuration", 150)
+        ),
+    );
+    let paths = home.add(
+        "main",
+        &format!("{} pathhit", filler("src/store/memory.rs", 20)),
+    );
+    let korean = home.add("main", &format!("{} 끝단어", filler("가나다라", 61)));
+    for (id, query) in [
+        (english, "needlehit"),
+        (paths, "pathhit"),
+        (korean, "끝단어"),
+    ] {
+        let found = block_on(home.workspace("main").search_notes(query)).unwrap();
+        assert_eq!(found.len(), 1, "{query}");
+        assert_eq!(found[0].0, id);
+        assert!(found[0].1.contains(query), "{query}: {}", found[0].1);
+        assert!(found[0].1.chars().count() <= 240);
+    }
+}
+
+#[test]
+fn deleted_and_edited_notes_leave_the_index() {
+    let home = Home::new();
+    let gone = home.add("main", "obsolete decision");
+    let edited = home.add("main", "draft wording");
+    block_on(async {
+        let mut conn = SqliteConnectOptions::new()
+            .filename(home.0.join(".tessbit/tessbit.db"))
+            .connect()
+            .await
+            .unwrap();
+        query("DELETE FROM memory_note WHERE id = ?")
+            .bind(gone)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        query("UPDATE memory_note SET body = 'final wording' WHERE id = ?")
+            .bind(edited)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    });
+    assert!(home.search("main", "obsolete").is_empty());
+    assert!(home.search("main", "draft").is_empty());
+    assert_eq!(home.search("main", "final"), [edited]);
+}

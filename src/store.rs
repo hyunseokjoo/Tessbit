@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/010_bit_policy.sql"),
     include_str!("store/011_gateway_request.sql"),
     include_str!("store/012_gateway_first_text.sql"),
+    include_str!("store/013_memory_search.sql"),
 ];
 
 /// Git detection spawns subprocesses, so ids are computed on first use.
