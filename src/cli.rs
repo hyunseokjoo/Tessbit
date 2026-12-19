@@ -14,6 +14,10 @@ pub enum Command {
         daily: bool,
         json: bool,
     },
+    Audit {
+        days: u64,
+        json: bool,
+    },
     Gateway(SocketAddr),
     Filter {
         mode: Mode,
@@ -101,6 +105,29 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                 }
             }
             Ok(Command::Stats { daily, json })
+        }
+        [arg, flags @ ..] if arg == "audit" => {
+            let (mut days, mut json) = (None, false);
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
+                match flag.to_str() {
+                    Some("--json") if !json => json = true,
+                    Some("--days") if days.is_none() => {
+                        days = Some(
+                            flags
+                                .next()
+                                .and_then(|v| v.to_str()?.parse().ok())
+                                .filter(|&n| n > 0)
+                                .ok_or(())?,
+                        )
+                    }
+                    _ => return Err(()),
+                }
+            }
+            Ok(Command::Audit {
+                days: days.unwrap_or(14),
+                json,
+            })
         }
         [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
         [arg, sub] if arg == "memory" && sub == "add" => Ok(Command::MemoryAdd),
@@ -199,6 +226,27 @@ mod tests {
     #[test]
     fn version_preserves_prerelease() {
         assert_eq!(version("1.2.3-rc.1"), "tessbit 1.2.3-rc.1");
+    }
+
+    #[test]
+    fn audit_flags_are_parsed() {
+        let parse = |args: &[&str]| parse(args.iter().map(Into::into));
+        assert_eq!(
+            parse(&["audit"]),
+            Ok(Command::Audit {
+                days: 14,
+                json: false
+            })
+        );
+        assert_eq!(
+            parse(&["audit", "--json", "--days", "3"]),
+            Ok(Command::Audit {
+                days: 3,
+                json: true
+            })
+        );
+        assert!(parse(&["audit", "--days", "0"]).is_err());
+        assert!(parse(&["audit", "--days"]).is_err());
     }
 
     #[test]

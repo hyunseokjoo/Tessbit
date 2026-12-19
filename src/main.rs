@@ -1,3 +1,4 @@
+mod audit;
 mod cli;
 mod display;
 mod gateway;
@@ -234,6 +235,13 @@ fn run(command: Command) -> Result<u8> {
                 display::stats(&mut out, &report)?;
             }
         }
+        Command::Audit { days, json } => audit::run(
+            &home()?,
+            env::var_os("CLAUDE_CONFIG_DIR").map(Into::into),
+            days,
+            json,
+            &mut out,
+        )?,
         Command::ImportUsage => {
             let response = serde_json::from_reader(io::stdin().lock())
                 .map_err(|_| "expected a single JSON response with id and usage")?;
@@ -350,7 +358,7 @@ fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         let modes = Mode::ALL.map(Mode::name).join("|");
         eprintln!(
-            "Usage: tessbit --version | init [--agent claude|codex [--store]] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | forget <ref> | run [--store] -- <program> [args...] | hook claude|codex [--store] | summarize <kind> --keep <new-file> | summarize --store <kind> [--pipeline] | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init [--agent claude|codex [--store]] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] | audit [--days N] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | forget <ref> | run [--store] -- <program> [args...] | hook claude|codex [--store] | summarize <kind> --keep <new-file> | summarize --store <kind> [--pipeline] | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

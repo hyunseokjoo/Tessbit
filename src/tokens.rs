@@ -24,7 +24,7 @@ fn pre_tokenizer() -> Result<&'static fancy_regex::Regex, Unmeasured> {
         .map_err(Clone::clone)
 }
 
-pub(crate) fn check_token_spans(input: &str, output: &str) -> Result<(), Unmeasured> {
+pub fn check_token_spans(input: &str, output: &str) -> Result<(), Unmeasured> {
     let scanner = pre_tokenizer()?;
     let has_long_piece = check_token_spans_with(scanner, input, output)?;
     if has_long_piece {

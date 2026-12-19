@@ -2,7 +2,7 @@
 
 Every command starts in `src/main.rs`: `cli::parse` turns the arguments into a
 `cli::Command`, and `run` in `main.rs` dispatches it. `run`, `hook`, `summarize`,
-`gateway` and `init/detach --agent` go to their own module below. `init`, `status`,
+`gateway` and `init/detach --agent` go to their own module below. `audit` goes to `audit.rs`. `init`, `status`,
 `stats`, `usage import`, `recall`, `bit` and `memory …` are a few lines in `run`
 that call `Workspace` methods in `store/`.
 The library crate (`src/lib.rs`) holds what commands share: filters, the
@@ -44,6 +44,7 @@ workspace database, token counting, and stats types.
 | `tokens/vocabulary.rs` | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
 | `metrics.rs` | Stats and usage report types | `Report` |
 | `display.rs` | Text rendering of `tessbit stats` | `display::stats` |
+| `audit.rs` | `tessbit audit`: token cost breakdown from local Claude Code and Codex transcripts | `audit::run` |
 
 ## Outside `src/`
 
@@ -58,4 +59,4 @@ workspace database, token counting, and stats types.
 | `assets/` | Embedded tokenizer ranks ([how to regenerate](tokenizer-ranks.md)) |
 | `npm/`, `pyproject.toml`, `scripts/` | npm and Python wheel packaging |
 | `.github/workflows/ci.yml` | CI checks |
-| `docs/` | This map, [Gateway](GATEWAY.md), [stats JSON](stats-json.md) |
+| `docs/` | This map, [Gateway](GATEWAY.md), [stats JSON](stats-json.md), [audit JSON](audit-json.md) |
