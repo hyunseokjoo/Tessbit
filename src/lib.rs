@@ -1,10 +1,10 @@
-//! Tessbit's local API. Commands and future dashboards share these types.
-pub mod bit_policy;
 mod bits;
+#[path = "report/metrics.rs"]
 mod metrics;
 mod store;
 mod tokens;
 
+pub use bits::policy as bit_policy;
 pub use bits::{
     Bit, ByteCounts, FilterEngine, Filtered, JsonBit, LogBit, Mode, OutputGuard, diff_summary,
     filter, filter_with_counter,
