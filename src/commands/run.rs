@@ -76,7 +76,7 @@ fn run_with_filter<W: Write>(
         .args(args)
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit());
-    let policy = crate::policy(workspace);
+    let policy = crate::commands::policy(workspace);
     let mut applied_mode = Mode::Pass;
     let mut filtered = None;
     let code = execute(&mut command, output, |input, output| {
