@@ -8,10 +8,13 @@ use std::collections::BTreeMap;
 
 impl Workspace {
     pub async fn record(&self, mode: Mode, filtered: Filtered) -> Result<()> {
+        self.record_as(mode.name(), filtered).await
+    }
+
+    pub async fn record_as(&self, name: &str, filtered: Filtered) -> Result<()> {
         let Some(mut conn) = self.existing().await? else {
             return Ok(());
         };
-        // Statistics are best effort: never stall the wrapped command on a busy database.
         query("PRAGMA busy_timeout = 250")
             .execute(&mut conn)
             .await?;
@@ -42,7 +45,7 @@ impl Workspace {
              VALUES (?, ?, ?, ?)",
         )
         .bind(self.scope_id())
-        .bind(mode.name())
+        .bind(name)
         .bind(i64::try_from(filtered.bytes.input_bytes)?)
         .bind(i64::try_from(filtered.bytes.output_bytes)?)
         .execute(&mut *tx)

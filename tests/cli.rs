@@ -81,12 +81,11 @@ fn unknown_mode_prints_only_diagnostics() {
     let output = invoke(&["filter", "--mode", "unknown"], b"");
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    // Only the `--mode` list (from `Mode::ALL`) may change with new modes.
     let modes = tessbit::Mode::ALL.map(tessbit::Mode::name).join("|");
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "Usage: tessbit --version | init [--agent claude|codex] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude|codex | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]\n"
+            "Usage: tessbit --version | init [--agent claude|codex] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude|codex | summarize <kind> --keep <new-file> | summarize <kind> --store [--pipeline] | gateway [--listen IP:PORT]\n"
         )
     );
 }

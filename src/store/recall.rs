@@ -7,9 +7,9 @@ use std::io::{Cursor, Read};
 const NOT_FOUND: &str = "stored original not found";
 const INVALID: &str = "stored original failed integrity verification";
 
+const AMBIGUOUS: &str = "stored original reference is ambiguous; use the full reference";
+
 impl Workspace {
-    /// Return the complete original only after scope, framing, length and hash checks.
-    /// The caller must finish this operation before writing anything to stdout.
     pub async fn recall(&self, reference: &str) -> Result<Vec<u8>> {
         if !valid_reference(reference) {
             return Err("invalid original reference".into());
@@ -17,14 +17,20 @@ impl Workspace {
         let Some(mut conn) = self.existing().await? else {
             return Err(NOT_FOUND.into());
         };
-        let row = query(
-            "SELECT zstd_bytes, original_bytes, sha256 FROM stored_original WHERE scope_id = ? AND reference = ?",
+        let mut rows = query(
+            "SELECT zstd_bytes, original_bytes, sha256 FROM stored_original
+             WHERE scope_id = ? AND reference >= ? AND reference < ? || 'g' LIMIT 2",
         )
         .bind(self.scope_id())
         .bind(reference)
-        .fetch_optional(&mut conn)
-        .await?
-        .ok_or(NOT_FOUND)?;
+        .bind(reference)
+        .fetch_all(&mut conn)
+        .await?;
+        let row = match rows.len() {
+            0 => return Err(NOT_FOUND.into()),
+            1 => rows.remove(0),
+            _ => return Err(AMBIGUOUS.into()),
+        };
         let compressed: Vec<u8> = row.try_get("zstd_bytes").map_err(|_| INVALID)?;
         let original_bytes: i64 = row.try_get("original_bytes").map_err(|_| INVALID)?;
         let sha256: Vec<u8> = row.try_get("sha256").map_err(|_| INVALID)?;
@@ -33,7 +39,7 @@ impl Workspace {
 }
 
 fn valid_reference(reference: &str) -> bool {
-    reference.len() == 37
+    matches!(reference.len(), super::original::SHORT_REFERENCE | 37)
         && reference.starts_with("orig_")
         && reference.as_bytes()[5..]
             .iter()
@@ -46,7 +52,6 @@ fn restore(compressed: &[u8], original_bytes: i64, sha256: &[u8]) -> Result<Vec<
         .ok()
         .and_then(|length| length.checked_add(1))
         .ok_or(INVALID)?;
-    // Reject skippable frames and non-Zstd formats, including empty compressed input.
     if !compressed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) || sha256.len() != 32 {
         return Err(INVALID.into());
     }
@@ -54,7 +59,6 @@ fn restore(compressed: &[u8], original_bytes: i64, sha256: &[u8]) -> Result<Vec<
         .map_err(|_| INVALID)?
         .single_frame();
     let mut original = Vec::new();
-    // Bound expansion by the stored length without allocating an untrusted capacity.
     decoder
         .by_ref()
         .take(limit)
@@ -131,9 +135,13 @@ mod tests {
     #[test]
     fn validates_the_exact_reference_grammar() {
         assert!(valid_reference(REFERENCE));
+        assert!(valid_reference(&REFERENCE[..17]));
         for invalid in [
             "",
             "orig_",
+            "orig_0123456789a",
+            "orig_0123456789abc",
+            "orig_0123456789AB",
             "orig_0123456789ABCDEF0123456789abcdef",
             "orig_0123456789abcdef0123456789abcdeg",
             "orig_0123456789abcdef0123456789abcde",
@@ -221,6 +229,29 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(a.recall(REFERENCE).await.unwrap(), original);
+            assert_eq!(a.recall(&REFERENCE[..17]).await.unwrap(), original);
+            let sibling = "orig_0123456789abffffffffffffffffffff";
+            let other = b"sibling with the same short reference";
+            query("INSERT INTO stored_original(reference, scope_id, zstd_bytes, original_bytes, sha256) VALUES (?, ?, ?, ?, ?)")
+                .bind(sibling)
+                .bind(a.scope_id())
+                .bind(compressed(other))
+                .bind(other.len() as i64)
+                .bind(Sha256::digest(other).to_vec())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(
+                a.recall(&REFERENCE[..17]).await.unwrap_err().to_string(),
+                AMBIGUOUS
+            );
+            assert_eq!(a.recall(REFERENCE).await.unwrap(), original);
+            assert_eq!(a.recall(sibling).await.unwrap(), other);
+            query("DELETE FROM stored_original WHERE reference = ?")
+                .bind(sibling)
+                .execute(&mut conn)
+                .await
+                .unwrap();
             let missing = a
                 .recall("orig_ffffffffffffffffffffffffffffffff")
                 .await
