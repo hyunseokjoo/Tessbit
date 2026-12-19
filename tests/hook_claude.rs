@@ -1,6 +1,3 @@
-//! TB-17 CLI acceptance tests, pending TB-15 and `hook claude` dispatch wiring.
-//! All inputs are synthetic. No Claude process, user account or hook installation.
-
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -42,7 +39,6 @@ impl Sandbox {
         output
     }
 
-    /// Any exit other than 0 would surface as a hook error in Claude Code.
     fn call(&self, args: &[&str], input: &[u8]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
             .args(args)
@@ -195,7 +191,6 @@ fn current_scope_logs_policy_survives_processes_and_only_replacements_are_record
     }
     assert_eq!(calls(&sandbox), 0);
 
-    // Same HOME/DB, independent uninitialized scope: policy defaults to enabled.
     let original_project = sandbox.project.clone();
     sandbox.project = sandbox.root.join("other-project");
     fs::create_dir(&sandbox.project).unwrap();
@@ -212,7 +207,6 @@ fn current_scope_logs_policy_survives_processes_and_only_replacements_are_record
     let stdout = input["tool_response"]["stdout"].as_str().unwrap();
     assert_eq!(stats["total"]["input_bytes"], stdout.len(), "{stats}");
     assert_eq!(stats["filters"][0]["mode"], "logs", "{stats}");
-    // Unsupported tools and unchanged output still record nothing.
     let mut read = input.clone();
     read["tool_name"] = json!("Read");
     assert!(sandbox.hook(&serde_json::to_vec(&read).unwrap()).is_empty());
@@ -238,9 +232,6 @@ fn a_broken_database_keeps_the_replacement_and_exit_zero() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("statistics unavailable"));
 }
 
-/// #177: a failing command reaches Claude filtered, with its stderr and exit
-/// code, and is recorded once even though PostToolUse also fires on success.
-/// The command stays its own pipeline stage so permission rules still match it.
 #[cfg(unix)]
 #[test]
 fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
@@ -276,7 +267,6 @@ fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
         "{command}"
     );
 
-    // What Claude Code's Bash tool would do with the rewritten command.
     let ran = Command::new("/bin/bash")
         .args(["-c", command])
         .env_clear()
@@ -292,7 +282,6 @@ fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
     );
     assert!(ran.stderr.is_empty());
 
-    // PostToolUse for a wrapped command leaves the already-filtered output alone.
     let mut post = event();
     post["tool_input"]["command"] = json!(command);
     assert!(sandbox.hook(&serde_json::to_vec(&post).unwrap()).is_empty());
@@ -302,8 +291,6 @@ fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
     assert_eq!(stats["total"]["calls"], 1, "{stats}");
 }
 
-/// A wrapped command killed by a terminating signal sent to its process group
-/// (Ctrl-C, a stopped background task) still delivers its filtered output.
 #[cfg(unix)]
 #[test]
 fn a_signalled_pipeline_still_delivers_filtered_output() {
@@ -331,7 +318,6 @@ fn a_signalled_pipeline_still_delivers_filtered_output() {
         .process_group(0)
         .spawn()
         .unwrap();
-    // Wait until the producer has printed and is sleeping.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !Command::new("pgrep")
         .args(["-g", &child.id().to_string(), "sleep"])
@@ -357,7 +343,6 @@ fn script(dir: &std::path::Path, name: &str, body: &str) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Run a rewritten-style pipeline the way Claude Code's Bash tool would.
 #[cfg(unix)]
 fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time::Duration) {
     let started = std::time::Instant::now();
@@ -379,9 +364,6 @@ fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time
     (output, started.elapsed())
 }
 
-/// A command that leaves a background process holding stdout returns when the
-/// command exits, as it does without tessbit, and the background process is
-/// not killed by a closed pipe.
 #[cfg(unix)]
 #[test]
 fn a_background_child_does_not_hold_the_call_open() {
@@ -406,14 +388,12 @@ fn a_background_child_does_not_hold_the_call_open() {
         assert!(stdout.ends_with("server started\n"), "{shell}: {stdout}");
         assert_eq!(output.status.code(), Some(5), "{shell}");
         assert!(elapsed.as_secs() < 30, "{shell}: {elapsed:?}");
-        // Past its first write after we returned, the writer is still running.
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "{shell}: writer died");
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
 }
 
-/// stderr is merged before the filter, so both streams keep their order.
 #[cfg(unix)]
 #[test]
 fn stdout_and_stderr_keep_their_order() {
@@ -428,8 +408,6 @@ fn stdout_and_stderr_keep_their_order() {
     assert_eq!(output.status.code(), Some(4));
 }
 
-/// A background child that keeps writing never lets the pipe go idle; the
-/// call still returns once the command itself exits, with its output.
 #[cfg(unix)]
 #[test]
 fn a_chatty_background_child_does_not_hold_the_call_open() {
@@ -455,8 +433,6 @@ fn a_chatty_background_child_does_not_hold_the_call_open() {
     unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
-/// In a pipeline tessbit's stderr is part of the tool result, so a broken or
-/// read-only store adds nothing to it; the command's own output still comes through.
 #[cfg(unix)]
 #[test]
 fn an_unusable_store_adds_nothing_to_a_wrapped_result() {
@@ -476,4 +452,18 @@ fn an_unusable_store_adds_nothing_to_a_wrapped_result() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn output_written_before_a_background_child_is_kept_whole() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "bgrep.sh",
+        "#!/bin/sh\nfor i in 1 2 3; do echo retrying connection; done\nsleep 1 &\nexit 3\n",
+    );
+    let (output, _) = pipeline(&sandbox, "/bin/bash", "./bgrep.sh");
+    assert_eq!(output.stdout, "retrying connection ×3\n".as_bytes());
+    assert_eq!(output.status.code(), Some(3));
 }
