@@ -21,6 +21,10 @@ pub enum Command {
         pipeline: bool,
     },
     Summarize(summarize::Kind, OsString),
+    SummarizeStore {
+        kind: summarize::Kind,
+        pipeline: bool,
+    },
     MemoryAdd,
     Recall(String),
     Run(OsString, Vec<OsString>),
@@ -43,6 +47,15 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         [cmd, kind, keep, file] if cmd == "summarize" && keep == "--keep" => {
             let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
             Ok(Command::Summarize(kind, file.clone()))
+        }
+        [cmd, kind, store, rest @ ..] if cmd == "summarize" && store == "--store" => {
+            let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
+            let pipeline = match rest {
+                [] => false,
+                [flag] if flag == "--pipeline" => true,
+                _ => return Err(()),
+            };
+            Ok(Command::SummarizeStore { kind, pipeline })
         }
         [arg, action, name] if arg == "bit" => {
             let enabled = match action.to_str() {

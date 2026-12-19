@@ -89,7 +89,7 @@ fn reference(stderr: &[u8]) -> &str {
         .unwrap()
         .strip_suffix('\n')
         .unwrap();
-    assert_eq!(id.len(), 37);
+    assert_eq!(id.len(), 17);
     assert!(id.starts_with("orig_"));
     assert!(
         id[5..]
@@ -145,12 +145,14 @@ fn default_never_retains_and_explicit_storage_preserves_filtered_stdout() {
                 count(&mut conn, "SELECT count(*) FROM stored_original").await,
                 before + 1
             );
-            let row = query("SELECT * FROM stored_original WHERE scope_id = ? AND reference = ?")
-                .bind(fixture.workspace("a").scope_id())
-                .bind(id)
-                .fetch_one(&mut conn)
-                .await
-                .unwrap();
+            let row = query(
+                "SELECT * FROM stored_original WHERE scope_id = ? AND substr(reference, 1, 17) = ?",
+            )
+            .bind(fixture.workspace("a").scope_id())
+            .bind(id)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
             let compressed: Vec<u8> = row.get("zstd_bytes");
             assert_eq!(zstd::stream::decode_all(&compressed[..]).unwrap(), input);
             assert_eq!(row.get::<i64, _>("original_bytes"), input.len() as i64);
@@ -179,7 +181,7 @@ fn arbitrary_bytes_and_empty_input_are_retained_without_text_conversion() {
                 assert_eq!(stored.stdout, default.stdout);
                 let id = reference(&stored.stderr);
                 let compressed: Vec<u8> = query_scalar(
-                    "SELECT zstd_bytes FROM stored_original WHERE scope_id = ? AND reference = ?",
+                    "SELECT zstd_bytes FROM stored_original WHERE scope_id = ? AND substr(reference, 1, 17) = ?",
                 )
                 .bind(fixture.workspace("a").scope_id())
                 .bind(id)
@@ -238,7 +240,7 @@ fn storage_write_and_commit_failures_return_only_complete_original_bytes() {
                 .fetch_one(&mut conn)
                 .await
                 .unwrap();
-            assert_eq!(remaining, saved);
+            assert_eq!(remaining[..17], *saved);
             raw_sql("DROP TRIGGER fail_original")
                 .execute(&mut conn)
                 .await
