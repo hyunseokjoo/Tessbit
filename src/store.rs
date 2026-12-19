@@ -451,7 +451,6 @@ mod tests {
         );
         fs::create_dir(root.join("linked/sub")).unwrap();
         git("bare.git", &["init", "--quiet", "--bare"]);
-        // Branch names containing "worktree" must not disable the disk path.
         git("main", &["branch", "my-worktree-branch"]);
         git(
             "main",
@@ -496,12 +495,23 @@ mod tests {
         ] {
             assert!(!changes_layout(line), "{line}");
         }
-        // A config-driven layout is delegated to git and still agrees.
         git("main", &["config", "core.bare", "true"]);
         assert!(plain_git_dir(&root.join("main/.git")).is_none());
         let cwd = root.join("main/sub");
         assert_eq!(worktree_root(&cwd), git_worktree_root(&cwd));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn read_backlink_accepts_64_kib_and_rejects_one_byte_more() {
+        let dir = std::env::temp_dir().join(format!("tessbit-backlink-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("gitdir");
+        fs::write(&path, vec![b'x'; 64 * 1024]).unwrap();
+        assert_eq!(read_backlink(&path).map(|b| b.len()), Some(64 * 1024));
+        fs::write(&path, vec![b'x'; 64 * 1024 + 1]).unwrap();
+        assert_eq!(read_backlink(&path), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -527,7 +537,6 @@ mod tests {
         });
     }
 
-    /// A v3 database holding two identical filter calls and one usage row.
     async fn v3_home(name: &str) -> (PathBuf, Workspace, SqliteConnection) {
         let home = std::env::temp_dir().join(format!("tessbit-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
@@ -592,7 +601,6 @@ mod tests {
             ws.init().await.unwrap();
             assert_eq!(snapshot(&mut conn).await, first);
 
-            // New calls never reuse an ID, even after the newest call is gone.
             let max = *first.0.last().unwrap();
             query("DELETE FROM filter_event WHERE id = ?")
                 .bind(max)
@@ -635,7 +643,6 @@ mod tests {
                 .bind(tokens.map(|t| t.1))
                 .bind(unmeasured.map(str::to_owned))
             };
-            // Half-measured rows are not a valid state.
             assert!(
                 link(ws.scope_id(), None, None)
                     .execute(&mut conn)
@@ -664,7 +671,6 @@ mod tests {
                     .await
                     .is_err()
             );
-            // A counting failure is stored without tokenizer metadata or counts.
             query(
                 "INSERT INTO token_measurement(scope_id, call_id, unmeasured)
                  SELECT ?, max(id), 'tokenizer unavailable' FROM filter_event",
