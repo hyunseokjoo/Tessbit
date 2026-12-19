@@ -26,7 +26,44 @@ fn roundtrip(address: SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
         + 4;
     let head = std::str::from_utf8(&bytes[..offset]).unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-    (status, bytes[offset..].to_vec())
+    if !head.contains("\r\nTransfer-Encoding: chunked\r\n") {
+        return (status, bytes[offset..].to_vec());
+    }
+    let (body, complete) = dechunk(&bytes[offset..]);
+    assert!(complete, "relayed response is missing its final chunk");
+    (status, body)
+}
+
+// Decode the gateway's chunked framing. Returns the bytes decoded so far and
+// whether the terminating chunk arrived; a partial trailing chunk or the
+// failure marker ends decoding.
+pub(super) fn dechunk(mut bytes: &[u8]) -> (Vec<u8>, bool) {
+    let mut body = Vec::new();
+    while let Some(end) = bytes.windows(2).position(|part| part == b"\r\n") {
+        if bytes == gateway::INVALID_CHUNK {
+            break;
+        }
+        let size = usize::from_str_radix(std::str::from_utf8(&bytes[..end]).unwrap(), 16).unwrap();
+        let rest = &bytes[end + 2..];
+        if rest.len() < size + 2 {
+            break;
+        }
+        assert_eq!(&rest[size..size + 2], b"\r\n");
+        if size == 0 {
+            return (body, true);
+        }
+        body.extend_from_slice(&rest[..size]);
+        bytes = &rest[size + 2..];
+    }
+    (body, false)
+}
+
+fn read_body(response: gateway::ProviderResponse) -> (u16, Vec<u8>) {
+    let mut body = Vec::new();
+    let status = response.status;
+    let mut reader = response.body;
+    reader.read_to_end(&mut body).unwrap();
+    (status, body)
 }
 
 fn valid_request(body: &str) -> String {
@@ -117,8 +154,7 @@ fn rust_path_preserves_success_and_429_bytes_once_and_rejects_before_transport()
         selected
     });
     let body_cases = [
-        r#"{"stream":true}"#,
-        r#"{"str\u0065am":true}"#,
+        r#"{"stream":true,"stream":true}"#,
         r#"{"stream":true,"stream":false}"#,
         r#"{"stream":false,"stream":false}"#,
         r#"{"stream":"false"}"#,
@@ -219,7 +255,7 @@ fn cli_relays_once_ignores_environment_proxies_and_keeps_logs_and_database_clean
         );
     }
     for body in [
-        r#"{"stream":true}"#,
+        r#"{"stream":"true"}"#,
         r#"{"stream":true,"stream":false}"#,
         "invalid",
     ] {
@@ -279,23 +315,18 @@ fn real_transport_refuses_redirects_and_never_retries_failures() {
             .unwrap()
             .send_once(|prepared| transport.exchange(prepared));
         if (300..400).contains(&status) {
-            assert_eq!(result, Err(gateway::ProviderError::Redirect));
+            assert_eq!(result.err(), Some(gateway::ProviderError::Redirect));
         } else {
-            assert_eq!(
-                result.unwrap(),
-                gateway::ProviderResponse {
-                    status,
-                    body: REPLY.to_vec()
-                }
-            );
+            assert_eq!(read_body(result.unwrap()), (status, REPLY.to_vec()));
         }
     }
     assert_eq!(
         provider
             .prepare(valid_request(MODEL_BODY).as_bytes())
             .unwrap()
-            .send_once(|prepared| transport.exchange(prepared)),
-        Err(gateway::ProviderError::Transport)
+            .send_once(|prepared| transport.exchange(prepared))
+            .err(),
+        Some(gateway::ProviderError::Transport)
     );
     assert_no_connection(&mock.join().unwrap());
     assert_no_connection(&forbidden);
@@ -322,8 +353,7 @@ fn real_transport_keeps_chunked_and_encoded_response_entity_bytes() {
         .unwrap()
         .send_once(|prepared| transport.exchange(prepared))
         .unwrap();
-    assert_eq!(response.status, 200);
-    assert_eq!(response.body, gzip);
+    assert_eq!(read_body(response), (200, gzip.to_vec()));
     assert_no_connection(&mock.join().unwrap());
 }
 
@@ -340,7 +370,7 @@ fn transport_never_normalizes_the_configured_path_into_a_different_target() {
             .prepare(valid_request(MODEL_BODY).as_bytes())
             .unwrap()
             .send_once(|prepared| transport.exchange(prepared));
-        assert_eq!(result, Err(gateway::ProviderError::Transport));
+        assert_eq!(result.err(), Some(gateway::ProviderError::Transport));
         assert_no_connection(&selected);
     }
 }

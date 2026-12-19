@@ -16,6 +16,8 @@ const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nUnauthorized\n";
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n";
+// Not a hexadecimal chunk size: marks a relayed body as failed mid-stream.
+pub(crate) const INVALID_CHUNK: &[u8] = b"!\r\n";
 const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Gateway\n";
 
@@ -56,13 +58,17 @@ pub(crate) fn serve_connection(
         || connection
             .set_write_timeout(Some(Duration::from_secs(2)))
             .is_err()
+        // Each relayed chunk must leave immediately, not wait for a delayed ACK.
+        || connection.set_nodelay(true).is_err()
     {
         return;
     }
     let failure = match authenticate(connection, token) {
         Ok(request) => match handler(&request) {
             Ok(response) => {
-                let _ = response.write_to(connection);
+                // A failure after the status line has been sent can only close
+                // the connection; the missing final chunk marks it incomplete.
+                let _ = response.relay(connection);
                 return;
             }
             Err(ProviderError::Request) => BAD_REQUEST,
@@ -73,39 +79,57 @@ pub(crate) fn serve_connection(
     let _ = connection.write_all(failure);
 }
 
-#[derive(PartialEq, Eq)]
 pub(crate) struct ProviderResponse {
     pub(crate) status: u16,
-    pub(crate) body: Vec<u8>,
+    pub(crate) body: Box<dyn Read>,
 }
 
 impl std::fmt::Debug for ProviderResponse {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.debug_struct("ProviderResponse")
             .field("status", &self.status)
-            .field("body_length", &self.body.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl ProviderResponse {
-    fn write_to(&self, connection: &mut impl Write) -> std::io::Result<()> {
-        let reason = if self.status == 204 {
-            "No Content"
-        } else {
-            "Upstream"
-        };
+    // Send the status first, then each upstream read as one HTTP chunk as soon
+    // as it arrives. Read boundaries are not SSE event boundaries; the bytes are
+    // never parsed, joined or split here.
+    fn relay(mut self, connection: &mut impl Write) -> std::io::Result<()> {
+        // RFC 9110 forbids a body on 204. A 304 never reaches relay.
+        if self.status == 204 {
+            return connection.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
         write!(
             connection,
-            "HTTP/1.1 {} {reason}\r\nConnection: close\r\n",
+            "HTTP/1.1 {} Upstream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             self.status
         )?;
-        // RFC 9110 forbids Content-Length on 204. A 304 never reaches relay.
-        if self.status != 204 {
-            write!(connection, "Content-Length: {}\r\n", self.body.len())?;
+        let mut buffer = vec![0; 16 * 1024];
+        let mut chunk = Vec::with_capacity(buffer.len() + 16);
+        loop {
+            let length = match self.body.read(&mut buffer) {
+                Ok(length) => length,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    // With Connection: close, Node's fetch (undici) accepts a
+                    // chunked body cut at a chunk boundary as complete. An
+                    // invalid chunk-size line makes every client report an error.
+                    let _ = connection.write_all(INVALID_CHUNK);
+                    return Err(error);
+                }
+            };
+            // A zero-length read writes the terminating chunk.
+            chunk.clear();
+            write!(chunk, "{length:x}\r\n")?;
+            chunk.extend_from_slice(&buffer[..length]);
+            chunk.extend_from_slice(b"\r\n");
+            connection.write_all(&chunk)?;
+            if length == 0 {
+                return Ok(());
+            }
         }
-        connection.write_all(b"\r\n")?;
-        connection.write_all(&self.body)
     }
 }
 
@@ -365,7 +389,7 @@ impl ModelProvider {
         if body.len() > MAX_BODY {
             return Err(ProviderError::Request);
         }
-        validate_nonstreaming(body)?;
+        validate_stream_flag(body)?;
         let mut bytes = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.target, self.authority, self.credential, body.len()
@@ -410,21 +434,22 @@ impl ProviderRequest<'_> {
 }
 
 // Inspect only the streaming switch and retain the original JSON bytes. Reject
-// duplicate/escaped stream keys rather than letting provider parsers disagree.
-fn validate_nonstreaming(body: &[u8]) -> std::result::Result<(), ProviderError> {
+// duplicate or non-boolean stream keys rather than letting provider parsers disagree.
+fn validate_stream_flag(body: &[u8]) -> std::result::Result<(), ProviderError> {
     use serde::de::{self, IgnoredAny, MapAccess, Visitor};
-    struct Nonstreaming;
-    impl<'de> Visitor<'de> for Nonstreaming {
+    struct StreamFlag;
+    impl<'de> Visitor<'de> for StreamFlag {
         type Value = ();
         fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            out.write_str("a nonstreaming model request object")
+            out.write_str("a model request object")
         }
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<(), M::Error> {
             let mut seen = false;
             while let Some(key) = map.next_key::<String>()? {
                 if key == "stream" {
-                    if seen || map.next_value::<bool>()? {
-                        return Err(de::Error::custom("unsupported streaming request"));
+                    map.next_value::<bool>()?;
+                    if seen {
+                        return Err(de::Error::custom("duplicate stream key"));
                     }
                     seen = true;
                 } else {
@@ -435,7 +460,7 @@ fn validate_nonstreaming(body: &[u8]) -> std::result::Result<(), ProviderError> 
         }
     }
     let mut json = serde_json::Deserializer::from_slice(body);
-    serde::Deserializer::deserialize_map(&mut json, Nonstreaming)
+    serde::Deserializer::deserialize_map(&mut json, StreamFlag)
         .and_then(|()| json.end())
         .map_err(|_| ProviderError::Request)
 }

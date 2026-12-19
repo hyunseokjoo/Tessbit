@@ -454,7 +454,7 @@ fn serve_authenticated_connection(
         handler(request);
         Ok(gateway::ProviderResponse {
             status: 204,
-            body: Vec::new(),
+            body: Box::new(std::io::empty()),
         })
     });
 }
@@ -496,7 +496,7 @@ fn loopback_exchange(
         .map_err(|_| ())?;
     Ok(gateway::ProviderResponse {
         status,
-        body: Vec::new(),
+        body: Box::new(std::io::empty()),
     })
 }
 
@@ -661,7 +661,7 @@ fn gateway_rejects_actual_redirect_statuses_without_contacting_location() {
             .send_once(loopback_exchange)
             .map(|response| response.status);
         if (300..400).contains(&status) {
-            assert_eq!(result, Err(gateway::ProviderError::Redirect));
+            assert_eq!(result.err(), Some(gateway::ProviderError::Redirect));
         } else {
             assert_eq!(result, Ok(status));
         }
@@ -728,7 +728,7 @@ fn invalid_provider_settings_stop_before_transport_and_errors_are_redacted() {
                 })
                 .map(|response| response.status)
         });
-        assert_eq!(result, Err(gateway::ProviderError::Configuration));
+        assert_eq!(result.err(), Some(gateway::ProviderError::Configuration));
         let error = result.unwrap_err();
         assert_eq!(error.to_string(), "Invalid Gateway provider configuration");
         for marker in [
@@ -780,7 +780,7 @@ fn provider_preserves_configured_https_and_ipv6_authorities_and_redacts_exchange
                     assert!(bytes.starts_with(format!("POST {target} HTTP/1.1\r\n").as_bytes()));
                     Ok(gateway::ProviderResponse {
                         status: 204,
-                        body: Vec::new(),
+                        body: Box::new(std::io::empty()),
                     })
                 })
                 .map(|response| response.status),
@@ -1258,3 +1258,5 @@ fn filter_and_stats_never_bind_even_when_network_binding_is_denied() {
 
 #[path = "gateway/forwarding.rs"]
 mod forwarding;
+#[path = "gateway/streaming.rs"]
+mod streaming;
