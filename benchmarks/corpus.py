@@ -91,24 +91,74 @@ def cases():
     yield Case("rust", "cargo-test", rust, "cargo-test",
                facts(failure="panel::test_bounds", location="src/panel.rs:72:5",
                      assertion="max < 8", passed="40 passed", failed="1 failed"), "summary:cargo-test", 101)
+    # Real `python -m pytest -v -p no:cacheprovider` output, pytest 9.0.3 in a
+    # clean venv, paths shortened to /work. Issue #142.
+    rows = "".join(
+        f"{f'tests/test_api.py::test_param[{i}] PASSED':<73}[{(i + 1) * 100 // 31:3}%]\n"
+        for i in range(30))
     pytest = ("============================= test session starts ==============================\n"
-              "collected 31 items\n\n"
-              + "".join(f"tests/test_api.py::test_param[{i}] PASSED\n" for i in range(30))
-              + "tests/test_api.py::test_empty FAILED\n\n================ FAILURES ================\n"
-              "________________ test_empty ________________\nE   AssertionError: missing uid\n"
-              "tests/test_api.py:42: AssertionError\n================ short test summary info ================\n"
+              "platform darwin -- Python 3.12.10, pytest-9.0.3, pluggy-1.7.0 -- /work/.venv/bin/python\n"
+              "rootdir: /work/app\ncollecting ... collected 31 items\n\n" + rows
+              + "tests/test_api.py::test_empty FAILED                                     [100%]\n\n"
+              "=================================== FAILURES ===================================\n"
+              "__________________________________ test_empty __________________________________\n\n"
+              "    def test_empty():\n        record = make()\n        # uid is required\n"
+              ">       assert \"uid\" in record, \"missing uid\"\nE       AssertionError: missing uid\n"
+              "E       assert 'uid' in {}\n\ntests/test_api.py:42: AssertionError\n"
+              "=============================== warnings summary ===============================\n"
+              + "".join(f"tests/test_api.py::test_param[{i}]\n"
+                        f"  /work/app/tests/test_api.py:13: DeprecationWarning: slow path {i}\n"
+                        f"    warnings.warn(f\"slow path {{i}}\", DeprecationWarning)\n\n" for i in (3, 7))
+              + "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n"
+              "=========================== short test summary info ============================\n"
               "FAILED tests/test_api.py::test_empty - AssertionError: missing uid\n"
-              "================= 1 failed, 30 passed, 2 warnings in 0.20s =================\n")
+              "=================== 1 failed, 30 passed, 2 warnings in 0.03s ===================\n")
     yield Case("python", "pytest", pytest, "pytest",
                facts(failure="test_empty", location="tests/test_api.py:42", error="missing uid",
                      passed="30 passed", failed="1 failed", warnings="2 warnings"), "summary:pytest", 1)
-    vitest = (" RUN  v3.0.0\n" + "".join(f" ✓ src/tab{i}.test.ts (2 tests) 4ms\n" for i in range(25))
-              + " ❯ src/panel.test.ts (1 test | 1 failed) 12ms\n"
-              " FAIL  src/panel.test.ts > panel > rejects missing key\n"
-              "AssertionError: expected 403 to be 401\n ❯ src/panel.test.ts:17:4\n"
-              " Test Files  1 failed | 25 passed (26)\n      Tests  1 failed | 50 passed (51)\n")
+    # Real `npx vitest run 2>&1` output, Vitest 5.1.2 on Node 24.13.0 with no
+    # TTY and no NO_COLOR, path shortened to /work/app. It prints no row per
+    # passing file. Issue #142.
+    vitest = """
+ RUN  v5.1.2 /work/app
+
+ ❯ src/panel.test.ts (1 test | 1 failed) 7ms
+   ❯ panel (1)
+     × rejects missing key 6ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/panel.test.ts > panel > rejects missing key
+AssertionError: expected 403 to be 401 // Object.is equality
+
+- Expected
++ Received
+
+- 401
++ 403
+
+ ❯ src/panel.test.ts:17:24
+     15|   // 403 is reserved for a key without access.
+     16|   test("rejects missing key", () => {
+     17|     expect(status({})).toBe(401);
+       |                        ^
+     18|   });
+     19| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 25 passed (26)
+      Tests  1 failed | 50 passed (51)
+   Start at  09:01:46
+   Duration  758ms (import 48%, transform 27%, worker 13%, tests 12%)
+
+    Isolate  26 workers spawned · ~134ms startup each (spawn + environment, per file)
+             at least ~253ms faster with isolate: false — reuses workers across files instead of one per file
+
+"""
     yield Case("javascript", "vitest", vitest, "vitest",
-               dict(facts(failure="rejects missing key", location="src/panel.test.ts:17:4",
+               dict(facts(failure="rejects missing key", location="src/panel.test.ts:17:24",
                           error="expected 403 to be 401"),
                     passed=r"(?m)^[ \t]*(?:Tests[ \t]+[^\n]*\b50 passed\b|PASS \(50\) FAIL \(\d+\)$)",
                     failed=r"(?m)^[ \t]*(?:Tests[ \t]+1 failed\b|PASS \(\d+\) FAIL \(1\)$)"),
