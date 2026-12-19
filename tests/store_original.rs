@@ -85,7 +85,7 @@ async fn count(conn: &mut SqliteConnection, sql: &'static str) -> i64 {
 fn reference(stderr: &[u8]) -> &str {
     let text = std::str::from_utf8(stderr).unwrap();
     let id = text
-        .strip_prefix("tessbit: stored original ")
+        .strip_prefix("tessbit: original stored; restore with: tessbit recall ")
         .unwrap()
         .strip_suffix('\n')
         .unwrap();

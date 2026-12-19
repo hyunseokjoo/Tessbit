@@ -13,6 +13,7 @@ pub enum Command {
     Filter { mode: Mode, store: bool },
     Summarize(summarize::Kind, OsString),
     MemoryAdd,
+    Recall(String),
 }
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
@@ -40,6 +41,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         }
         [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
         [arg, sub] if arg == "memory" && sub == "add" => Ok(Command::MemoryAdd),
+        [arg, id] if arg == "recall" => Ok(Command::Recall(id.to_str().ok_or(())?.to_owned())),
         [arg] if arg == "init" => Ok(Command::Init),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
