@@ -58,7 +58,10 @@ pub(super) fn dechunk(mut bytes: &[u8]) -> (Vec<u8>, bool) {
     (body, false)
 }
 
-pub(super) fn gateway_rows(database: &std::path::Path) -> Vec<(String, String, Option<i64>, i64)> {
+// request_id, outcome, status, total_ms, first_text_ms
+type GatewayRow = (String, String, Option<i64>, i64, Option<i64>);
+
+pub(super) fn gateway_rows(database: &std::path::Path) -> Vec<GatewayRow> {
     use sqlx_core::{connection::ConnectOptions, query_as::query_as};
     futures_executor::block_on(async {
         let mut conn = sqlx_sqlite::SqliteConnectOptions::new()
@@ -66,7 +69,7 @@ pub(super) fn gateway_rows(database: &std::path::Path) -> Vec<(String, String, O
             .connect()
             .await
             .unwrap();
-        query_as("SELECT request_id, outcome, status, total_ms FROM gateway_request ORDER BY rowid")
+        query_as("SELECT request_id, outcome, status, total_ms, first_text_ms FROM gateway_request ORDER BY rowid")
             .fetch_all(&mut conn)
             .await
             .unwrap()
@@ -236,6 +239,7 @@ fn rust_path_preserves_success_and_429_bytes_once_and_rejects_before_transport()
             relay: gateway::Relay::Completed,
             status: Some(status),
             total: Duration::ZERO,
+            first_text: None,
         }))
     );
     assert!(outcomes[2..].iter().all(Option::is_none));
@@ -311,7 +315,7 @@ fn cli_relays_once_ignores_environment_proxies_and_keeps_logs_and_database_clean
     let rows = gateway_rows(&database);
     assert_eq!(
         rows.iter()
-            .map(|(_, outcome, status, _)| (outcome.as_str(), *status))
+            .map(|(_, outcome, status, _, _)| (outcome.as_str(), *status))
             .collect::<Vec<_>>(),
         [("completed", Some(200)), ("completed", Some(429))]
     );
