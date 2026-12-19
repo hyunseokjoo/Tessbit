@@ -51,7 +51,7 @@ workspace database, token counting, and stats types.
 |------|----------------|
 | `tests/` | Integration tests, one file per feature (`summary_*.rs` for summarizers, filter names for Bits) |
 | `tests/common/` | Shared test helpers |
-| `tests/gateway/`, `tests/fixtures/` | Gateway sub-tests and recorded tool output |
+| `tests/gateway/`, `tests/workspace/`, `tests/fixtures/` | Gateway and workspace sub-tests, recorded tool output |
 | `benches/filters.rs` | `cargo bench` throughput for filters |
 | `benchmarks/` | Token comparison against rtk (`compare.py`, `corpus.py`, `RESULTS.md`) |
 | `examples/` | Offline filter and task-cost evaluations |
