@@ -4,6 +4,7 @@ mod json;
 mod logs;
 mod pytest;
 mod rust;
+mod tsc;
 mod vitest;
 
 use std::{
@@ -22,6 +23,7 @@ pub enum Kind {
     Logs,
     Json,
     Vitest,
+    Tsc,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             "logs" => Some(Self::Logs),
             "json" => Some(Self::Json),
             "vitest" => Some(Self::Vitest),
+            "tsc" => Some(Self::Tsc),
             _ => None,
         }
     }
@@ -47,6 +50,7 @@ impl Kind {
             Self::Logs => logs::summarize(text),
             Self::Json => json::summarize(text),
             Self::Vitest => vitest::summarize(text),
+            Self::Tsc => tsc::summarize(text),
         }
     }
 }
