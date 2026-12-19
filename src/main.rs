@@ -88,10 +88,20 @@ fn workspace() -> Result<Workspace> {
     Workspace::new(&env::current_dir()?, home.as_ref())
 }
 
+// Set for `filter --pipeline`: its stderr is the agent's tool result, so
+// tessbit's own warnings must not be added to it.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn warn(message: std::fmt::Arguments) {
+    if !QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    }
+}
+
 /// The scope's Bit policy; an unreadable policy keeps the default (all enabled).
 fn policy(ws: &Workspace) -> BitPolicy {
     block_on(ws.bit_policy()).unwrap_or_else(|err| {
-        eprintln!("tessbit: bit policy unavailable: {err}");
+        warn(format_args!("tessbit: bit policy unavailable: {err}"));
         BitPolicy::default()
     })
 }
@@ -120,9 +130,10 @@ fn run(command: Command) -> Result<u8> {
             pipeline,
         } => {
             outlive_interrupts();
+            QUIET.store(pipeline, std::sync::atomic::Ordering::Relaxed);
             let mut input: Box<dyn Read> = match pipeline {
                 #[cfg(unix)]
-                true => Box::new(pipeline::StageInput),
+                true => Box::new(pipeline::StageInput::new()),
                 _ => Box::new(io::stdin().lock()),
             };
             let filtered = if store {
@@ -157,10 +168,7 @@ fn run(command: Command) -> Result<u8> {
                 pipeline::drain_in_background();
             }
             if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered))) {
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "tessbit: statistics unavailable: {err}"
-                );
+                warn(format_args!("tessbit: statistics unavailable: {err}"));
             }
         }
         Command::HookClaude => {

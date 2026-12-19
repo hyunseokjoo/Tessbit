@@ -427,3 +427,53 @@ fn stdout_and_stderr_keep_their_order() {
     assert_eq!(output.stdout, b"1\n2\n3\n4\n5\n");
     assert_eq!(output.status.code(), Some(4));
 }
+
+/// A background child that keeps writing never lets the pipe go idle; the
+/// call still returns once the command itself exits, with its output.
+#[cfg(unix)]
+#[test]
+fn a_chatty_background_child_does_not_hold_the_call_open() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "chatty.sh",
+        "#!/bin/sh\n(while :; do echo tick; sleep 0.05; done) &\necho \"pid=$!\"\nsleep 0.3\necho started\n",
+    );
+    let (output, elapsed) = pipeline(&sandbox, "/bin/bash", "./chatty.sh");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let pid: i32 = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("pid="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(stdout.contains("started\n"), "{stdout}");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(elapsed.as_secs() < 20, "{elapsed:?}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "writer died");
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+/// In a pipeline tessbit's stderr is part of the tool result, so a broken or
+/// read-only store adds nothing to it; the command's own output still comes through.
+#[cfg(unix)]
+#[test]
+fn an_unusable_store_adds_nothing_to_a_wrapped_result() {
+    let sandbox = Sandbox::new();
+    sandbox.invoke(&["init"], b"");
+    fs::write(sandbox.home.join(".tessbit/tessbit.db"), b"corrupt").unwrap();
+    script(
+        &sandbox.project,
+        "rep.sh",
+        "#!/bin/sh\nfor i in 1 2 3; do echo retrying connection; done\nexit 2\n",
+    );
+    let (output, _) = pipeline(&sandbox, "/bin/bash", "./rep.sh");
+    assert_eq!(output.stdout, "retrying connection ×3\n".as_bytes());
+    assert!(
+        output.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(2));
+}

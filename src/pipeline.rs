@@ -4,17 +4,23 @@
 //! A command that starts a background process (`server &`) leaves that process
 //! holding the pipe, so waiting for EOF would block until the server exits,
 //! while the shell without tessbit returns as soon as the command does. Here the
-//! input instead ends once it is idle and the shell that runs both stages has
-//! no other live child, that is, the producing stage has exited.
+//! input instead ends once the shell that runs both stages has no other live
+//! child, that is, the producing stage has exited: what is already buffered in
+//! the pipe is read (up to a cap, since a background writer may keep adding),
+//! then the input ends even if the pipe is still busy.
 
 use std::{
     io::{self, Read},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
-// ponytail: 100 ms idle poll; a stage that is alive but silent costs one
-// process-table scan per tick.
-const IDLE_MS: libc::c_int = 100;
+// ponytail: the producer is checked at most every 100 ms, one process-table
+// scan each; a faster check would cost more scans on chatty commands.
+const CHECK_EVERY: Duration = Duration::from_millis(100);
+// After the producer exits, the pipe may still hold its last output plus
+// whatever a background writer adds; read at most this much more.
+const BACKLOG_CAP: usize = 1 << 20;
 
 // The input ended because the producing stage exited while something else
 // still held the pipe open.
@@ -24,29 +30,60 @@ pub fn detached() -> bool {
     DETACHED.load(Ordering::Relaxed)
 }
 
-pub struct StageInput;
+pub struct StageInput {
+    checked: Instant,
+    /// Bytes still allowed from the backlog once the producer has exited.
+    backlog: Option<usize>,
+}
+
+impl StageInput {
+    pub fn new() -> Self {
+        Self {
+            checked: Instant::now(),
+            backlog: None,
+        }
+    }
+}
+
+/// Wait up to `timeout_ms` for stdin to become readable (or hit EOF).
+fn readable(timeout_ms: libc::c_int) -> io::Result<bool> {
+    loop {
+        let mut fd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd for the duration of the call.
+        match unsafe { libc::poll(&mut fd, 1, timeout_ms) } {
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            -1 => return Err(io::Error::last_os_error()),
+            ready => return Ok(ready > 0),
+        }
+    }
+}
 
 impl Read for StageInput {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if detached() {
-            return Ok(0);
-        }
         loop {
-            let mut fd = libc::pollfd {
-                fd: libc::STDIN_FILENO,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd for the duration of the call.
-            match unsafe { libc::poll(&mut fd, 1, IDLE_MS) } {
-                -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-                -1 => return Err(io::Error::last_os_error()),
-                0 if !sibling_alive() => {
+            if let Some(left) = self.backlog {
+                if left == 0 || !readable(0)? {
                     DETACHED.store(true, Ordering::Relaxed);
                     return Ok(0);
                 }
-                0 => {}
-                _ => return io::stdin().read(buf),
+                let limit = buf.len().min(left);
+                let read = io::stdin().read(&mut buf[..limit])?;
+                self.backlog = Some(left - read);
+                return Ok(read);
+            }
+            if self.checked.elapsed() >= CHECK_EVERY {
+                self.checked = Instant::now();
+                if !sibling_alive() {
+                    self.backlog = Some(BACKLOG_CAP);
+                    continue;
+                }
+            }
+            if readable(CHECK_EVERY.as_millis() as libc::c_int)? {
+                return io::stdin().read(buf);
             }
         }
     }
