@@ -42,6 +42,23 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Every mode, in the order `filter --mode` lists them. A new mode goes
+    /// here, in `name` and in `mode_bits`; the CLI picks it up from these.
+    pub const ALL: [Self; 8] = [
+        Self::Pass,
+        Self::Logs,
+        Self::Json,
+        Self::Matches,
+        Self::Paths,
+        Self::Diff,
+        Self::ReadBlocks,
+        Self::GitStatus,
+    ];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Pass => "pass",

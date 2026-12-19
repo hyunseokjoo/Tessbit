@@ -84,17 +84,13 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                 match flag.to_str() {
                     Some("--store") if !store => store = true,
                     Some("--mode") if mode.is_none() => {
-                        mode = Some(match flags.next().and_then(|v| v.to_str()) {
-                            Some("pass") => Mode::Pass,
-                            Some("logs") => Mode::Logs,
-                            Some("json") => Mode::Json,
-                            Some("matches") => Mode::Matches,
-                            Some("paths") => Mode::Paths,
-                            Some("diff") => Mode::Diff,
-                            Some("read-blocks") => Mode::ReadBlocks,
-                            Some("git-status") => Mode::GitStatus,
-                            _ => return Err(()),
-                        })
+                        mode = Some(
+                            flags
+                                .next()
+                                .and_then(|v| v.to_str())
+                                .and_then(Mode::parse)
+                                .ok_or(())?,
+                        )
                     }
                     _ => return Err(()),
                 }
