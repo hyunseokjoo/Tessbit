@@ -21,6 +21,7 @@ MODES = {
     "ls-long": ("ls",),
     "git-status": ("git status",),
     "git-log": ("git log",),
+    "git-branch": ("git branch",),
     "wc": ("wc",),
 }
 
