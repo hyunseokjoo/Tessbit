@@ -9,7 +9,7 @@ transcript text, command argument, path or prompt appears in it.
 | Field | Meaning |
 | --- | --- |
 | `schema_version` | Integer `1`. Additive fields keep the version; removing, renaming or changing units raises it. Consumers ignore unknown fields. |
-| `days` | The look-back window in days. A transcript file counts when it was modified within the window. |
+| `days` | The look-back window in days. Only files modified within the window are opened, and only API calls whose own `timestamp` falls within it are counted. Tool results are counted whatever their timestamp, since in-window calls still re-read them. |
 | `providers` | One object per source, in order `claude`, `codex`. |
 
 ## Provider
@@ -18,8 +18,9 @@ transcript text, command argument, path or prompt appears in it.
 | --- | --- |
 | `provider` | `claude` or `codex`. |
 | `files` | Transcript files read. Files reached through more than one root (a symlinked `$CLAUDE_CONFIG_DIR/projects`) count once. |
-| `calls` | API calls after deduplication by `message.id` (Claude) or `response_id` (Codex). |
+| `calls` | API calls after deduplication by `message.id` (Claude) or `response_id` (Codex). Calls whose usage counters are all zero (Claude's `<synthetic>` messages) are left out. |
 | `input_tokens` | Sum of uncached input, cache writes and cache reads over all calls. |
+| `skipped` | What could not be counted: `unparsed_lines` (non-empty lines that are not valid JSON), `uncounted_results` (tool results the tokenizer could not count; they are left out of tables 2 and 3), `undated_calls` (calls without a parseable timestamp; left out of every table). |
 | `cost` | Table 1, below. |
 | `input_composition` | Table 2. |
 | `tool_results` | Table 3. |
@@ -42,7 +43,7 @@ Rows `fixed_prefix`, `tool_results`, `other`, each with `tokens` and `percent` o
 - `fixed_prefix`: for every call, the smaller of its context and the first
   call's context in the same file. The first call's context approximates the
   system prompt, tools and instructions that every later call re-reads.
-- `tool_results`: the sum over tool results of the result's o200k token count
+- `tool_results`: tool results are deduplicated by `tool_use_id` (Claude) or `call_id` (Codex) across all files. The value is the sum over tool results of the result's o200k token count
   times the number of API calls after it in the same file, stopping at the next
   compaction boundary (`compact_boundary` in Claude, `compacted` in Codex). The
   tokenizer differs from the model's, so this is an estimate.

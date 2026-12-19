@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
-use tessbit::{Result, count_tokens};
+use tessbit::{Result, check_token_spans, count_tokens};
 
 const KINDS: [&str; 5] = [
     "input",
@@ -58,11 +58,19 @@ struct Provider {
     files: usize,
     calls: usize,
     input_tokens: u64,
+    skipped: Skipped,
     cost: Vec<Cost>,
     input_composition: Vec<Share>,
     tool_results: Vec<Tool>,
     context: Context,
     cache_writes: Vec<Share>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct Skipped {
+    unparsed_lines: u64,
+    uncounted_results: u64,
+    undated_calls: u64,
 }
 
 #[derive(Serialize)]
@@ -105,7 +113,10 @@ struct Over {
 
 #[derive(Default)]
 struct Tally {
+    since: i64,
     seen: HashSet<String>,
+    seen_results: HashSet<String>,
+    skipped: Skipped,
     usage: [u64; 5],
     prefix: u64,
     contexts: Vec<u64>,
@@ -139,13 +150,21 @@ impl<'a> Session<'a> {
     }
 
     fn call(&mut self, id: &str, usage: [u64; 5], at: Option<i64>) {
-        if !self.tally.seen.insert(id.to_owned()) {
+        if usage == [0; 5] || !self.tally.seen.insert(id.to_owned()) {
             return;
         }
+        let Some(at) = at else {
+            self.tally.skipped.undated_calls += 1;
+            return;
+        };
         let context = usage[..4].iter().sum::<u64>();
         let first = *self.first.get_or_insert(context);
-        let reason = match at.zip(self.last_at).map(|(now, then)| now - then) {
-            _ if self.calls.is_empty() => usize::from(self.subagent),
+        let gap = self.last_at.replace(at).map(|then| at - then);
+        if at < self.tally.since {
+            return;
+        }
+        let reason = match gap {
+            None => usize::from(self.subagent),
             Some(gap) if gap > 3600 => 3,
             Some(gap) if gap > 300 => 2,
             _ => 4,
@@ -156,7 +175,6 @@ impl<'a> Session<'a> {
         tally.contexts.push(context);
         tally.writes[reason] += usage[1] + usage[2];
         self.calls.push(self.segment);
-        self.last_at = at.or(self.last_at);
     }
 
     fn label(&mut self, id: Option<&str>, label: String) {
@@ -165,15 +183,20 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn result(&mut self, id: Option<&str>, text: &str) -> Result<()> {
+    fn result(&mut self, id: Option<&str>, text: &str) {
+        if id.is_some_and(|id| !self.tally.seen_results.insert(id.to_owned())) {
+            return;
+        }
+        let Ok(tokens) = check_token_spans(text, "").and_then(|()| count_tokens(text)) else {
+            self.tally.skipped.uncounted_results += 1;
+            return;
+        };
         let label = id
             .and_then(|id| self.labels.get(id))
             .cloned()
             .unwrap_or_else(|| "unknown".to_owned());
-        let tokens = count_tokens(text)?;
         self.results
             .push((self.calls.len(), self.segment, label, tokens));
-        Ok(())
     }
 
     fn finish(self) {
@@ -235,6 +258,7 @@ impl Tally {
             files,
             calls: n,
             input_tokens: input,
+            skipped: self.skipped,
             cost: KINDS
                 .iter()
                 .zip(WEIGHTS)
@@ -282,14 +306,19 @@ impl Tally {
     }
 }
 
-fn rows(path: &Path) -> impl Iterator<Item = Value> {
+fn rows<'a>(path: &Path, unparsed: &'a mut u64) -> impl Iterator<Item = Value> + 'a {
     fs::File::open(path)
         .ok()
         .map(io::BufReader::new)
         .into_iter()
         .flat_map(|reader| reader.split(b'\n'))
         .map_while(io::Result::ok)
-        .filter_map(|line| serde_json::from_slice(&line).ok())
+        .filter(|line| !line.trim_ascii().is_empty())
+        .filter_map(|line| {
+            serde_json::from_slice(&line)
+                .inspect_err(|_| *unparsed += 1)
+                .ok()
+        })
 }
 
 fn blocks(value: &Value) -> &[Value] {
@@ -430,10 +459,11 @@ fn classify(command: &str) -> String {
     "other".to_owned()
 }
 
-fn claude(path: &Path, tally: &mut Tally) -> Result<()> {
+fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
     let subagent = path.parent().and_then(Path::file_name) == Some("subagents".as_ref());
     let mut session = Session::new(tally, subagent);
-    for row in rows(path) {
+    for row in rows(path, unparsed) {
+        let at = seconds(row["timestamp"].as_str());
         let message = &row["message"];
         match row["type"].as_str() {
             Some("system") if row["subtype"] == "compact_boundary" => session.segment += 1,
@@ -467,13 +497,13 @@ fn claude(path: &Path, tally: &mut Tally) -> Result<()> {
                         n("cache_read_input_tokens"),
                         n("output_tokens"),
                     ];
-                    session.call(id, usage, seconds(row["timestamp"].as_str()));
+                    session.call(id, usage, at);
                 }
             }
             Some("user") => {
                 for block in blocks(&message["content"]) {
                     if block["type"] == "tool_result" {
-                        session.result(block["tool_use_id"].as_str(), &text(&block["content"]))?;
+                        session.result(block["tool_use_id"].as_str(), &text(&block["content"]));
                     }
                 }
             }
@@ -481,12 +511,12 @@ fn claude(path: &Path, tally: &mut Tally) -> Result<()> {
         }
     }
     session.finish();
-    Ok(())
 }
 
-fn codex(path: &Path, tally: &mut Tally) -> Result<()> {
+fn codex(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
     let mut session = Session::new(tally, false);
-    for row in rows(path) {
+    for row in rows(path, unparsed) {
+        let at = seconds(row["timestamp"].as_str());
         let payload = &row["payload"];
         match row["type"].as_str() {
             Some("session_meta") => session.subagent = payload["source"].get("subagent").is_some(),
@@ -502,7 +532,7 @@ fn codex(path: &Path, tally: &mut Tally) -> Result<()> {
                         read,
                         n("output_tokens"),
                     ];
-                    session.call(id, usage, seconds(row["timestamp"].as_str()));
+                    session.call(id, usage, at);
                 }
             }
             Some("response_item") => match payload["type"].as_str() {
@@ -511,7 +541,7 @@ fn codex(path: &Path, tally: &mut Tally) -> Result<()> {
                     session.label(payload["call_id"].as_str(), name.to_owned())
                 }
                 Some("function_call_output" | "custom_tool_call_output") => {
-                    session.result(payload["call_id"].as_str(), &text(&payload["output"]))?
+                    session.result(payload["call_id"].as_str(), &text(&payload["output"]))
                 }
                 _ => {}
             },
@@ -519,7 +549,6 @@ fn codex(path: &Path, tally: &mut Tally) -> Result<()> {
         }
     }
     session.finish();
-    Ok(())
 }
 
 fn collect(dir: &Path, since: SystemTime, out: &mut BTreeSet<PathBuf>) {
@@ -549,8 +578,8 @@ fn scan(
     provider: &'static str,
     roots: &[PathBuf],
     since: SystemTime,
-    read: fn(&Path, &mut Tally) -> Result<()>,
-) -> Result<Provider> {
+    read: fn(&Path, &mut Tally, &mut u64),
+) -> Provider {
     let roots = roots
         .iter()
         .filter_map(|root| root.canonicalize().ok())
@@ -559,11 +588,18 @@ fn scan(
     for root in &roots {
         collect(root, since, &mut paths);
     }
-    let mut tally = Tally::default();
+    let mut tally = Tally {
+        since: since
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64),
+        ..Tally::default()
+    };
+    let mut unparsed = 0;
     for path in &paths {
-        read(path, &mut tally)?;
+        read(path, &mut tally, &mut unparsed);
     }
-    Ok(tally.report(provider, paths.len()))
+    tally.skipped.unparsed_lines = unparsed;
+    tally.report(provider, paths.len())
 }
 
 pub fn run(
@@ -582,8 +618,8 @@ pub fn run(
         schema_version: 1,
         days,
         providers: vec![
-            scan("claude", &claude_roots, since, claude)?,
-            scan("codex", &[home.join(".codex/sessions")], since, codex)?,
+            scan("claude", &claude_roots, since, claude),
+            scan("codex", &[home.join(".codex/sessions")], since, codex),
         ],
     };
     if json {
@@ -601,6 +637,11 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
             out,
             "{}: {} files, {} API calls, {} input tokens, last {} days",
             p.provider, p.files, p.calls, p.input_tokens, report.days
+        )?;
+        writeln!(
+            out,
+            "Skipped: {} unparsed lines, {} tool results the tokenizer could not count, {} calls without a timestamp",
+            p.skipped.unparsed_lines, p.skipped.uncounted_results, p.skipped.undated_calls
         )?;
         writeln!(
             out,

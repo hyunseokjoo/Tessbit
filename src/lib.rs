@@ -14,5 +14,7 @@ pub use metrics::{
     TokenStats, Usage, UsageStats,
 };
 pub use store::Workspace;
-pub use tokens::{Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, count_tokens};
+pub use tokens::{
+    Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, check_token_spans, count_tokens,
+};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

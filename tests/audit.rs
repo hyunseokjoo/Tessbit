@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime},
@@ -40,37 +41,41 @@ fn fixture() -> PathBuf {
     write(
         &projects.join("s1.jsonl"),
         &[
+            assistant("m0", "2099-01-01T00:00:00.000Z", [0; 6], json!([])),
             json!({"type": "user", "message": {"content": "SECRET_PROMPT"}}),
             assistant(
                 "m1",
-                "2026-12-01T00:00:00.000Z",
+                "2099-01-01T00:00:00.000Z",
                 [10, 1000, 600, 0, 50, 0],
                 json!([{"type": "text", "text": "SECRET_REPLY"}]),
             ),
             assistant(
                 "m1",
-                "2026-12-01T00:00:00.000Z",
+                "2099-01-01T00:00:00.000Z",
                 [10, 1000, 600, 0, 50, 0],
                 bash,
             ),
             result("t1", json!(BASH_OUT)),
             assistant(
                 "m2",
-                "2026-12-01T00:01:00.000Z",
+                "2099-01-01T00:05:00.000Z",
                 [0, 100, 0, 1010, 20, 0],
                 read,
             ),
             result("t2", json!([{"type": "text", "text": READ_OUT}])),
             assistant(
                 "m3",
-                "2026-12-01T00:07:00.000Z",
+                "2099-01-01T00:10:01.000Z",
                 [0, 200, 200, 210_000, 10, 0],
                 json!([]),
             ),
+            result("t1", json!(BASH_OUT)),
+            result("t3", json!("a".repeat(200) + &" ".repeat(1_000_000))),
+            assistant("m8", "", [1, 0, 0, 0, 1, 0], json!([])),
             json!({"type": "system", "subtype": "compact_boundary"}),
             assistant(
                 "m4",
-                "2026-12-01T02:00:00.000Z",
+                "2099-01-01T02:00:00.000Z",
                 [5, 300, 300, 0, 10, 0],
                 json!([]),
             ),
@@ -80,8 +85,23 @@ fn fixture() -> PathBuf {
         &projects.join("s1/subagents/agent-a.jsonl"),
         &[assistant(
             "m5",
-            "2026-12-01T00:02:00.000Z",
+            "2099-01-01T00:02:00.000Z",
             [0, 500, 0, 0, 5, 0],
+            json!([]),
+        )],
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(projects.join("s1.jsonl"))
+        .unwrap()
+        .write_all(b"{\"type\":\"assistant\",\"x\":\"\\ud83d\"}\n")
+        .unwrap();
+    write(
+        &projects.join("stale.jsonl"),
+        &[assistant(
+            "m7",
+            "2000-01-01T00:00:00.000Z",
+            [9, 9, 0, 9_000_000, 9, 0],
             json!([]),
         )],
     );
@@ -110,12 +130,12 @@ fn fixture() -> PathBuf {
         &[
             json!({"type": "session_meta", "payload": {"source": "exec", "cwd": "/secret/codex"}}),
             json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c1", "input": "SECRET_SCRIPT"}}),
-            usage("x1", "2026-12-01T00:00:00.000Z", 100, 40, 3),
-            usage("x1", "2026-12-01T00:00:00.000Z", 100, 40, 3),
+            usage("x1", "2099-01-01T00:00:00.000Z", 100, 40, 3),
+            usage("x1", "2099-01-01T00:00:00.000Z", 100, 40, 3),
             json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": CODEX_OUT}]}}),
-            usage("x2", "2026-12-01T00:00:10.000Z", 200, 150, 4),
+            usage("x2", "2099-01-01T00:00:10.000Z", 200, 150, 4),
             json!({"type": "compacted", "payload": {"message": "SECRET_SUMMARY"}}),
-            usage("x3", "2026-12-01T00:00:20.000Z", 50, 0, 1),
+            usage("x3", "2099-01-01T00:00:20.000Z", 50, 0, 1),
         ],
     );
     root
@@ -167,7 +187,11 @@ fn audit_matches_hand_computed_tables_and_leaks_nothing() {
     assert_eq!(report["days"], 14);
     let claude = &report["providers"][0];
     assert_eq!(claude["provider"], "claude");
-    assert_eq!(claude["files"], 2);
+    assert_eq!(claude["files"], 3);
+    assert_eq!(
+        claude["skipped"],
+        json!({"unparsed_lines": 1, "uncounted_results": 1, "undated_calls": 1})
+    );
     assert_eq!(claude["calls"], 5);
     assert_eq!(claude["input_tokens"], 213_125);
     assert_eq!(
@@ -256,9 +280,16 @@ fn audit_matches_hand_computed_tables_and_leaks_nothing() {
         ])
     );
     assert_eq!(codex["tool_results"][0]["name"], "exec");
+    assert_eq!(
+        codex["skipped"],
+        json!({"unparsed_lines": 0, "uncounted_results": 0, "undated_calls": 0})
+    );
 
     let text = audit(&root, None, &[]);
     assert!(text.contains("Bash git status"));
+    assert!(text.contains(
+        "Skipped: 1 unparsed lines, 1 tool results the tokenizer could not count, 1 calls without a timestamp"
+    ));
     for output in [text, report.to_string()] {
         for secret in ["SECRET", "/secret", root.to_str().unwrap()] {
             assert!(!output.contains(secret), "{secret} leaked");

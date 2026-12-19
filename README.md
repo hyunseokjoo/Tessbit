@@ -264,10 +264,12 @@ Filter byte savings do not measure token savings or cost.
 
 `tessbit audit [--days N] [--json]` reads local Claude Code transcripts
 (`~/.claude/projects`, plus `$CLAUDE_CONFIG_DIR/projects` when set) and Codex
-sessions (`~/.codex/sessions`) modified in the last N days (default 14). It
+sessions (`~/.codex/sessions`) and counts API calls from the last N days
+(default 14), judged by each call's timestamp. It
 prints aggregates only: cost share by token kind, input composition, tool result
 lifetime by tool (Bash by command name), context size per call, and cache write
 reasons. Transcript text, command arguments, paths and prompts are never printed
 or stored; transcripts are read in place and no network request is made. API
-calls are deduplicated by message or response ID. The JSON form is described in
+calls are deduplicated by message or response ID. Lines, tool results and
+calls it cannot count are reported as skipped. The JSON form is described in
 [docs/audit-json.md](docs/audit-json.md).
