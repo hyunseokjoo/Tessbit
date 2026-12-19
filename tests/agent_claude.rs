@@ -1,5 +1,3 @@
-//! `tessbit init --agent claude` / `detach --agent claude` (#40, #41), in a
-//! temporary HOME with a fake `claude` on PATH. No real account is touched.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -119,7 +117,6 @@ fn registering_twice_adds_each_entry_once_and_keeps_user_settings() {
         settings["permissions"],
         json!({"allow": ["Bash(npm test)", "Bash(set -o pipefail)", filter_rule], "deny": ["Bash(rm:*)"]})
     );
-    // Key order and untouched values are kept as written.
     let text = fs::read_to_string(sandbox.settings()).unwrap();
     let positions: Vec<usize> = ["\"model\"", "\"hooks\"", "\"permissions\"", "\"zLast\""]
         .iter()
@@ -194,7 +191,6 @@ fn a_missing_settings_file_is_created_and_a_symlink_is_followed() {
 #[test]
 fn detach_removes_exactly_what_was_registered() {
     let sandbox = Sandbox::new("2.1.352");
-    // The user already allowed pipefail; tessbit did not add it, so it stays.
     let user = USER_SETTINGS.replace(
         r#""Bash(npm test)""#,
         r#""Bash(npm test)", "Bash(set -o pipefail)""#,
@@ -215,6 +211,39 @@ fn detach_removes_exactly_what_was_registered() {
     );
     assert_eq!(sandbox.json(), before);
     assert!(sandbox.0.join("home/.tessbit/tessbit.db").exists());
+}
+
+#[test]
+fn store_registers_the_stored_summary_hook_and_its_allow_rules() {
+    let sandbox = Sandbox::new("2.1.352");
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
+    let exe = env!("CARGO_BIN_EXE_tessbit");
+    let settings = sandbox.json();
+    let hook = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{exe} hook claude --store")}]});
+    assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
+    assert_eq!(settings["hooks"]["PostToolUse"], json!([hook]));
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!([
+            "Bash(set -o pipefail)",
+            format!("Bash({exe} filter:*)"),
+            format!("Bash({exe} summarize --store:*)"),
+            "Bash(tessbit recall:*)"
+        ])
+    );
+    sandbox.ok(&["init", "--agent", "claude"]);
+    let (hook, filter_rule) = ours();
+    let settings = sandbox.json();
+    assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["Bash(set -o pipefail)", filter_rule])
+    );
+    assert!(
+        sandbox
+            .ok(&["detach", "--agent", "claude"])
+            .contains("Removed 4 ")
+    );
 }
 
 #[test]
@@ -270,8 +299,6 @@ fn a_failed_settings_write_records_nothing() {
     let record = sandbox.0.join("home/.tessbit/agents/claude.json");
     assert!(!record.exists());
     assert!(!sandbox.settings().exists());
-    // Later, the user allows pipefail themselves and registers again; detach
-    // must keep their rule.
     let user = r#"{"permissions": {"allow": ["Bash(set -o pipefail)"]}}"#;
     fs::write(sandbox.settings(), user).unwrap();
     sandbox.ok(&["init", "--agent", "claude"]);

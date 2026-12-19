@@ -14,7 +14,7 @@ use std::{
     ffi::OsStr,
     io::{self, Read, Write},
 };
-use tessbit::{Bit, FilterEngine, Filtered};
+use tessbit::{Bit, FilterEngine, Filtered, Mode};
 
 const LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -67,6 +67,13 @@ impl Kind {
             Self::GitLog => "git-log",
             Self::GitShow => "git-show",
             Self::Jest => "jest",
+        }
+    }
+
+    pub fn fallback(&self) -> Mode {
+        match self {
+            Self::Diff => Mode::Diff,
+            _ => Mode::Logs,
         }
     }
 
@@ -177,9 +184,10 @@ pub fn stored(
     input: &mut dyn Read,
     output: &mut dyn Write,
     save: impl FnOnce(&[u8]) -> Option<String>,
-    logs: impl FnOnce(&mut dyn Read, &mut dyn Write) -> io::Result<Filtered>,
+    fallback: impl FnOnce(Mode, &mut dyn Read, &mut dyn Write) -> io::Result<Filtered>,
 ) -> io::Result<(String, Filtered)> {
     let name = format!("summary-{}", kind.name());
+    let mode = kind.fallback();
     let mut bytes = Vec::new();
     input.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 <= LIMIT
@@ -193,6 +201,30 @@ pub fn stored(
             FilterEngine::new(&[&Summary(summary.as_bytes())]).filter(&bytes[..], output)?;
         return Ok((name, filtered));
     }
-    let filtered = logs(&mut io::Cursor::new(bytes).chain(input), output)?;
-    Ok(("logs".to_owned(), filtered))
+    let filtered = fallback(mode, &mut io::Cursor::new(bytes).chain(input), output)?;
+    Ok((mode.name().to_owned(), filtered))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_recall_skips_a_summary_whose_reference_costs_the_saving() {
+        let text = "ok\n".repeat(8);
+        assert!(candidate(Kind::Logs, text.as_bytes(), "").is_some());
+        let mut output = Vec::new();
+        let (name, _) = stored(
+            Kind::Logs,
+            &mut text.as_bytes(),
+            &mut output,
+            |_| panic!("an unused original was stored"),
+            |mode, input, output| tessbit::filter(mode, input, output).map_err(io::Error::other),
+        )
+        .unwrap();
+        assert_eq!(name, "logs");
+        let mut logs = Vec::new();
+        tessbit::filter(Mode::Logs, text.as_bytes(), &mut logs).unwrap();
+        assert_eq!(output, logs);
+    }
 }

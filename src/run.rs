@@ -1,27 +1,52 @@
-//! Process boundary for `tessbit run -- <program> <args>`.
-//!
-//! This module records the filtered result once; the CLI must not record it again.
-
 use futures_executor::block_on;
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, Write},
+    io::{self, Read, Write},
     process::{ChildStdout, Command, ExitStatus, Stdio},
 };
 use tessbit::{Filtered, Mode, Result, Workspace};
 
-/// Execute once in the caller's directory, inheriting stdin and stderr.
-///
-/// Only stdout enters the logs policy. Disabled policy passes bytes through
-/// without invoking the enabled callback. Cache lookup, if later introduced,
-/// belongs inside that callback, after policy selection.
 pub fn run(
     program: &OsStr,
     args: &[OsString],
     workspace: &Workspace,
+    store: bool,
     output: impl Write,
 ) -> Result<i32> {
-    run_with_filter(program, args, workspace, output, tessbit::filter)
+    if !store {
+        return run_with_filter(program, args, workspace, output, tessbit::filter);
+    }
+    let mut notice = None;
+    let code = run_with_filter(
+        program,
+        args,
+        workspace,
+        output,
+        |mode, mut input, output| {
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes)?;
+            let Ok(reference) = block_on(workspace.store_original(&bytes)) else {
+                eprintln!("tessbit: original storage unavailable; returned original output");
+                return tessbit::filter(Mode::Pass, &bytes[..], output);
+            };
+            let filtered = tessbit::filter(mode, &bytes[..], output)?;
+            let line =
+                format!("tessbit: original stored; restore with: tessbit recall {reference}\n");
+            let cost = tessbit::count_tokens(&line).ok();
+            if let (Ok(tokens), Some(cost)) = (&filtered.tokens, cost)
+                && tokens.input_tokens > tokens.output_tokens + cost
+            {
+                notice = Some(line);
+            } else if let Err(err) = block_on(workspace.forget(&reference)) {
+                eprintln!("tessbit: unused original not removed: {err}");
+            }
+            Ok(filtered)
+        },
+    )?;
+    if let Some(line) = notice {
+        eprint!("{line}");
+    }
+    Ok(code)
 }
 
 fn run_with_filter<W: Write>(
@@ -36,27 +61,21 @@ fn run_with_filter<W: Write>(
         .args(args)
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit());
-    // Read policy before spawning, with the same fallback as `filter`.
     let policy = crate::policy(workspace);
     let mut applied_mode = Mode::Pass;
     let mut filtered = None;
     let code = execute(&mut command, output, |input, output| {
         filtered = Some(
             policy.filter_with(Mode::Logs, input, output, |mode, input, output| {
-                // Record the mode this output actually went through.
                 applied_mode = mode;
                 enabled_filter(mode, input, output)
             })?,
         );
         Ok(())
     })?;
-    // A missing executable never reaches the callback and has no result.
-    // Nonzero child exits still record successfully written stdout once.
     if let Some(filtered) = filtered
         && let Err(error) = block_on(workspace.record(applied_mode, filtered))
     {
-        // Match the filter CLI: accounting failure must not replace the
-        // child's exit status after its output has already been delivered.
         eprintln!("tessbit: statistics unavailable: {error}");
     }
     Ok(code)
@@ -67,23 +86,18 @@ fn execute<W: Write>(
     output: W,
     process_stdout: impl FnOnce(ChildStdout, W) -> Result<()>,
 ) -> Result<i32> {
-    // No shell command string, retry, or second invocation is constructed.
     #[cfg(unix)]
     forward::install();
     let mut child = match command.stdout(Stdio::piped()).spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(127),
-        // Match the shell: found but not executable.
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(126),
         Err(error) => return Err(error.into()),
     };
     #[cfg(unix)]
     forward::to(child.id());
     let stdout = child.stdout.take().expect("stdout was piped");
-    // Drain stdout while the child runs. stderr never shares this pipe.
     if let Err(error) = process_stdout(stdout, output) {
-        // A failed reader/writer must not leave a child blocked on its pipe or
-        // unreaped. Do not retry the program or attempt a second filter pass.
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
@@ -91,11 +105,6 @@ fn execute<W: Write>(
     Ok(exit_code(child.wait()?))
 }
 
-/// Termination signals go to the child instead of killing tessbit, so the
-/// child's output still reaches EOF, gets filtered, and is delivered.
-// ponytail: forwards to the child pid only. A grandchild the child leaves behind
-// can keep stdout open until it exits; a process group would fix that but would
-// also take the child off the terminal's foreground group.
 #[cfg(unix)]
 mod forward {
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -105,7 +114,6 @@ mod forward {
     const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
     extern "C" fn handle(signal: libc::c_int) {
-        // Only atomics and kill(2): both are async-signal-safe.
         match CHILD.load(Ordering::SeqCst) {
             0 => PENDING.store(signal, Ordering::SeqCst),
             pid => unsafe {
@@ -116,7 +124,6 @@ mod forward {
 
     pub(super) fn install() {
         for signal in SIGNALS {
-            // SAFETY: installs a handler that only touches atomics and calls kill.
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = handle as extern "C" fn(libc::c_int) as usize;
@@ -130,7 +137,6 @@ mod forward {
     pub(super) fn to(pid: u32) {
         let pid = pid as i32;
         CHILD.store(pid, Ordering::SeqCst);
-        // A signal that arrived before the spawn finished is delivered now.
         let signal = PENDING.swap(0, Ordering::SeqCst);
         if signal != 0 {
             unsafe {
@@ -309,6 +315,7 @@ mod tests {
                 sandbox.0.join("missing").as_os_str(),
                 &[],
                 &workspace,
+                false,
                 &mut output
             )
             .unwrap(),
@@ -332,7 +339,7 @@ mod tests {
         let sandbox = Sandbox::new();
         let workspace = sandbox.workspace();
         let args = sandbox.args("printf 'payload\\n'");
-        assert!(run(OsStr::new("/bin/sh"), &args, &workspace, Broken).is_err());
+        assert!(run(OsStr::new("/bin/sh"), &args, &workspace, false, Broken).is_err());
         assert_eq!(block_on(workspace.stats(false)).unwrap().total.calls, 0);
     }
 
@@ -373,7 +380,6 @@ mod tests {
         let sandbox = Sandbox::new();
         let mut command = sandbox.shell("printf 'repeated line\\nrepeated line\\n\\377\\000'");
         let mut output = Vec::new();
-        // This is the policy's disabled path: copy without an enabled filter.
         assert_eq!(execute(&mut command, &mut output, pass).unwrap(), 0);
         assert_eq!(output, b"repeated line\nrepeated line\n\xff\x00");
     }
