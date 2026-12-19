@@ -70,7 +70,7 @@ impl Kind {
         }
     }
 
-    fn fallback(&self) -> Mode {
+    pub fn fallback(&self) -> Mode {
         match self {
             Self::Diff => Mode::Diff,
             _ => Mode::Logs,
@@ -203,4 +203,28 @@ pub fn stored(
     }
     let filtered = fallback(mode, &mut io::Cursor::new(bytes).chain(input), output)?;
     Ok((mode.name().to_owned(), filtered))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_recall_skips_a_summary_whose_reference_costs_the_saving() {
+        let text = "ok\n".repeat(8);
+        assert!(candidate(Kind::Logs, text.as_bytes(), "").is_some());
+        let mut output = Vec::new();
+        let (name, _) = stored(
+            Kind::Logs,
+            &mut text.as_bytes(),
+            &mut output,
+            |_| panic!("an unused original was stored"),
+            |mode, input, output| tessbit::filter(mode, input, output).map_err(io::Error::other),
+        )
+        .unwrap();
+        assert_eq!(name, "logs");
+        let mut logs = Vec::new();
+        tessbit::filter(Mode::Logs, text.as_bytes(), &mut logs).unwrap();
+        assert_eq!(output, logs);
+    }
 }

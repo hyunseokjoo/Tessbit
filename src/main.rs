@@ -135,6 +135,7 @@ fn run(command: Command) -> Result<u8> {
         Command::SummarizeStore { kind, pipeline } => {
             let mut input = stage_input(pipeline);
             let ws = workspace().ok();
+            let fallback = kind.fallback().name();
             let (name, filtered) = summarize::stored(
                 kind,
                 &mut input,
@@ -143,7 +144,7 @@ fn run(command: Command) -> Result<u8> {
                     Some(Ok(reference)) => Some(reference),
                     _ => {
                         warn(format_args!(
-                            "tessbit: original storage unavailable; returned logs output"
+                            "tessbit: original storage unavailable; returned {fallback} output"
                         ));
                         None
                     }
