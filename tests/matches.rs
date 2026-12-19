@@ -114,7 +114,6 @@ fn matches_ansi_context_binary_ambiguous_truncated_and_short_pass_through() {
     for invalid in [
         "\x1b[31msrc/a.rs\x1b[0m:1:body\n",
         "src/a.rs:1:\x1b[31mbody\x1b[0m\n",
-        "--\n",
         "src/a.rs-2-context\n",
         "Binary file src/a.rs matches\n",
         "src/a.rs:2:binary\0body\n",
@@ -175,4 +174,108 @@ fn matches_unmeasurable_token_span_keeps_whole_input() {
     let output = compact(&input);
     assert_eq!(output, input.as_bytes());
     assert_eq!(output, input.as_bytes());
+}
+
+// Independent decoder for every record form: `N:` match, `N-` context,
+// `:` unnumbered, `--` separator; anything else is a path header.
+fn restore_any(compact: &[u8]) -> String {
+    let text = std::str::from_utf8(compact).unwrap();
+    let mut path = "";
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let after = &line[digits..];
+        if matches!(line, "--\n" | "--") {
+            out.push_str(line);
+        } else if line.starts_with(':') {
+            out.push_str(path);
+            out.push_str(line);
+        } else if digits > 0 && (after.starts_with(':') || after.starts_with('-')) {
+            out.push_str(path);
+            out.push_str(&after[..1]);
+            out.push_str(line);
+        } else {
+            path = line.strip_suffix('\n').expect("header has an LF");
+        }
+    }
+    out
+}
+
+#[test]
+fn matches_context_lines_and_separators_factor_and_restore() {
+    let a = "lib/features/device/vendors/zoll/zoll_gateway.dart";
+    let b = "test/domains/device/architecture/device_module_dependency_test.dart";
+    let mut input = String::new();
+    for (path, hit) in [(a, 110), (a, 212), (b, 26)] {
+        if !input.is_empty() {
+            input.push_str("--\n");
+        }
+        input.push_str(&format!("{path}-{}-  // before\n", hit - 1));
+        input.push_str(&format!(
+            "{path}:{hit}:  bool get isSyncingNow => _s.loading;\n"
+        ));
+        input.push_str(&format!("{path}-{}-  }}\n", hit + 1));
+    }
+    let output = compact(&input);
+    let text = std::str::from_utf8(&output).unwrap();
+    assert_eq!(restore_any(&output), input);
+    assert_eq!(text.matches(a).count(), 1, "{text}");
+    assert!(
+        text.starts_with(&format!("{a}\n109-  // before\n110:  bool")),
+        "{text}"
+    );
+    assert!(text.contains("--\n211-  // before\n"), "{text}");
+}
+
+#[test]
+fn matches_unnumbered_paths_factor_and_restore() {
+    let a = "origin/zoll:lib/core/languages.dart";
+    let b = "lib/domains/auth/data/user_api_account_gateway.dart";
+    let mut input = String::new();
+    for path in [b, b, b, "lib/main.dart", b] {
+        input.push_str(&format!("{path}:      locale: value.languageCode,\n"));
+    }
+    let output = compact(&input);
+    assert_ne!(output, input.as_bytes());
+    assert_eq!(restore_any(&output), input);
+    let text = std::str::from_utf8(&output).unwrap();
+    assert!(
+        text.starts_with(&format!("{b}\n:      locale: value")),
+        "{text}"
+    );
+    // `git grep REV` output has a colon in its path prefix: the first colon
+    // splits, which still restores exactly.
+    let rev: String = (0..4).map(|_| format!("{a}:  setLocale();\n")).collect();
+    assert_eq!(restore_any(&compact(&rev)), rev);
+}
+
+#[test]
+fn matches_ambiguous_context_headers_and_plain_text_pass_through() {
+    let hits: String = (1..=6)
+        .map(|n| format!("src/a:{n}:    hit({n});\n"))
+        .collect();
+    let near: String = (1..=6)
+        .map(|n| format!("src/a-1-b.rs:{n}:    x;\n"))
+        .collect();
+    let numeric: String = (1..=6)
+        .map(|n| format!("12-notes.md:{n}:    x;\n"))
+        .collect();
+    let yaml: String = (1..=6).map(|n| format!("name: value {n}\n")).collect();
+    let spaced: String = (1..=6)
+        .map(|n| format!("my dir/a.rs:    x {n};\n"))
+        .collect();
+    for input in [
+        // `src/a-1-b.rs:N:` also reads as context line 1 of `src/a`.
+        format!("{hits}{near}"),
+        // A header `12-notes.md` would read as context line 12.
+        numeric,
+        // No path-like prefix.
+        yaml,
+        // Whitespace in an unnumbered path.
+        spaced,
+        // A context line for no matched path.
+        format!("{hits}src/b.rs-7-    other();\n"),
+    ] {
+        assert_eq!(compact(&input), input.as_bytes(), "{input}");
+    }
 }
