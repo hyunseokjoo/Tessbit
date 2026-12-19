@@ -8,11 +8,37 @@ fn compact(input: &str) -> Vec<u8> {
 
 // Independent decoder: headers contain no colon, records start with the exact
 // original line number. Never sort or deduplicate records during reconstruction.
+/// Independent decoder step: `a-b:` / `a-b-` headers back to one
+/// `N:body` / `N-body` remainder per following line.
+fn expand_ranges(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let header = line.strip_suffix('\n').and_then(|head| {
+            let sep = head.chars().last().filter(|c| matches!(c, ':' | '-'))?;
+            let (a, b) = head[..head.len() - 1].split_once('-')?;
+            Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?, sep))
+        });
+        match header {
+            Some((a, b, sep)) => {
+                assert!(b >= a + 2, "{line:?}");
+                for n in a..=b {
+                    out.push_str(&format!("{n}{sep}"));
+                    out.push_str(lines.next().expect("range body"));
+                }
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
 fn restore_matches(compact: &[u8]) -> Vec<u8> {
     let text = std::str::from_utf8(compact).unwrap();
     if text.lines().next().is_none_or(|line| line.contains(':')) {
         return compact.to_vec();
     }
+    let text = &expand_ranges(text);
     let mut path = "";
     let mut restored = String::new();
     for line in text.split_inclusive('\n') {
@@ -56,21 +82,10 @@ fn matches_two_files_all_eighteen_records_restore_independently() {
         for path in ["shortcuts.rs", "layout.rs"] {
             assert_eq!(output.matches(path).count(), 1);
         }
+        assert_eq!(output.matches("\n21-38:\n").count(), 2, "{output}");
         for number in 21..39 {
-            assert_eq!(
-                output
-                    .matches(&format!("{number}:    validate({number})?;"))
-                    .count(),
-                2
-            );
-        }
-        for number in [21, 29, 38] {
-            assert_eq!(
-                output
-                    .matches(&format!("{number}:    validate({number})?;"))
-                    .count(),
-                2
-            );
+            let body = format!("\n    validate({number})?;");
+            assert_eq!(output.matches(&body).count(), 2);
         }
         assert_eq!(output.ends_with('\n'), trailing_newline);
         assert!(count_tokens(output).unwrap() < count_tokens(&input).unwrap());
@@ -179,7 +194,7 @@ fn matches_unmeasurable_token_span_keeps_whole_input() {
 // Independent decoder for every record form: `N:` match, `N-` context,
 // `:` unnumbered, `--` separator; anything else is a path header.
 fn restore_any(compact: &[u8]) -> String {
-    let text = std::str::from_utf8(compact).unwrap();
+    let text = &expand_ranges(std::str::from_utf8(compact).unwrap());
     let mut path = "";
     let mut out = String::new();
     for line in text.split_inclusive('\n') {
@@ -278,4 +293,52 @@ fn matches_ambiguous_context_headers_and_plain_text_pass_through() {
     ] {
         assert_eq!(compact(&input), input.as_bytes(), "{input}");
     }
+}
+
+#[test]
+fn matches_counted_runs_fold_only_within_one_path_and_separator() {
+    let a = "src/editor/shortcuts.rs";
+    let b = "src/editor/layout.rs";
+    let mut input = String::new();
+    // A run of 4 matches, a gap, a lone match, then a context run mixed
+    // with a match line (the separator changes).
+    for n in 10..14 {
+        input += &format!("{a}:{n}:    check({n})?;\n");
+    }
+    input += &format!("{a}:20:    lone();\n");
+    for n in 30..33 {
+        input += &format!("{a}-{n}-    // note {n}\n");
+    }
+    input += &format!("{a}:33:    hit();\n{a}-34-    after();\n--\n");
+    // The next file continues the numbering; it must not join the run.
+    for n in 35..38 {
+        input += &format!("{b}:{n}:    set({n});\n");
+    }
+    let output = compact(&input);
+    let text = std::str::from_utf8(&output).unwrap();
+    assert_eq!(restore_any(&output), input);
+    assert!(
+        text.contains(&format!("{a}\n10-13:\n    check(10)?;\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n20:    lone();\n30-32-\n    // note 30\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n33:    hit();\n34-    after();\n--\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("\n{b}\n35-37:\n    set(35);\n")),
+        "{text}"
+    );
+
+    // A body starting with `12:30` reads as `--column` output, and a context
+    // line that already reads as a range header would decode as one: both
+    // keep the whole input.
+    let column = format!("{input}{a}:40:12:30 meeting\n");
+    assert_eq!(compact(&column), column.as_bytes());
+    let collision = format!("{a}:1:x\n{a}:2:y\n{a}:3:z\n{a}-4-5:\n");
+    assert_eq!(compact(&collision), collision.as_bytes());
 }

@@ -7,6 +7,11 @@
 //! (including a missing final newline) are borrowed unchanged. Colon-bearing
 //! paths, headers that could read as a record, and lines with more than one
 //! plausible split are ambiguous, so the entire input passes through.
+//!
+//! Within a path, three or more records with the same separator whose line
+//! numbers count up by one become a range header, `21-38:` (or `21-38-` for
+//! context), followed by exactly that many raw bodies. If any remainder
+//! already reads as such a header, the entire input passes through.
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -90,6 +95,52 @@ fn separator(line: &str) -> bool {
     matches!(line, "--" | "--\n" | "--\r\n")
 }
 
+/// `21:body` → (21, ':', "body…"), keeping the body's line ending.
+fn numbered(rest: &str) -> Option<(u64, char, &str)> {
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let sep = rest[digits..]
+        .chars()
+        .next()
+        .filter(|c| matches!(c, ':' | '-'))?;
+    Some((rest[..digits].parse().ok()?, sep, &rest[digits + 1..]))
+}
+
+/// `21-38:` or `21-38-`, ignoring the line ending: a range header.
+fn header_shaped(rest: &str) -> bool {
+    match numbered(rest.trim_end_matches(['\n', '\r'])) {
+        Some((_, '-', tail)) => numbered(tail).is_some_and(|(_, _, end)| end.is_empty()),
+        _ => false,
+    }
+}
+
+/// Writes one path's remainders, folding counted runs.
+fn flush(output: &mut String, rests: &mut Vec<&str>) {
+    let mut i = 0;
+    while i < rests.len() {
+        let run = match numbered(rests[i]) {
+            Some((first, sep, _)) => rests[i..]
+                .iter()
+                .zip(first..)
+                // Exact digits: `007` is not 7 and keeps its own record.
+                .take_while(|(rest, n)| rest.starts_with(&format!("{n}{sep}")))
+                .count(),
+            None => 1,
+        };
+        if run >= 3 {
+            let (first, sep, _) = numbered(rests[i]).unwrap();
+            output.push_str(&format!("{first}-{}{sep}\n", first + run as u64 - 1));
+            for rest in &rests[i..i + run] {
+                output.push_str(numbered(rest).unwrap().2);
+            }
+            i += run;
+        } else {
+            output.push_str(rests[i]);
+            i += 1;
+        }
+    }
+    rests.clear();
+}
+
 fn factor(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let records: Vec<_> = lines.iter().map(|line| record(line)).collect();
@@ -98,14 +149,14 @@ fn factor(text: &str) -> Option<String> {
     paths.dedup();
     let numbered = !paths.is_empty();
     let mut previous = None;
-    let mut output = String::with_capacity(text.len());
+    let mut groups: Vec<Result<(&str, &str), &str>> = Vec::with_capacity(lines.len());
     for (&line, record) in lines.iter().zip(records) {
         let (path, rest) = match record {
             // A match line that also reads as another path's context line.
             Some(_) if context(line, &paths).is_some() => return None,
             Some(found) => found,
             None if numbered && separator(line) => {
-                output.push_str(line);
+                groups.push(Err(line));
                 continue;
             }
             None if numbered => context(line, &paths)?,
@@ -116,13 +167,33 @@ fn factor(text: &str) -> Option<String> {
         if path == "--" || (digits > 0 && path[digits..].starts_with('-')) {
             return None;
         }
-        if previous != Some(path) {
-            output.push_str(path);
-            output.push('\n');
-            previous = Some(path);
-        }
-        output.push_str(rest);
+        groups.push(Ok((path, rest)));
     }
+
+    // A remainder that reads as a range header would decode as one.
+    if groups.iter().flatten().any(|(_, rest)| header_shaped(rest)) {
+        return None;
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut rests = Vec::new();
+    for item in groups {
+        match item {
+            Err(separator) => {
+                flush(&mut output, &mut rests);
+                output.push_str(separator);
+            }
+            Ok((path, rest)) => {
+                if previous != Some(path) {
+                    flush(&mut output, &mut rests);
+                    output.push_str(path);
+                    output.push('\n');
+                    previous = Some(path);
+                }
+                rests.push(rest);
+            }
+        }
+    }
+    flush(&mut output, &mut rests);
     Some(output)
 }
 
