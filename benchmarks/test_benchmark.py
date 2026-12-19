@@ -258,7 +258,7 @@ class Weighted(unittest.TestCase):
         self.assertEqual(weights["reads"], 0)
         self.assertAlmostEqual(sum(weights.values()), 0.3586)
 
-    def test_missing_category_or_excess_weight_fails(self):
+    def test_missing_category_or_invalid_weight_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "w.json"
             path.write_text(json.dumps(dict(weights=dict(git=0.6, search=0.5))))
@@ -268,6 +268,10 @@ class Weighted(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare.load_weights({"git", "search"}, path)
             self.assertEqual(compare.load_weights({"git"}, path), dict(git=0.6))
+            for bad in (-0.1, float("nan")):
+                path.write_text(json.dumps(dict(weights=dict(git=bad))))
+                with self.assertRaises(ValueError):
+                    compare.load_weights({"git"}, path)
 
     def test_weights_file_holds_aggregates_only(self):
         text = compare.WEIGHTS.read_text()

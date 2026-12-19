@@ -140,7 +140,7 @@ def load_weights(categories, path=WEIGHTS):
     absent = sorted(set(categories) - set(weights))
     if absent:
         raise ValueError(f"no usage weight for {', '.join(absent)}")
-    if any(w < 0 for w in weights.values()) or sum(weights.values()) > 1 + 1e-9:
+    if any(not w >= 0 for w in weights.values()) or sum(weights.values()) > 1 + 1e-9:
         raise ValueError("usage weights must be non-negative and sum to at most 1")
     return weights
 

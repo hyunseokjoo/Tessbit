@@ -24,12 +24,12 @@ Measured with `python3 -B benchmarks/compare.py --runs 21` against rtk 1.4.0, wi
 
 The #216 row changes only git: credited and raw 1,064 → 1,089 against rtk's 33 and 892, with 16/16 facts kept. Develop `9e91f3c` (after #255's scoring change) measured 7,285 / 450 in the same session, with no other build running.
 
-The real-usage-weighted column uses the weights in `usage_weights.json` (#238). For each category c, take the benchmark savings rate and multiply it by that category's share of real Bash output tokens: `weighted = 100 × Σ_c w_c × saved_c / input_c`. Credited savings use the same formula. The unit is the percent of real Bash output tokens saved. Categories with no benchmark case, 64.14% of real output, count as 0 for both tools. This is not a forecast of real-session savings: replaying the real records gives 2.6–4.7% (#227, #229).
+The real-usage-weighted column uses the weights in `usage_weights.json` (#238). For each category c, take the benchmark savings rate and multiply it by that category's share of real Bash output tokens: `weighted = 100 × Σ_c w_c × saved_c / input_c`. Credited savings use the same formula. The unit is the percent of real Bash output tokens saved. Categories with no benchmark case (about 30.7% of real output) and reads (33.5%, weighted 0, see below) together make up 64.14% and count as 0 for both tools. This is not a forecast of real-session savings: replaying the real records gives 2.6–4.7% (#227, #229).
 
 **The reads weight is 0 for now (owner decision).**
 - Real file reads (cat, sed, head, tail and similar) are 33.5% of real Bash output tokens.
 - Existing modes save about 0.1% on them, with both tools. Tessbit saves 1,819 of 1,381,419 cat tokens and 548 of 923,713 sed tokens. rtk saves 0.
-- The two benchmark reads cases are synthetic generated code and repeated numbered lines, so they save about 400 times more than real reads do.
+- The two benchmark reads cases are synthetic generated code and repeated numbered lines, so on the `2d49085` run they save about 400 times more than real reads do (about 870 times after #225).
 - Weighting reads at their real share would add points that no real session shows. On the `2d49085` scoreboard run, Tessbit's weighted figure would rise from 27.14% to about 41.4%.
 - The weight changes to 0.3349 once the corpus has a reads case that represents real file reads.
 
