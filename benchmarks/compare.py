@@ -18,6 +18,7 @@ import decode
 from usage import ROOT, counter
 
 RTK_VERSION = "rtk 1.4.0"
+WEIGHTS = Path(__file__).with_name("usage_weights.json")
 TOOLS = ("tessbit", "rtk")
 
 
@@ -134,6 +135,22 @@ def summary(rows):
     return totals
 
 
+def load_weights(categories, path=WEIGHTS):
+    weights = json.loads(path.read_text())["weights"]
+    absent = sorted(set(categories) - set(weights))
+    if absent:
+        raise ValueError(f"no usage weight for {', '.join(absent)}")
+    if any(w < 0 for w in weights.values()) or sum(weights.values()) > 1 + 1e-9:
+        raise ValueError("usage weights must be non-negative and sum to at most 1")
+    return weights
+
+
+def weighted(groups, weights):
+    return {tool: {key: round(100 * sum(weights[c] * groups[c][tool][key] / groups[c]["input"]
+                                        for c in groups if groups[c]["input"]), 2)
+                   for key in ("credited", "saved")} for tool in TOOLS}
+
+
 def table(report):
     print("| Category | Input | Saved T / R | Credited T / R | Kept T / R / total | "
           "p50 ms T / R | p95 ms T / R |")
@@ -143,6 +160,13 @@ def table(report):
             return " / ".join(str(row[t][key]) for t in TOOLS)
         print(f"| {category} | {row['input']} | {pair('saved')} | {pair('credited')} | "
               f"{pair('kept')} / {row['checks']} | {pair('p50')} | {pair('p95')} |")
+    total = report["summary"]["total"]
+    print("\n| Tool | Credited saved | Raw saved | Weighted credited % | Weighted raw % |")
+    print("|---|---:|---:|---:|---:|")
+    for tool in TOOLS:
+        w = total["weighted"][tool]
+        print(f"| {tool} | {total[tool]['credited']} | {total[tool]['saved']} | "
+              f"{w['credited']:.2f} | {w['saved']:.2f} |")
     for row in report["cases"]:
         for tool in TOOLS:
             lost = row["results"][tool]["missing"]
@@ -151,6 +175,7 @@ def table(report):
 
 
 def run(runs, tessbit, rtk, modes):
+    weights = load_weights({case.category for case in cases()})
     rows = []
     with tempfile.TemporaryDirectory() as tmp, counter() as count:
         env = dict(PATH=os.environ["PATH"], HOME=tmp, LC_ALL="C", NO_COLOR="1",
@@ -175,9 +200,11 @@ def run(runs, tessbit, rtk, modes):
     groups = defaultdict(list)
     for row in rows:
         groups[row["category"]].append(row)
-    groups["total"] = rows
+    by_category = {k: summary(v) for k, v in groups.items()}
+    total = summary(rows)
+    total["weighted"] = weighted(by_category, weights)
     return dict(rtk=version, runs=runs, tokenizer="o200k_base",
-                summary={**{k: summary(v) for k, v in groups.items()},
+                summary={**by_category, "total": total,
                          "control in initialized git repo": summary([real_use])},
                 cases=rows)
 

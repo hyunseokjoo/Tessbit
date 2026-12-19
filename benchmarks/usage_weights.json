@@ -1,0 +1,23 @@
+{
+  "cutoff": "2026-12-19",
+  "tokenizer": "o200k_base",
+  "results": 14445,
+  "output_tokens": 7472747,
+  "attribution": "Each Bash result belongs to one category, decided in order: a test runner result line (cargo test, pytest, Vitest or Jest totals, tsc errors) names its category; output that is one whole JSON document is json; output where at least half the lines start with a timestamp is logs; otherwise usage.py classify picks the first executed command. Aggregate counts only.",
+  "weights": {
+    "reads": 0,
+    "search": 0.0982,
+    "paths": 0.0392,
+    "git": 0.1612,
+    "rust": 0.0306,
+    "python": 0.0023,
+    "javascript": 0.0029,
+    "json": 0.0241,
+    "logs": 0.0001,
+    "control": 0
+  },
+  "unweighted_share": {
+    "reads": 0.3349,
+    "other": 0.3066
+  }
+}
