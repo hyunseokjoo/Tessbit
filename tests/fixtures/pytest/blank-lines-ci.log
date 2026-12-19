@@ -1,0 +1,47 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- /work/.venv/bin/python
+rootdir: /work
+collecting ... collected 4 items
+
+test_blank.py::test_a FAILED                                             [ 25%]
+test_blank.py::test_two FAILED                                           [ 50%]
+test_blank.py::test_b FAILED                                             [ 75%]
+test_blank.py::test_ok PASSED                                            [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+
+    def test_a():
+>       pytest.fail("head\n\ntail detail")
+E       Failed: head
+E       
+E       tail detail
+
+test_blank.py:4: Failed
+___________________________________ test_two ___________________________________
+
+    def test_two():
+>       pytest.fail("top\n\n\nbottom detail")
+E       Failed: top
+E       
+E       
+E       bottom detail
+
+test_blank.py:7: Failed
+____________________________________ test_b ____________________________________
+
+    def test_b():
+>       raise ValueError("other")
+E       ValueError: other
+
+test_blank.py:10: ValueError
+=========================== short test summary info ============================
+FAILED test_blank.py::test_a - Failed: head
+
+tail detail
+FAILED test_blank.py::test_two - Failed: top
+
+
+bottom detail
+FAILED test_blank.py::test_b - ValueError: other
+========================= 3 failed, 1 passed in 0.01s ==========================

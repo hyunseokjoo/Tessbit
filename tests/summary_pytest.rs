@@ -175,17 +175,22 @@ fn real_verbose_run_with_reasons_and_warnings() {
     for kept in [
         "test_api.py::test_skip SKIPPED (slow)",
         "test_api.py::test_xf XFAIL (known)",
-        "test_api.py::test_empty FAILED",
-        "E       AssertionError: missing uid",
-        "test_api.py:18: AssertionError",
-        "DeprecationWarning: old api",
-        "1 failed, 30 passed, 1 skipped, 1 xfailed, 2 warnings",
+        "FAILED test_api.py::test_empty\ntest_api.py:18 > assert uid, \"missing uid\"\nE AssertionError: missing uid\n",
+        "1 failed, 30 passed, 1 skipped, 1 xfailed, 2 warnings (2× test_api.py:5 DeprecationWarning)\n",
     ] {
         assert!(text.contains(kept), "{kept}");
     }
     assert!(!text.contains("PASSED"));
     // Session header, progress columns and the docs link stay in full.log only.
-    for dropped in ["platform ", "rootdir: ", "%]", "-- Docs:"] {
+    for dropped in [
+        "platform ",
+        "rootdir: ",
+        "%]",
+        "-- Docs:",
+        "E       ",
+        "____",
+        "====",
+    ] {
         assert!(!text.contains(dropped), "{dropped}: {text}");
     }
     assert!(
@@ -197,4 +202,68 @@ fn real_verbose_run_with_reasons_and_warnings() {
         tessbit::count_tokens(&text).unwrap() * 3 < tessbit::count_tokens(REAL_V).unwrap(),
         "{text}"
     );
+}
+
+// Real `pytest 9.2.0 -v` output (paths shortened): four failures in two files,
+// one parametrized id with a space, and warnings at three source lines, one of
+// them repeated four times with different messages.
+#[test]
+fn real_failures_in_two_files_become_short_tracebacks() {
+    let input = include_str!("fixtures/pytest/two-files.log");
+    let (result, original) = run(input, 1);
+    assert_eq!(original.unwrap(), input.as_bytes());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(
+        text,
+        "tests/test_api.py::test_skip SKIPPED (slow)\n\
+         tests/test_api.py::test_xf XFAIL (known)\n\
+         FAILED tests/test_api.py::test_empty\n\
+         tests/test_api.py:18 > assert \"uid\" in record, \"missing uid\"\n\
+         E AssertionError: missing uid\n\
+         FAILED tests/test_db.py::test_lookup[e-3]\n\
+         tests/test_db.py:11 > assert val < 3, f\"too big: {name}\"\n\
+         E AssertionError: too big: e\n\
+         FAILED tests/test_db.py::test_raises\n\
+         tests/test_db.py:15 > value = d[\"missing\"]\n\
+         E KeyError: 'missing'\n\
+         FAILED tests/test_db.py::test_multiline\n\
+         tests/test_db.py:19 > assert [1, 2, 3] == [1, 2, 4]\n\
+         E AssertionError: assert [1, 2, 3] == [1, 2, 4]\n\
+         4 failed, 32 passed, 1 skipped, 1 xfailed, 10 warnings \
+         (4× tests/test_api.py:10 DeprecationWarning, 3× tests/test_api.py:12 UserWarning, \
+         3× tests/test_db.py:5 RuntimeWarning)\n\
+         [113 omitted | cat -- full.log]\n"
+    );
+}
+
+// Real `pytest 9.2.0 -vv` and `CI=1 pytest -v` output (paths shortened): both
+// print the whole message under each summary entry, blank lines included.
+// Such an entry stays whole; dropping only its first line would leave
+// `tail detail` under the next test.
+#[test]
+fn real_multi_line_summary_entries_with_blank_lines_stay_whole() {
+    for input in [
+        include_str!("fixtures/pytest/blank-lines-vv.log"),
+        include_str!("fixtures/pytest/blank-lines-ci.log"),
+    ] {
+        let (result, original) = run(input, 1);
+        assert_eq!(original.unwrap(), input.as_bytes());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(
+            text,
+            "FAILED test_blank.py::test_a\n\
+             test_blank.py:4 > pytest.fail(\"head\\n\\ntail detail\")\n\
+             E Failed: head\nE tail detail\n\
+             FAILED test_blank.py::test_two\n\
+             test_blank.py:7 > pytest.fail(\"top\\n\\n\\nbottom detail\")\n\
+             E Failed: top\nE bottom detail\n\
+             FAILED test_blank.py::test_b\n\
+             test_blank.py:10 > raise ValueError(\"other\")\n\
+             E ValueError: other\n\
+             FAILED test_blank.py::test_a - Failed: head\ntail detail\n\
+             FAILED test_blank.py::test_two - Failed: top\nbottom detail\n\
+             3 failed, 1 passed\n[31 omitted | cat -- full.log]\n",
+            "{text}"
+        );
+    }
 }
