@@ -1,0 +1,30 @@
+186	[TB-121] 실패한 Bash 출력도 PreToolUse에서 tessbit filter로 축약	feat/tb121-claude-pretool	OPEN	2026-12-19T00:33:55Z
+185	[TB-123] rg·grep 문맥 줄, -- 구분, -n 없는 path:body도 경로 묶기 (filter --mode matches)	feat/tb88-matches-context	OPEN	2026-12-19T00:32:50Z
+183	[TB-104] Vitest 실패 보고의 닫는 구분선·Duration·코드 조각 문맥 접기	feat/tb113-vitest-report	MERGED	2026-12-19T00:28:43Z
+181	[TB-116] 큰 git diff에서 긴 추가 구간은 앞뒤만 남기고 원본 보존 (summarize diff)	feat/tb116-diff-additions	MERGED	2026-12-19T00:18:37Z
+180	docs(benchmarks): record develop 71e71a3 rerun	hyunseokjoo/bench-scoreboard-71e71a3	OPEN	2026-12-19T00:16:50Z
+179	fix(bench): replay what a pipe sees, not client wrappers	hyunseokjoo/bench-usage-unwrap	MERGED	2026-12-19T00:16:30Z
+178	[TB-89] 숫자만 1씩 바뀌는 연속 줄을 bash 범위 한 줄로 무손실 묶기 (filter --mode read-blocks)	feat/tb89-read-lines	OPEN	2026-12-19T00:10:11Z
+176	[TB-113] 벤치마크 pytest·Vitest 입력을 실제 도구 출력으로 교체	feat/tb113-real-test-inputs	MERGED	2026-12-19T00:04:51Z
+173	[TB-64] 요청 시작부터 첫 텍스트 delta까지의 시간 기록	feat/tb64-first-text	OPEN	2026-12-19T00:04:15Z
+172	[TB-17] tessbit hook claude: replace compressible Bash stdout and record it once	feat/tb17-claude-hook	MERGED	2026-12-18T23:59:06Z
+166	[TB-109] Jest 통과 파일 행과 반복된 실패 요약 접기, 실패·경고·합계 유지	feat/tb109-jest	OPEN	2026-12-18T23:57:38Z
+165	[TB-56] 세션 시작 이벤트가 재전송돼도 고정 메모를 한 번만 반환	feat/tb56-deliver-once	OPEN	2026-12-18T23:55:43Z
+164	[TB-50] 다음 세션에 전달될 고정 메모를 CLI에서 미리 보기	feat/tb50-memory-preview	OPEN	2026-12-18T23:51:56Z
+163	[TB-105] tsc 진단을 파일·코드·메시지별로 묶고 모든 행·열 유지	feat/tb105-tsc	MERGED	2026-12-18T23:51:44Z
+162	docs(benchmarks): record develop 6120e7b rerun	hyunseokjoo/bench-scoreboard-6120e7b	MERGED	2026-12-18T23:49:35Z
+161	[TB-63] 모델 요청마다 종료 상태와 전체 시간을 한 건씩 기록	feat/tb63-request-record	OPEN	2026-12-18T23:49:35Z
+160	[TB-11] memory add: NUL과 폭 없는 문자만 있는 메모 거부	fix/tb11-blank-notes	MERGED	2026-12-18T23:48:39Z
+159	[TB-21][TB-58] memory pin/unpin으로 현재 공간의 메모 한 건 고정·해제	feat/tb21-memory-pin	OPEN	2026-12-18T23:46:29Z
+158	[chore] Fail CI when migration numbers collide or skip	chore/migration-numbering	MERGED	2026-12-18T23:46:26Z
+157	[TB-98] 기본 git log를 커밋당 한 줄로, 반복 Author·Date는 한 번만 (summarize git-log)	feat/tb98-git-log	MERGED	2026-12-18T23:44:31Z
+156	[TB-62] SSE 클라이언트 연결이 끊기면 상위 스트림 취소	feat/tb62-sse-cancel	MERGED	2026-12-18T23:40:53Z
+155	[TB-104] Vitest 통과 파일 행과 시간 안내 접기, 실패 보고 유지	feat/tb104-vitest	MERGED	2026-12-18T23:40:52Z
+154	[TB-13] memory switch로 프로젝트 안에서 작업 기억 전환	feat/tb13-memory-switch	OPEN	2026-12-18T23:39:47Z
+153	[TB-12] memory search로 현재 공간의 메모 검색	feat/tb12-memory-search	OPEN	2026-12-18T23:32:42Z
+152	[TB-28] Gateway에서 SSE 이벤트를 도착 순서대로 즉시 전달	feat/tb28-sse-relay	MERGED	2026-12-18T23:32:27Z
+151	[TB-115] 같은 모양 JSON 객체 배열을 표로 바꾸고 처음·끝·이상값만 남기기 (summarize json)	feat/tb115-json-summary	MERGED	2026-12-18T23:32:07Z
+150	[TB-108] cargo build·check·clippy 진행 행 접기, 진단 원문 보존	feat/tb108-cargo-build	MERGED	2026-12-18T23:30:51Z
+149	[TB-11] memory add로 작업 메모 한 건 저장	feat/tb11-memory-add	MERGED	2026-12-18T23:27:07Z
+148	[TB-114] 반복·시각만 다른 로그 행을 묶고 오류·경고는 모두 유지 (summarize logs)	feat/tb114-logs-summary	MERGED	2026-12-18T23:17:57Z
+145	[TB-16] tessbit run -- <cmd>: filter stdout, keep stderr and exit code	feat/tb16-run	MERGED	2026-12-18T23:09:34Z
