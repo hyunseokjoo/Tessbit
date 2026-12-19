@@ -236,5 +236,47 @@ class Scoring(unittest.TestCase):
         self.assertEqual(score["rtk"]["p95"], 4)
 
 
+class Weighted(unittest.TestCase):
+    def rows(self, missing):
+        def row(category, input_, tessbit, rtk, lost=()):
+            return dict(category=category, input=input_, checks=2, results={
+                "tessbit": dict(output=tessbit, missing=[], times=[1]),
+                "rtk": dict(output=rtk, missing=list(lost), times=[1])})
+        return {"git": [row("git", 100, 20, 10, missing)],
+                "search": [row("search", 200, 50, 100)]}
+
+    def test_formula_and_lost_facts(self):
+        weights = dict(git=0.5, search=0.25)
+        for missing, rtk_credited in [((), 57.5), (("last",), 12.5)]:
+            groups = {k: compare.summary(v) for k, v in self.rows(missing).items()}
+            score = compare.weighted(groups, weights)
+            self.assertEqual(score["tessbit"], dict(credited=58.75, saved=58.75))
+            self.assertEqual(score["rtk"], dict(credited=rtk_credited, saved=57.5))
+
+    def test_committed_weights_cover_the_corpus(self):
+        weights = compare.load_weights({c.category for c in cases()})
+        self.assertEqual(weights["reads"], 0)
+        self.assertAlmostEqual(sum(weights.values()), 0.3586)
+
+    def test_missing_category_or_invalid_weight_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "w.json"
+            path.write_text(json.dumps(dict(weights=dict(git=0.6, search=0.5))))
+            with self.assertRaises(ValueError):
+                compare.load_weights({"git"}, path)
+            path.write_text(json.dumps(dict(weights=dict(git=0.6))))
+            with self.assertRaises(ValueError):
+                compare.load_weights({"git", "search"}, path)
+            self.assertEqual(compare.load_weights({"git"}, path), dict(git=0.6))
+            for bad in (-0.1, float("nan")):
+                path.write_text(json.dumps(dict(weights=dict(git=bad))))
+                with self.assertRaises(ValueError):
+                    compare.load_weights({"git"}, path)
+
+    def test_weights_file_holds_aggregates_only(self):
+        text = compare.WEIGHTS.read_text()
+        self.assertNotRegex(text, r"/|\\|\$ |\bsrc\b")
+
+
 if __name__ == "__main__":
     unittest.main()
