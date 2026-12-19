@@ -21,7 +21,7 @@ RTK_VERSION = "rtk 1.4.0"
 TOOLS = ("tessbit", "rtk")
 
 
-RANGE = re.compile(r"(\d+)-(\d+)([:-])\n")
+RANGE = re.compile(r"([0-9]+)-([0-9]+)([:-])\n")
 
 
 def expand_ranges(text):
@@ -32,7 +32,9 @@ def expand_ranges(text):
     range header (such input passes through whole), so a block containing one
     is malformed. A malformed header stays as it is, so a range that claims
     more or fewer lines than belong to it, or one shorter than 3, fails."""
-    lines = text.splitlines(keepends=True)
+    # Lines end at LF only, as in the encoder; splitlines would also split at
+    # CR, FF, U+2028 and others and so count bodies the format does not have.
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
     out, i = [], 0
     while i < len(lines):
         found = RANGE.fullmatch(lines[i])
