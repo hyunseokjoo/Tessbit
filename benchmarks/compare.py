@@ -1,4 +1,3 @@
-"""Compare two installed CLIs without installing hooks or recording real commands."""
 import argparse
 from collections import defaultdict
 from dataclasses import replace
@@ -15,43 +14,15 @@ import tempfile
 import time
 
 from corpus import cases
+import decode
 from usage import ROOT, counter
 
 RTK_VERSION = "rtk 1.4.0"
 TOOLS = ("tessbit", "rtk")
 
 
-RANGE = re.compile(r"([0-9]+)-([0-9]+)([:-])\n")
-
-
-def expand_ranges(text):
-    """Decode `filter --mode matches` range headers before the search checks.
-
-    `a-b:` (or `a-b-`) stands for exactly b - a + 1 following lines, numbered
-    a..b, and needs b >= a + 2. The encoder never writes a body that reads as a
-    range header (such input passes through whole), so a block containing one
-    is malformed. A malformed header stays as it is, so a range that claims
-    more or fewer lines than belong to it, or one shorter than 3, fails."""
-    # Lines end at LF only, as in the encoder; splitlines would also split at
-    # CR, FF, U+2028 and others and so count bodies the format does not have.
-    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
-    out, i = [], 0
-    while i < len(lines):
-        found = RANGE.fullmatch(lines[i])
-        if found:
-            start, end, sep = int(found[1]), int(found[2]), found[3]
-            bodies = lines[i + 1:i + 2 + end - start] if end >= start + 2 else []
-            if len(bodies) == end - start + 1 and not any(map(RANGE.fullmatch, bodies)):
-                out += [f"{n}{sep}{body}" for n, body in zip(range(start, end + 1), bodies)]
-                i += len(bodies) + 1
-                continue
-        out.append(lines[i])
-        i += 1
-    return "".join(out)
-
-
 def missing(case, text, status):
-    checked = expand_ranges(text) if case.category == "search" else text
+    checked = case.raw if decode.restores(text, case.raw) else text
     lost = [name for name, pattern in case.checks.items() if not re.search(pattern, checked)]
     if case.exact and text != case.raw:
         lost.append("byte_exact")
@@ -87,8 +58,6 @@ def prepare(case, directory, tessbit, rtk):
 
 def execute(argv, data, cwd, env):
     if argv[-2:] == ["--keep", "full.log"]:
-        # Every timed process must incur the write and sync. Verify recovery
-        # outside the timer, including when the command is wrapped by Bash.
         with tempfile.TemporaryDirectory(dir=cwd) as tmp:
             result = invoke(argv, data, tmp, env)
             if result[0] != data:
@@ -108,8 +77,6 @@ def invoke(argv, data, cwd, env):
 
 
 def pipeline_status(argv, data, cwd, env, status):
-    # Check the observed status independently. A stdin filter cannot see the
-    # producer's exit code. Keep this separate from actual run/hook coverage.
     shell = 'code=$1; shift; { cat; exit "$code"; } | "$@"'
     return execute(["bash", "-o", "pipefail", "-c", shell, "bench", str(status), *argv],
                    data, cwd, env)
@@ -158,7 +125,6 @@ def summary(rows):
         times = sorted(t for r in results for t in r["times"])
         output = sum(r["output"] for r in results)
         saved = totals["input"] - output
-        # Missing a fact disqualifies savings, but never erases an expansion.
         credited = saved - sum(max(0, row["input"] - r["output"])
                                for row, r in zip(rows, results) if r["missing"])
         totals[tool] = dict(output=output, saved=saved, credited=credited,
@@ -200,8 +166,6 @@ def run(runs, tessbit, rtk, modes):
             directory.mkdir()
             commands = prepare(case, directory, tessbit, rtk)
             rows.append(run_case(case, commands, directory, env, count, runs))
-        # Hooks run inside an initialized Git repository; the cases above do not.
-        # This row repeats the control case there and stays out of the totals.
         repo = Path(tmp) / "initialized-git-repo"
         repo.mkdir()
         subprocess.run(["git", "init", "--quiet"], cwd=repo, env=env, check=True)
@@ -219,7 +183,8 @@ def run(runs, tessbit, rtk, modes):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Compare two installed CLIs without installing hooks or recording real commands.")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--tessbit", type=Path, default=ROOT / "target/release/tessbit")
     parser.add_argument("--rtk", type=Path, default=shutil.which("rtk"))

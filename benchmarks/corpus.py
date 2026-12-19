@@ -1,4 +1,3 @@
-"""Synthetic, public inputs. Check IDs name facts, regex alternatives allow reformatting."""
 from dataclasses import dataclass
 import json
 import re
@@ -9,7 +8,7 @@ class Case:
     category: str
     name: str
     raw: str
-    rtk: str  # pipe filter, or @ for a native command
+    rtk: str
     checks: dict[str, str]
     mode: str = "pass"
     status: int = 0
@@ -22,8 +21,6 @@ def facts(**items):
 
 
 def search_hit(path, line):
-    # Raw path:line:body, or a file header followed only by numbered hits.
-    # A second header ends the group even when it contains the same numbers.
     header = rf"(?m)^(?:\[file\] )?{re.escape(path)}"
     grouped = r"(?: \(\d+\))?:?\n(?:[ \t]*\d+:[^\n]*\n)*[ \t]*"
     return header + rf"(?::|{grouped}){line}:[ \t]*validate\({line}\)\?;$"
@@ -43,7 +40,7 @@ def cases():
         f"    {i:4}\t    assert_eq!(normalize({i}), {i});\n" for i in range(104, 148)
     )
     yield Case("reads", "sed-numbered", excerpt, "@read",
-               facts(start="104", end="147", code="normalize(132), 132"))
+               facts(start="104", end="147", code="normalize(132), 132"), "read-blocks")
     for name in ("grep", "rg"):
         matches = "".join(
             f"{prefix}{file}.rs:{i}:    validate({i})?;\n"
@@ -57,7 +54,7 @@ def cases():
                facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"), "paths")
     names = [f"panel_{i:02}.rs" for i in range(32)]
     yield Case("paths", "ls", "\n".join(names)+"\n", "@ls",
-               facts(first=names[0], middle=names[16], last=names[-1]))
+               facts(first=names[0], middle=names[16], last=names[-1]), "paths")
     diff = (
         "diff --git a/src/panel.rs b/src/panel.rs\nindex 9ac712a..bf544b2 100644\n"
         "--- a/src/panel.rs\n+++ b/src/panel.rs\n"
@@ -92,8 +89,6 @@ def cases():
     yield Case("rust", "cargo-test", rust, "cargo-test",
                facts(failure="panel::test_bounds", location="src/panel.rs:72:5",
                      assertion="max < 8", passed="40 passed", failed="1 failed"), "summary:cargo-test", 101)
-    # Real `python -m pytest -v -p no:cacheprovider` output, pytest 9.0.3 in a
-    # clean venv, paths shortened to /work. Issue #142.
     rows = "".join(
         f"{f'tests/test_api.py::test_param[{i}] PASSED':<73}[{(i + 1) * 100 // 31:3}%]\n"
         for i in range(30))
@@ -117,9 +112,6 @@ def cases():
     yield Case("python", "pytest", pytest, "pytest",
                facts(failure="test_empty", location="tests/test_api.py:42", error="missing uid",
                      passed="30 passed", failed="1 failed", warnings="2 warnings"), "summary:pytest", 1)
-    # Real `npx vitest run 2>&1` output, Vitest 5.1.2 on Node 24.13.0 with no
-    # TTY and no NO_COLOR, path shortened to /work/app. It prints no row per
-    # passing file. Issue #142.
     vitest = """
  RUN  v5.1.2 /work/app
 

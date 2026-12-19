@@ -1,18 +1,3 @@
-//! Lossless adjacent-path factoring for grep/rg results.
-//!
-//! Each run of one path becomes a path header followed by the original line
-//! remainders: `N:body` for matches, `N-body` for `-A/-B/-C` context lines of a
-//! path that also has a match line, and `:body` when no line carries a number.
-//! `--` group separators stay as they are. Headers end in LF; record endings
-//! (including a missing final newline) are borrowed unchanged. Colon-bearing
-//! paths, headers that could read as a record, and lines with more than one
-//! plausible split are ambiguous, so the entire input passes through.
-//!
-//! Within a path, three or more records with the same separator whose line
-//! numbers count up by one become a range header, `21-38:` (or `21-38-` for
-//! context), followed by exactly that many raw bodies. If any remainder
-//! already reads as such a header, the entire input passes through.
-
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -44,8 +29,6 @@ fn record(line: &str) -> Option<(&str, &str)> {
         .strip_suffix("\r\n")
         .or_else(|| body.strip_suffix('\n'))
         .unwrap_or(body);
-    // `path:line:column:body` and colon-bearing paths have another plausible
-    // separator. Body colons without a numeric field remain ordinary text.
     let mut fields = body.split(':');
     while let Some(field) = fields.next() {
         if !field.is_empty()
@@ -58,7 +41,6 @@ fn record(line: &str) -> Option<(&str, &str)> {
     Some((path, rest))
 }
 
-/// Text without control characters other than tab, ignoring the line ending.
 fn plain(line: &str) -> bool {
     let body = line
         .strip_suffix("\r\n")
@@ -67,7 +49,6 @@ fn plain(line: &str) -> bool {
     !body.chars().any(|ch| ch.is_control() && ch != '\t')
 }
 
-/// `path-N-body`, for exactly one path that also has a match line.
 fn context<'a>(line: &'a str, paths: &[&'a str]) -> Option<(&'a str, &'a str)> {
     let mut found = paths.iter().filter_map(|&path| {
         let rest = line.strip_prefix(path)?.strip_prefix('-')?;
@@ -78,7 +59,6 @@ fn context<'a>(line: &'a str, paths: &[&'a str]) -> Option<(&'a str, &'a str)> {
     (found.next().is_none() && plain(first.1)).then_some(first)
 }
 
-/// `path:body` from output without line numbers; the remainder keeps its colon.
 fn unnumbered(line: &str) -> Option<(&str, &str)> {
     let (path, _) = line.split_once(':')?;
     if path.is_empty()
@@ -95,7 +75,6 @@ fn separator(line: &str) -> bool {
     matches!(line, "--" | "--\n" | "--\r\n")
 }
 
-/// `21:body` → (21, ':', "body…"), keeping the body's line ending.
 fn numbered(rest: &str) -> Option<(u64, char, &str)> {
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let sep = rest[digits..]
@@ -105,7 +84,6 @@ fn numbered(rest: &str) -> Option<(u64, char, &str)> {
     Some((rest[..digits].parse().ok()?, sep, &rest[digits + 1..]))
 }
 
-/// `21-38:` or `21-38-`, ignoring the line ending: a range header.
 fn header_shaped(rest: &str) -> bool {
     match numbered(rest.trim_end_matches(['\n', '\r'])) {
         Some((_, '-', tail)) => numbered(tail).is_some_and(|(_, _, end)| end.is_empty()),
@@ -113,17 +91,13 @@ fn header_shaped(rest: &str) -> bool {
     }
 }
 
-/// Writes one path's remainders, folding counted runs.
 fn flush(output: &mut String, rests: &mut Vec<&str>) {
     let mut i = 0;
     while i < rests.len() {
         let run = match numbered(rests[i]) {
-            // Stops at u64::MAX instead of wrapping, so the header's end is
-            // always one of the numbers seen.
             Some((first, sep, _)) => rests[i..]
                 .iter()
                 .zip(std::iter::successors(Some(first), |n| n.checked_add(1)))
-                // Exact digits: `007` is not 7 and keeps its own record.
                 .take_while(|(rest, n)| rest.starts_with(&format!("{n}{sep}")))
                 .count(),
             None => 1,
@@ -155,7 +129,6 @@ fn factor(text: &str) -> Option<String> {
     let mut groups: Vec<Result<(&str, &str), &str>> = Vec::with_capacity(lines.len());
     for (&line, record) in lines.iter().zip(records) {
         let (path, rest) = match record {
-            // A match line that also reads as another path's context line.
             Some(_) if context(line, &paths).is_some() => return None,
             Some(found) => found,
             None if numbered && separator(line) => {
@@ -165,7 +138,6 @@ fn factor(text: &str) -> Option<String> {
             None if numbered => context(line, &paths)?,
             None => unnumbered(line)?,
         };
-        // A header must not read as a separator or an `N-` context record.
         let digits = path.bytes().take_while(u8::is_ascii_digit).count();
         if path == "--" || (digits > 0 && path[digits..].starts_with('-')) {
             return None;
@@ -173,8 +145,10 @@ fn factor(text: &str) -> Option<String> {
         groups.push(Ok((path, rest)));
     }
 
-    // A remainder that reads as a range header would decode as one.
-    if groups.iter().flatten().any(|(_, rest)| header_shaped(rest)) {
+    if groups.iter().flatten().any(|(_, rest)| {
+        header_shaped(rest)
+            || self::numbered(rest).is_some_and(|(_, _, body)| body.starts_with("… "))
+    }) {
         return None;
     }
     let mut output = String::with_capacity(text.len());
@@ -200,8 +174,6 @@ fn factor(text: &str) -> Option<String> {
     Some(output)
 }
 
-/// Matches the existing JSON Bit's borrowed-or-owned byte interface.
-/// Invalid, ambiguous, unmeasurable, and non-saving inputs retain every byte.
 pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     let original = || Cow::Borrowed(text.as_bytes());
     let Some(output) = factor(text) else {

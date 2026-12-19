@@ -1,12 +1,3 @@
-//! Lossless runs of lines that differ only in counters, as in generated
-//! registrations, fixtures and tables. Five or more adjacent lines with the
-//! same text outside their digit runs, where each digit run steps by -1, 0 or
-//! +1 per line, keep their first and last line. The lines between become one
-//! `… N lines: ` line whose varying numbers read as bash brace ranges, e.g.
-//! `shortcut{01..34}`. Input with a line starting `… ` passes through, and a
-//! run whose text already holds `{<digits>..` stays literal, so every marker
-//! expands to exactly the lines it replaced.
-
 use std::io::{self, Write};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -24,7 +15,6 @@ impl super::Bit for ReadBlocksBit {
 const MARKER: &str = "… ";
 const MIN_RUN: usize = 5;
 
-/// Text between digit runs (the last one holds the line ending) and the runs.
 struct Line<'a> {
     literals: Vec<&'a str>,
     numbers: Vec<&'a str>,
@@ -71,7 +61,6 @@ fn steps(a: &Line, b: &Line) -> Option<Vec<i8>> {
         .collect()
 }
 
-/// True when the text already looks like a brace range a reader would expand.
 fn has_range(line: &str) -> bool {
     line.match_indices('{').any(|(i, _)| {
         let rest = &line[i + 1..];
@@ -80,8 +69,6 @@ fn has_range(line: &str) -> bool {
     })
 }
 
-/// The marker for `middle`, or None when a varying column mixes zero-padded
-/// and natural widths (bash would expand it differently).
 fn marker(middle: &[Line], steps: &[i8]) -> Option<String> {
     let (first, last) = (&middle[0], &middle[middle.len() - 1]);
     let mut out = format!("{MARKER}{} lines: ", middle.len());
@@ -135,5 +122,8 @@ pub(super) fn compact(text: &str) -> String {
         output.push_str(raw[i]);
         i += 1;
     }
-    output
+    match (crate::count_tokens(text), crate::count_tokens(&output)) {
+        (Ok(before), Ok(after)) if after < before => output,
+        _ => text.to_owned(),
+    }
 }
