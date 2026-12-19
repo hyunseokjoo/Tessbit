@@ -3,6 +3,7 @@ mod engine;
 mod git_status;
 mod json;
 mod logs;
+mod ls_long;
 mod matches;
 mod paths;
 mod read_blocks;
@@ -41,12 +42,13 @@ pub enum Mode {
     ReadBlocks,
     GitStatus,
     Wc,
+    LsLong,
 }
 
 impl Mode {
     /// Every mode, in the order `filter --mode` lists them. A new mode goes
     /// here, in `name` and in `mode_bits`; the CLI picks it up from these.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Pass,
         Self::Logs,
         Self::Json,
@@ -56,6 +58,7 @@ impl Mode {
         Self::ReadBlocks,
         Self::GitStatus,
         Self::Wc,
+        Self::LsLong,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -73,6 +76,7 @@ impl Mode {
             Self::ReadBlocks => "read-blocks",
             Self::GitStatus => "git-status",
             Self::Wc => "wc",
+            Self::LsLong => "ls-long",
         }
     }
 }
@@ -121,6 +125,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::ReadBlocks => &[&read_blocks::ReadBlocksBit],
         Mode::GitStatus => &[&git_status::GitStatusBit, &read_blocks::ReadBlocksBit],
         Mode::Wc => &[&wc::WcBit],
+        Mode::LsLong => &[&ls_long::LsLongBit],
     }
 }
 
