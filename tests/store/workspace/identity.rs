@@ -128,10 +128,10 @@ fn project_id_isolates_nested_empty_git() {
 }
 
 #[test]
-fn project_id_rejects_malformed_or_oversized_backlinks() {
+fn project_id_rejects_malformed_backlinks() {
     run_with_isolated_git_env(
         module_path!(),
-        "project_id_rejects_malformed_or_oversized_backlinks",
+        "project_id_rejects_malformed_backlinks",
         || {
             let p = Project::with_linked_worktree();
             let original = p.identity("linked");
@@ -141,13 +141,7 @@ fn project_id_rejects_malformed_or_oversized_backlinks() {
             fs::copy(p.0.join("linked/.git"), &other).unwrap();
             let wrong_name = format!("{}\n", other.display()).into_bytes();
             let wrong_parent = format!("{}\n", p.0.join("b/.git").display()).into_bytes();
-            for invalid in [
-                vec![],
-                b"missing\n".to_vec(),
-                vec![b'x'; 64 * 1024 + 1],
-                wrong_name,
-                wrong_parent,
-            ] {
+            for invalid in [vec![], b"missing\n".to_vec(), wrong_name, wrong_parent] {
                 fs::write(&backlink, invalid).unwrap();
                 let isolated = p.identity("linked");
                 assert_ne!(original.project_id, isolated.project_id);
@@ -167,6 +161,91 @@ fn project_id_rejects_malformed_or_oversized_backlinks() {
             }
             fs::write(&backlink, valid).unwrap();
             assert_eq!(original, p.identity("linked"));
+        },
+    );
+}
+
+fn reads_padded_backlink(p: &Project, len: usize) -> bool {
+    let backlink = p.0.join("a/.git/worktrees/linked/gitdir");
+    let valid = fs::read(&backlink).unwrap();
+    let mut padded = vec![b'/'; len - valid.len()];
+    padded.extend(valid);
+    fs::write(&backlink, padded).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+    fs::File::options()
+        .write(true)
+        .open(&backlink)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_accessed(old))
+        .unwrap();
+    p.identity("linked");
+    fs::metadata(&backlink).unwrap().accessed().unwrap() != old
+}
+
+#[test]
+fn project_id_reads_a_backlink_at_the_size_limit() {
+    run_with_isolated_git_env(
+        module_path!(),
+        "project_id_reads_a_backlink_at_the_size_limit",
+        || {
+            let p = Project::with_linked_worktree();
+            assert!(reads_padded_backlink(&p, 64 * 1024));
+        },
+    );
+}
+
+#[test]
+fn project_id_does_not_read_a_backlink_over_the_size_limit() {
+    run_with_isolated_git_env(
+        module_path!(),
+        "project_id_does_not_read_a_backlink_over_the_size_limit",
+        || {
+            let p = Project::with_linked_worktree();
+            assert!(!reads_padded_backlink(&p, 64 * 1024 + 1));
+        },
+    );
+}
+
+#[test]
+fn project_id_rejects_a_worktree_git_dir_outside_the_registry() {
+    run_with_isolated_git_env(
+        module_path!(),
+        "project_id_rejects_a_worktree_git_dir_outside_the_registry",
+        || {
+            let p = Project::with_linked_worktree();
+            let root = p.identity("a");
+            let linked = p.identity("linked");
+            assert_eq!(root.project_id, linked.project_id);
+            let outside = p.0.join("a/.git/outside");
+            fs::create_dir(&outside).unwrap();
+            fs::rename(p.0.join("a/.git/worktrees/linked"), outside.join("linked")).unwrap();
+            fs::write(
+                p.0.join("linked/.git"),
+                format!("gitdir: {}\n", outside.join("linked").display()),
+            )
+            .unwrap();
+            let moved = p.identity("linked");
+            assert_ne!(root.project_id, moved.project_id);
+            assert_eq!(linked.scope_id, moved.scope_id);
+        },
+    );
+}
+
+#[test]
+fn project_id_isolates_a_git_dir_that_git_does_not_recognize() {
+    run_with_isolated_git_env(
+        module_path!(),
+        "project_id_isolates_a_git_dir_that_git_does_not_recognize",
+        || {
+            let p = Project::new();
+            let marker = p.0.join("a/sub/.git");
+            fs::create_dir_all(marker.join("objects")).unwrap();
+            fs::write(marker.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            fs::write(marker.join("config"), "").unwrap();
+            let outer = p.identity("a");
+            let inner = p.identity("a/sub");
+            assert_ne!(outer.project_id, inner.project_id);
+            assert_ne!(outer.scope_id, inner.scope_id);
         },
     );
 }
