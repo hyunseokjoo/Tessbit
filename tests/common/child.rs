@@ -24,6 +24,7 @@ pub fn assert_ran_one(out: &Output) {
     print!("{stdout}");
 }
 
+#[allow(dead_code)]
 pub fn assert_child_ran_one(child: &mut Child) {
     let mut stdout = Vec::new();
     child
