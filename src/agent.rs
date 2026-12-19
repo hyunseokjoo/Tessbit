@@ -1,12 +1,17 @@
-//! `tessbit init --agent claude` and `tessbit detach --agent claude` (#40, #41).
+//! `tessbit init --agent <agent>` and `tessbit detach --agent <agent>`.
 //!
-//! Registers the merged hook path (#186) in Claude Code's user settings:
+//! Claude Code (#40, #41): the merged hook path (#186) in the user settings,
 //! `<tessbit> hook claude` for Bash on PreToolUse and PostToolUse, plus the two
 //! allow rules the PreToolUse rewrite needs (`set -o pipefail` and
 //! `<tessbit> filter`), without which every rewritten command asks for approval.
+//!
+//! Codex (#19, #20): `<tessbit> hook codex` (#18) for Bash on PreToolUse in
+//! `$CODEX_HOME/hooks.json`. Codex runs a new user hook only after the user
+//! trusts it in `/hooks`; tessbit never approves it on their behalf.
+//!
 //! The settings file is validated first and replaced atomically; every other
 //! key and entry is kept verbatim and in order. What was added is recorded in
-//! `~/.tessbit/agents/claude.json`, so detach removes exactly those entries.
+//! `~/.tessbit/agents/<agent>.json`, so detach removes exactly those entries.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeMap};
 use serde_json::{Value, json, value::RawValue};
@@ -17,15 +22,100 @@ use std::{
     process::Command,
 };
 
-// PostToolUse `updatedToolOutput` for built-in tools arrived in 2.1.121.
-const MIN_VERSION: [u32; 3] = [2, 1, 121];
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Agent {
+    Claude,
+    Codex,
+}
 
-/// Where each registered entry lives: (outer key, inner key) of an array.
-const SECTIONS: [(&str, &str); 3] = [
-    ("hooks", "PreToolUse"),
-    ("hooks", "PostToolUse"),
-    ("permissions", "allow"),
-];
+impl Agent {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
+    fn min_version(self) -> [u32; 3] {
+        match self {
+            // PostToolUse `updatedToolOutput` for built-in tools arrived in 2.1.121.
+            Self::Claude => [2, 1, 121],
+            // ponytail: the oldest release the #18 rewrite was checked against.
+            Self::Codex => [0, 179, 0],
+        }
+    }
+
+    /// Where each registered entry lives: (outer key, inner key) of an array.
+    fn sections(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Claude => &[
+                ("hooks", "PreToolUse"),
+                ("hooks", "PostToolUse"),
+                ("permissions", "allow"),
+            ],
+            Self::Codex => &[("hooks", "PreToolUse")],
+        }
+    }
+
+    /// The entries this binary registers, as (`sections` index, value).
+    fn entries(self, exe: &Path) -> Result<Vec<(usize, Value)>> {
+        let exe = crate::hook_claude::shell_path(exe).ok_or("tessbit path is not UTF-8")?;
+        let hook = json!({
+            "matcher": "Bash",
+            "hooks": [{"type": "command", "command": format!("{exe} hook {}", self.name())}]
+        });
+        Ok(match self {
+            Self::Claude => vec![
+                (0, hook.clone()),
+                (1, hook),
+                (2, json!("Bash(set -o pipefail)")),
+                (2, json!(format!("Bash({exe} filter:*)"))),
+            ],
+            Self::Codex => vec![(0, hook)],
+        })
+    }
+
+    /// The settings file, with its directory made absolute and canonical so
+    /// the recorded path names the same file from any working directory.
+    fn settings_path(self, home: &Path) -> Result<PathBuf> {
+        let (var, dir, file) = match self {
+            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
+            Self::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
+        };
+        let configured = env::var_os(var).filter(|dir| !dir.is_empty());
+        // Codex refuses a CODEX_HOME that does not exist; do not create one.
+        if self == Self::Codex
+            && let Some(dir) = &configured
+            && !Path::new(dir).is_dir()
+        {
+            return Err(format!("CODEX_HOME {} is not a directory", dir.display()).into());
+        }
+        Ok(canonical(
+            &configured
+                .map_or_else(|| home.join(dir), PathBuf::from)
+                .join(file),
+        ))
+    }
+
+    fn record_path(self, home: &Path) -> PathBuf {
+        home.join(format!(".tessbit/agents/{}.json", self.name()))
+    }
+}
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -131,35 +221,18 @@ fn same(raw: &RawValue, value: &Value) -> bool {
     serde_json::from_str::<Value>(raw.get()).is_ok_and(|parsed| parsed == *value)
 }
 
-/// The entries this binary registers, one per section in `SECTIONS` order
-/// (allow has two).
-fn entries(exe: &Path) -> Result<[(usize, Value); 4]> {
-    let exe = crate::hook_claude::shell_path(exe).ok_or("tessbit path is not UTF-8")?;
-    let hook = json!({
-        "matcher": "Bash",
-        "hooks": [{"type": "command", "command": format!("{exe} hook claude")}]
-    });
-    Ok([
-        (0, hook.clone()),
-        (1, hook),
-        (2, json!("Bash(set -o pipefail)")),
-        (2, json!(format!("Bash({exe} filter:*)"))),
-    ])
-}
-
-pub fn settings_path(home: &Path) -> PathBuf {
-    env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(|| home.join(".claude"), PathBuf::from)
-        .join("settings.json")
-}
-
-fn record_path(home: &Path) -> PathBuf {
-    home.join(".tessbit/agents/claude.json")
-}
-
-/// Entries tessbit added: the settings file, the `SECTIONS` index and the value.
+/// Entries tessbit added: the settings file, the `sections` index and the value.
 type Record = Vec<(PathBuf, usize, Value)>;
+
+/// `path` with its directory resolved (absolute, symlinks followed) when it
+/// exists; the file name itself is kept so a symlinked settings file stays one.
+fn canonical(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => fs::canonicalize(dir).map_or(path.clone(), |dir| dir.join(name)),
+        _ => path,
+    }
+}
 
 fn read_record(path: &Path) -> Result<Record> {
     match fs::read(path) {
@@ -185,7 +258,12 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let dir = path.parent().ok_or("settings path has no parent")?;
     fs::create_dir_all(dir)?;
-    let temp = dir.join(format!(".settings.json.tessbit-{}", std::process::id()));
+    let name = path.file_name().ok_or("settings path has no file name")?;
+    let temp = dir.join(format!(
+        ".{}.tessbit-{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
     let result = (|| -> Result<()> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -261,10 +339,10 @@ fn reindent(json: &str, depth: usize) -> String {
 
 /// Two-space indented JSON. The sections tessbit edits are re-indented; every
 /// other value is written exactly as it was read.
-fn serialize(root: &Ordered) -> Result<Vec<u8>> {
+fn serialize(root: &Ordered, sections: &[(&str, &str)]) -> Result<Vec<u8>> {
     let mut out = String::from("{");
     for (index, (key, value)) in root.0.iter().enumerate() {
-        let text = if SECTIONS.iter().any(|(outer, _)| outer == key) {
+        let text = if sections.iter().any(|(outer, _)| outer == key) {
             reindent(value.get(), 1)
         } else {
             value.get().to_owned()
@@ -278,24 +356,41 @@ fn serialize(root: &Ordered) -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-pub fn check_version(claude: &str) -> Result<()> {
-    let output = Command::new(claude)
+/// Fail unless the agent's CLI on PATH reports a supported `X.Y.Z` version.
+pub fn check_version(agent: Agent) -> Result<()> {
+    let output = Command::new(agent.name())
         .arg("--version")
         .output()
-        .map_err(|_| "Claude Code (`claude`) was not found on PATH")?;
+        .map_err(|_| {
+            format!(
+                "{} (`{}`) was not found on PATH",
+                agent.label(),
+                agent.name()
+            )
+        })?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let version: Vec<u32> = text
+    // `2.1.121 (Claude Code)`, `codex-cli 0.179.0`
+    let version = text
         .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .split('.')
-        .map(str::parse)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|_| format!("unrecognized Claude Code version {:?}", text.trim()))?;
-    if version.len() != 3 || version[..] < MIN_VERSION[..] {
+        .find_map(|word| {
+            let word = word.split(['-', '+']).next()?;
+            let parts: Vec<u32> = word
+                .split('.')
+                .map(str::parse)
+                .collect::<std::result::Result<_, _>>()
+                .ok()?;
+            (parts.len() == 3).then_some(parts)
+        })
+        .ok_or_else(|| format!("unrecognized {} version {:?}", agent.label(), text.trim()))?;
+    let min = agent.min_version();
+    if version[..] < min[..] {
         return Err(format!(
-            "Claude Code {} is not supported; 2.1.121 or newer is required",
-            text.trim()
+            "{} {} is not supported; {}.{}.{} or newer is required",
+            agent.label(),
+            text.trim(),
+            min[0],
+            min[1],
+            min[2]
         )
         .into());
     }
@@ -308,35 +403,74 @@ pub enum Registered {
 }
 
 /// Add the missing entries; entries already present are left as they are.
-/// Call `check_version` first.
-pub fn register(home: &Path, exe: &Path) -> Result<Registered> {
-    let path = settings_path(home);
+/// Entries a registration from another tessbit path (a reinstall, a dev build)
+/// recorded in this file are replaced in place while still unchanged, so a
+/// moved or deleted binary leaves no hook behind and the user's other hooks
+/// keep their positions (Codex keys hook trust by position). Call
+/// `check_version` first.
+pub fn register(agent: Agent, home: &Path, exe: &Path) -> Result<Registered> {
+    let sections = agent.sections();
+    let path = agent.settings_path(home)?;
     let mut root = read_settings(&path)?;
+    let record = agent.record_path(home);
+    let mut recorded = read_record(&record)?;
+    let current = agent.entries(exe)?;
+    let stale = |(file, section, entry): &(PathBuf, usize, Value)| {
+        canonical(file) == path && !current.iter().any(|(s, e)| s == section && e == entry)
+    };
+    let mut changed = false;
     let mut added = Vec::new();
-    for (section, entry) in entries(exe)? {
-        let mut items = array(&root, SECTIONS[section])?;
-        if !items.iter().any(|item| same(item, &entry)) {
-            items.push(raw(&entry)?);
-            set_array(&mut root, SECTIONS[section], &items)?;
-            added.push((path.clone(), section, entry));
+    for (index, &section) in sections.iter().enumerate() {
+        let mut items: Vec<Option<Box<RawValue>>> =
+            array(&root, section)?.into_iter().map(Some).collect();
+        let mut free = Vec::new();
+        let mut edited = false;
+        for (_, _, entry) in recorded.iter().filter(|r| r.1 == index && stale(r)) {
+            let found = items
+                .iter()
+                .position(|item| item.as_deref().is_some_and(|item| same(item, entry)));
+            if let Some(position) = found {
+                items[position] = None;
+                free.push(position);
+            }
+        }
+        edited |= !free.is_empty();
+        free.reverse();
+        for (_, entry) in current.iter().filter(|(s, _)| *s == index) {
+            if items.iter().flatten().any(|item| same(item, entry)) {
+                continue;
+            }
+            let value = Some(raw(entry)?);
+            match free.pop() {
+                Some(position) => items[position] = value,
+                None => items.push(value),
+            }
+            added.push((path.clone(), index, entry.clone()));
+            edited = true;
+        }
+        if edited {
+            changed = true;
+            set_array(
+                &mut root,
+                section,
+                &items.into_iter().flatten().collect::<Vec<_>>(),
+            )?;
         }
     }
-    if added.is_empty() {
+    if !changed {
         return Ok(Registered::Already(path));
     }
-    let record = record_path(home);
-    let mut recorded = read_record(&record)?;
-    let bytes = serialize(&root)?;
+    let bytes = serialize(&root, sections)?;
     // Settings first: an entry is recorded only once it is really in the file,
     // so detach can never remove something the user added themselves.
     write_atomically(&path, &bytes)?;
+    recorded.retain(|entry| !stale(entry));
     for entry in added {
         if !recorded.contains(&entry) {
             recorded.push(entry);
         }
     }
-    fs::create_dir_all(record.parent().ok_or("record path has no parent")?)?;
-    fs::write(&record, serde_json::to_vec(&recorded)?)?;
+    write_atomically(&record, &serde_json::to_vec(&recorded)?)?;
     Ok(Registered::Added(path))
 }
 
@@ -348,8 +482,9 @@ pub struct Detached {
 
 /// Remove exactly the recorded entries that are still present unchanged, in
 /// the settings file each was added to.
-pub fn detach(home: &Path) -> Result<Detached> {
-    let record = record_path(home);
+pub fn detach(agent: Agent, home: &Path) -> Result<Detached> {
+    let sections = agent.sections();
+    let record = agent.record_path(home);
     let recorded = read_record(&record)?;
     let mut paths: Vec<&PathBuf> = recorded.iter().map(|(path, _, _)| path).collect();
     paths.sort();
@@ -359,7 +494,7 @@ pub fn detach(home: &Path) -> Result<Detached> {
         let mut root = read_settings(path)?;
         let before = removed;
         for (_, section, entry) in recorded.iter().filter(|(p, _, _)| p == path) {
-            let section = *SECTIONS
+            let section = *sections
                 .get(*section)
                 .ok_or("corrupt registration record")?;
             let mut items = array(&root, section)?;
@@ -370,7 +505,7 @@ pub fn detach(home: &Path) -> Result<Detached> {
             }
         }
         if removed > before {
-            write_atomically(path, &serialize(&root)?)?;
+            write_atomically(path, &serialize(&root, sections)?)?;
         }
     }
     if !recorded.is_empty() {

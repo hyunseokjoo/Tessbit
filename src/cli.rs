@@ -1,4 +1,4 @@
-use crate::summarize;
+use crate::{agent::Agent, summarize};
 use std::{ffi::OsString, net::SocketAddr};
 use tessbit::Mode;
 
@@ -6,8 +6,8 @@ use tessbit::Mode;
 pub enum Command {
     Version,
     Init,
-    InitClaude,
-    DetachClaude,
+    InitAgent(Agent),
+    DetachAgent(Agent),
     Status,
     ImportUsage,
     Stats {
@@ -89,12 +89,12 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::MemorySearch(query.to_str().ok_or(())?.to_owned()))
         }
         [arg] if arg == "init" => Ok(Command::Init),
-        [arg, flag, agent] if arg == "init" && flag == "--agent" && agent == "claude" => {
-            Ok(Command::InitClaude)
-        }
-        [arg, flag, agent] if arg == "detach" && flag == "--agent" && agent == "claude" => {
-            Ok(Command::DetachClaude)
-        }
+        [arg, flag, agent] if arg == "init" && flag == "--agent" => Ok(Command::InitAgent(
+            Agent::parse(agent.to_str().ok_or(())?).ok_or(())?,
+        )),
+        [arg, flag, agent] if arg == "detach" && flag == "--agent" => Ok(Command::DetachAgent(
+            Agent::parse(agent.to_str().ok_or(())?).ok_or(())?,
+        )),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
         [arg, flags @ ..] if arg == "filter" => {
