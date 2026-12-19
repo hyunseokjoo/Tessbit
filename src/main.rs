@@ -65,6 +65,21 @@ fn write_stats_json(out: &mut impl Write, report: &Report) -> Result<()> {
     Ok(())
 }
 
+/// In a pipeline, an interrupt or timeout signal reaches the producer too; keep
+/// reading until it closes the pipe so its output so far is still filtered and
+/// written instead of lost (#177). A terminal on stdin keeps the default.
+fn outlive_interrupts() {
+    #[cfg(unix)]
+    // SAFETY: isatty and signal(SIG_IGN) have no memory-safety preconditions.
+    unsafe {
+        if libc::isatty(libc::STDIN_FILENO) == 0 {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
 fn workspace() -> Result<Workspace> {
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .ok_or("home directory is unavailable")?;
@@ -98,6 +113,7 @@ fn run(command: Command) -> Result<u8> {
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
         Command::Bit { name, enabled } => block_on(workspace()?.set_bit_enabled(&name, enabled))?,
         Command::Filter { mode, store } => {
+            outlive_interrupts();
             let filtered = if store {
                 let mut input = Vec::new();
                 io::stdin().lock().read_to_end(&mut input)?;
