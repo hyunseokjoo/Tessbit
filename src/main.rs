@@ -2,6 +2,8 @@ mod cli;
 mod display;
 mod gateway;
 mod hook_claude;
+#[cfg(unix)]
+mod pipeline;
 mod run;
 mod summarize;
 
@@ -65,16 +67,41 @@ fn write_stats_json(out: &mut impl Write, report: &Report) -> Result<()> {
     Ok(())
 }
 
+/// In a pipeline, an interrupt or timeout signal reaches the producer too; keep
+/// reading until it closes the pipe so its output so far is still filtered and
+/// written instead of lost (#177). A terminal on stdin keeps the default.
+fn outlive_interrupts() {
+    #[cfg(unix)]
+    // SAFETY: isatty and signal(SIG_IGN) have no memory-safety preconditions.
+    unsafe {
+        if libc::isatty(libc::STDIN_FILENO) == 0 {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
 fn workspace() -> Result<Workspace> {
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .ok_or("home directory is unavailable")?;
     Workspace::new(&env::current_dir()?, home.as_ref())
 }
 
+// Set for `filter --pipeline`: its stderr is the agent's tool result, so
+// tessbit's own warnings must not be added to it.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn warn(message: std::fmt::Arguments) {
+    if !QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    }
+}
+
 /// The scope's Bit policy; an unreadable policy keeps the default (all enabled).
 fn policy(ws: &Workspace) -> BitPolicy {
     block_on(ws.bit_policy()).unwrap_or_else(|err| {
-        eprintln!("tessbit: bit policy unavailable: {err}");
+        warn(format_args!("tessbit: bit policy unavailable: {err}"));
         BitPolicy::default()
     })
 }
@@ -97,10 +124,24 @@ fn run(command: Command) -> Result<u8> {
         Command::Gateway(address) => gateway::run(address, workspace().ok(), &mut out)?,
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
         Command::Bit { name, enabled } => block_on(workspace()?.set_bit_enabled(&name, enabled))?,
-        Command::Filter { mode, store } => {
+        Command::Filter {
+            mode,
+            store,
+            pipeline,
+        } => {
+            outlive_interrupts();
+            QUIET.store(pipeline, std::sync::atomic::Ordering::Relaxed);
+            let mut input: Box<dyn Read> = match pipeline {
+                #[cfg(unix)]
+                true => Box::new(pipeline::StageInput::new()),
+                _ => Box::new(io::stdin().lock()),
+            };
             let filtered = if store {
-                let mut input = Vec::new();
-                io::stdin().lock().read_to_end(&mut input)?;
+                let input = {
+                    let mut bytes = Vec::new();
+                    input.read_to_end(&mut bytes)?;
+                    bytes
+                };
                 match workspace().and_then(|ws| block_on(ws.store_original(&input))) {
                     Ok(reference) => {
                         let filtered = filter(mode, &input[..], &mut out)?;
@@ -119,13 +160,15 @@ fn run(command: Command) -> Result<u8> {
                     }
                 }
             } else {
-                filter(mode, io::stdin().lock(), &mut out)?
+                filter(mode, input, &mut out)?
             };
+            #[cfg(unix)]
+            if pipeline::detached() {
+                out.flush()?;
+                pipeline::drain_in_background();
+            }
             if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered))) {
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "tessbit: statistics unavailable: {err}"
-                );
+                warn(format_args!("tessbit: statistics unavailable: {err}"));
             }
         }
         Command::HookClaude => {
@@ -215,7 +258,7 @@ fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
         let modes = Mode::ALL.map(Mode::name).join("|");
         eprintln!(
-            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
+            "Usage: tessbit --version | init | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | usage import | stats [--daily] [--json] | bit enable|disable NAME | filter [--mode {modes}] [--store] [--pipeline] | recall <ref> | run -- <program> [args...] | hook claude | summarize <kind> --keep <new-file> | gateway [--listen IP:PORT]"
         );
         return ExitCode::from(2);
     };

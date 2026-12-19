@@ -126,7 +126,6 @@ fn synthetic_bash_stdout_is_replaced_without_initializing_or_executing() {
 fn other_events_tools_images_and_unsupported_results_exit_zero_without_instructions() {
     let sandbox = Sandbox::new();
     for (field, value) in [
-        ("hook_event_name", json!("PreToolUse")),
         ("hook_event_name", json!("PostToolUseFailure")),
         ("tool_name", json!("Read")),
         ("tool_name", json!("mcp__example__Bash")),
@@ -237,4 +236,244 @@ fn a_broken_database_keeps_the_replacement_and_exit_zero() {
     let output = sandbox.call(&["hook", "claude"], &serde_json::to_vec(&input).unwrap());
     assert_replacement(&output.stdout, &input);
     assert!(String::from_utf8_lossy(&output.stderr).contains("statistics unavailable"));
+}
+
+/// #177: a failing command reaches Claude filtered, with its stderr and exit
+/// code, and is recorded once even though PostToolUse also fires on success.
+/// The command stays its own pipeline stage so permission rules still match it.
+#[cfg(unix)]
+#[test]
+fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    sandbox.invoke(&["init"], b"");
+    let script = sandbox.project.join("flaky.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\nfor i in $(seq 30); do echo retrying connection to db; done\necho \"done $1\"\necho boom >&2\nexit 3\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let input = json!({
+        "session_id": "synthetic-session", "hook_event_name": "PreToolUse",
+        "tool_name": "Bash", "cwd": sandbox.project, "permission_mode": "default",
+        "tool_input": {"command": "./flaky.sh \"a b\"", "description": "kept"}
+    });
+    let output: Value =
+        serde_json::from_slice(&sandbox.hook(&serde_json::to_vec(&input).unwrap())).unwrap();
+    let updated = &output["hookSpecificOutput"]["updatedInput"];
+    assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert!(
+        output["hookSpecificOutput"]
+            .get("permissionDecision")
+            .is_none()
+    );
+    assert_eq!(updated["description"], "kept");
+    let command = updated["command"].as_str().unwrap();
+    assert!(
+        command.starts_with("set -o pipefail; ./flaky.sh \"a b\" 2>&1 | ")
+            && command.ends_with("tessbit filter --mode logs --pipeline"),
+        "{command}"
+    );
+
+    // What Claude Code's Bash tool would do with the rewritten command.
+    let ran = Command::new("/bin/bash")
+        .args(["-c", command])
+        .env_clear()
+        .env("HOME", &sandbox.home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&sandbox.project)
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8(ran.stdout.clone()).unwrap(),
+        "retrying connection to db ×30\ndone a b\nboom\n"
+    );
+    assert!(ran.stderr.is_empty());
+
+    // PostToolUse for a wrapped command leaves the already-filtered output alone.
+    let mut post = event();
+    post["tool_input"]["command"] = json!(command);
+    assert!(sandbox.hook(&serde_json::to_vec(&post).unwrap()).is_empty());
+
+    let stats: Value =
+        serde_json::from_slice(&sandbox.invoke(&["stats", "--json"], b"").stdout).unwrap();
+    assert_eq!(stats["total"]["calls"], 1, "{stats}");
+}
+
+/// A wrapped command killed by a terminating signal sent to its process group
+/// (Ctrl-C, a stopped background task) still delivers its filtered output.
+#[cfg(unix)]
+#[test]
+fn a_signalled_pipeline_still_delivers_filtered_output() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    let sandbox = Sandbox::new();
+    let script = sandbox.project.join("hang.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\necho retrying\necho retrying\necho retrying\nexec sleep 30\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let command = format!(
+        "set -o pipefail; ./hang.sh 2>&1 | {} filter --mode logs --pipeline",
+        env!("CARGO_BIN_EXE_tessbit")
+    );
+    let child = Command::new("/bin/bash")
+        .args(["-c", &command])
+        .env_clear()
+        .env("HOME", &sandbox.home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&sandbox.project)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    // Wait until the producer has printed and is sleeping.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !Command::new("pgrep")
+        .args(["-g", &child.id().to_string(), "sleep"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        assert!(std::time::Instant::now() < deadline, "producer never slept");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "retrying ×3\n");
+    assert!(!output.status.success());
+}
+
+#[cfg(unix)]
+fn script(dir: &std::path::Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Run a rewritten-style pipeline the way Claude Code's Bash tool would.
+#[cfg(unix)]
+fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let output = Command::new(shell)
+        .args([
+            "-c",
+            &format!(
+                "set -o pipefail; {command} 2>&1 | {} filter --mode logs --pipeline",
+                env!("CARGO_BIN_EXE_tessbit")
+            ),
+        ])
+        .env_clear()
+        .env("HOME", &sandbox.home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&sandbox.project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output, started.elapsed())
+}
+
+/// A command that leaves a background process holding stdout returns when the
+/// command exits, as it does without tessbit, and the background process is
+/// not killed by a closed pipe.
+#[cfg(unix)]
+#[test]
+fn a_background_child_does_not_hold_the_call_open() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "bgsrv.sh",
+        "#!/bin/sh\n(sleep 1; while :; do echo tick; sleep 0.1; done) &\necho \"pid=$!\"\necho 'server started'\nexit 5\n",
+    );
+    for shell in ["/bin/bash", "/bin/zsh"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let (output, elapsed) = pipeline(&sandbox, shell, "./bgsrv.sh");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let pid: i32 = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("pid="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(stdout.ends_with("server started\n"), "{shell}: {stdout}");
+        assert_eq!(output.status.code(), Some(5), "{shell}");
+        assert!(elapsed.as_secs() < 30, "{shell}: {elapsed:?}");
+        // Past its first write after we returned, the writer is still running.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "{shell}: writer died");
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// stderr is merged before the filter, so both streams keep their order.
+#[cfg(unix)]
+#[test]
+fn stdout_and_stderr_keep_their_order() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "mixed.sh",
+        "#!/bin/sh\necho 1; echo 2 >&2; echo 3; echo 4 >&2; echo 5\nexit 4\n",
+    );
+    let (output, _) = pipeline(&sandbox, "/bin/bash", "./mixed.sh");
+    assert_eq!(output.stdout, b"1\n2\n3\n4\n5\n");
+    assert_eq!(output.status.code(), Some(4));
+}
+
+/// A background child that keeps writing never lets the pipe go idle; the
+/// call still returns once the command itself exits, with its output.
+#[cfg(unix)]
+#[test]
+fn a_chatty_background_child_does_not_hold_the_call_open() {
+    let sandbox = Sandbox::new();
+    script(
+        &sandbox.project,
+        "chatty.sh",
+        "#!/bin/sh\n(while :; do echo tick; sleep 0.05; done) &\necho \"pid=$!\"\nsleep 0.3\necho started\n",
+    );
+    let (output, elapsed) = pipeline(&sandbox, "/bin/bash", "./chatty.sh");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let pid: i32 = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("pid="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(stdout.contains("started\n"), "{stdout}");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(elapsed.as_secs() < 20, "{elapsed:?}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "writer died");
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+/// In a pipeline tessbit's stderr is part of the tool result, so a broken or
+/// read-only store adds nothing to it; the command's own output still comes through.
+#[cfg(unix)]
+#[test]
+fn an_unusable_store_adds_nothing_to_a_wrapped_result() {
+    let sandbox = Sandbox::new();
+    sandbox.invoke(&["init"], b"");
+    fs::write(sandbox.home.join(".tessbit/tessbit.db"), b"corrupt").unwrap();
+    script(
+        &sandbox.project,
+        "rep.sh",
+        "#!/bin/sh\nfor i in 1 2 3; do echo retrying connection; done\nexit 2\n",
+    );
+    let (output, _) = pipeline(&sandbox, "/bin/bash", "./rep.sh");
+    assert_eq!(output.stdout, "retrying connection ×3\n".as_bytes());
+    assert!(
+        output.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(2));
 }
