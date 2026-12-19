@@ -111,7 +111,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Logs => &[&LogBit],
         Mode::Json => &[&JsonBit],
         Mode::Matches => &[&matches::MatchesBit],
-        // Sibling basenames often count up (`shortcut_00.rs` ...): fold those runs too.
+        // Read-blocks still folds counted runs in mixed output that paths passes through.
         Mode::Paths => &[&paths::PathsBit, &read_blocks::ReadBlocksBit],
         Mode::Diff => &[&diff::DiffBit],
         Mode::ReadBlocks => &[&read_blocks::ReadBlocksBit],

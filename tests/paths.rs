@@ -8,35 +8,57 @@ fn compact(input: &str) -> Vec<u8> {
     out
 }
 
+/// Space-separated tokens; `"..."` holds a token with spaces.
+fn tokens(mut line: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    while !line.is_empty() {
+        let (token, rest) = match line.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').expect("unterminated quote"),
+            None => line.split_once(' ').unwrap_or((line, "")),
+        };
+        tokens.push(token);
+        line = rest.strip_prefix(' ').unwrap_or(rest);
+    }
+    tokens
+}
+
+/// A `{a..b}` token is a run of names, expanded like the read-blocks marker.
+fn names(token: &str) -> Vec<String> {
+    let Some((_, range)) = token.split_once('{') else {
+        return vec![token.to_string()];
+    };
+    let (a, b) = range.split_once('}').unwrap().0.split_once("..").unwrap();
+    let count = b.parse::<i64>().unwrap() - a.parse::<i64>().unwrap() + 1;
+    common::expand(&format!("… {count} lines: {token}\n"))
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
 fn restore(encoded: &[u8]) -> Vec<u8> {
     // Paths mode runs read-blocks after path factoring; undo that first.
     let text = common::expand(std::str::from_utf8(encoded).unwrap());
-    let mut lines = text
-        .strip_prefix("@paths/1\n")
-        .unwrap()
-        .split_inclusive('\n');
-    let mut restored = String::new();
-    while let Some(line) = lines.next() {
-        if let Some(directory) = line.strip_suffix("{\n") {
-            let mut names = Vec::new();
-            let ending = loop {
-                let line = lines.next().expect("unterminated path block");
-                if line == "}" || line == "}\n" {
-                    break line.ends_with('\n');
-                }
-                names.push(line.strip_suffix('\n').expect("unterminated basename"));
-            };
-            assert!(names.len() >= 2);
-            for (index, name) in names.iter().enumerate() {
-                restored.push_str(directory);
-                restored.push_str(name);
-                if index + 1 < names.len() || ending {
-                    restored.push('\n');
-                }
+    let (header, body) = text.split_once('\n').unwrap();
+    let root = tokens(header.strip_prefix("@paths/2").unwrap().trim_start())
+        .first()
+        .map_or("", |root| *root);
+    let mut paths = Vec::new();
+    for line in body.lines() {
+        let tokens = tokens(line);
+        let (directory, listed) = match tokens[0].ends_with('/') {
+            true => (tokens[0], &tokens[1..]),
+            false => ("", &tokens[..]),
+        };
+        assert!(!listed.is_empty());
+        for token in listed {
+            for name in names(token) {
+                paths.push(format!("{root}{directory}{name}"));
             }
-        } else {
-            restored.push_str(line);
         }
+    }
+    let mut restored = paths.join("\n");
+    if text.ends_with('\n') {
+        restored.push('\n');
     }
     restored.into_bytes()
 }
@@ -66,14 +88,10 @@ fn paths_find_40_complete_round_trip_and_o200k_measurement() {
     let output = round_trip(&input);
     let before = count_tokens(&input).unwrap();
     let after = count_tokens(&output).unwrap();
-    // Every name is listed exactly once, literally or inside one brace range.
-    let listed = common::expand(&output);
-    for n in 0..40 {
-        assert_eq!(listed.matches(&format!("shortcut_{n:02}.rs")).count(), 1);
-    }
-    assert!(
-        output.contains("… 38 lines: shortcut_{01..38}.rs\n"),
-        "{output}"
+    assert_eq!(
+        output,
+        "@paths/2 packages/editor/src/preferences/panels/\n\
+         shortcut_00.rs shortcut_{01..38}.rs shortcut_39.rs\n"
     );
     for required in ["panels", "shortcut_00.rs", "shortcut_39.rs"] {
         assert!(output.contains(required));
@@ -109,8 +127,8 @@ fn paths_nested_relative_absolute_duplicates_and_reappearing_directories() {
         ];
         let input = entries.join("\n") + if final_newline { "\n" } else { "" };
         let output = round_trip(&input);
-        assert_eq!(output.matches(&format!("{a}{{\n")).count(), 2);
-        assert_eq!(output.matches("same.rs\n").count(), 3);
+        assert_eq!(output.matches(&format!("{a} ")).count(), 2);
+        assert_eq!(output.matches("same.rs").count(), 3);
         assert_eq!(output.ends_with('\n'), final_newline);
     }
 }
@@ -179,9 +197,8 @@ fn paths_generated_order_and_endings_round_trip() {
 
 #[test]
 fn paths_byte_savings_without_token_savings_pass_through() {
-    let input = "/long/project/packages/editor/preferences/group_0/name_0.rs\n/long/project/packages/editor/preferences/group_0/name_1.rs";
-    let candidate =
-        "@paths/1\n/long/project/packages/editor/preferences/group_0/{\nname_0.rs\nname_1.rs\n}";
+    let input = "abcdefghij/x\nabcdefghij/y";
+    let candidate = "@paths/2 abcdefghij/\nx y";
     assert!(candidate.len() < input.len());
     assert!(count_tokens(candidate).unwrap() >= count_tokens(input).unwrap());
     assert_eq!(compact(input), input.as_bytes());
@@ -200,8 +217,8 @@ fn paths_root_and_dot_segments_are_literal() {
     ]
     .join("\n");
     let output = round_trip(&input);
-    assert!(output.contains("/{\nroot-a.rs\nroot-b.rs\n}\n"));
-    assert!(output.contains("editor/../preferences/./{\n"));
+    assert!(output.contains("\n/ root-a.rs root-b.rs\n"));
+    assert!(output.contains("editor/../preferences/./ first.rs second.rs"));
 }
 
 // Real repository listings: root files and `find` directory entries have no
@@ -217,11 +234,11 @@ fn paths_real_listings_with_root_files_and_directory_entries() {
         rust-toolchain.toml\nsrc/bits/engine.rs\nsrc/bits/json.rs\nsrc/bits/logs.rs\nsrc/bits/matches.rs\n\
         src/bits/mod.rs\nsrc/bits/paths.rs\nsrc/bits/spool.rs\n";
     let output = round_trip(ls_files);
-    assert!(output.contains("\nCargo.toml\n"));
-    assert!(output.contains("benchmarks/{\nREADME.md\n"));
+    assert!(output.contains("\n.gitignore Cargo.lock Cargo.toml GATEWAY.md README.md\n"));
+    assert!(output.contains("\nbenchmarks/ README.md RESULTS.md "));
     let find = "src\nsrc/display.rs\nsrc/tokens.rs\nsrc/lib.rs\nsrc/summarize\nsrc/store.rs\nsrc/gateway.rs\n\
         src/metrics.rs\nsrc/bits\nsrc/main.rs\nsrc/cli.rs\n.\n";
     let output = round_trip(find);
-    assert!(output.starts_with("@paths/1\nsrc\nsrc/{\ndisplay.rs\n"));
-    assert!(output.ends_with("\n}\n.\n"));
+    assert!(output.starts_with("@paths/2\nsrc\nsrc/ display.rs tokens.rs lib.rs summarize "));
+    assert!(output.ends_with(" cli.rs\n.\n"));
 }
