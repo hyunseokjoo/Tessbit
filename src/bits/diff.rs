@@ -1,6 +1,7 @@
 //! Conservative display compaction for unified diffs. Output is a reading aid,
 //! not a patch. The `diff` Bit only drops redundant `diff --git` headers and is
-//! lossless. `summary` also folds unchanged context runs into `=N` (N lines
+//! lossless. `summary` also folds unchanged context runs into `=N` and keeps
+//! only the ends of long added runs around `… N more added lines` (N lines
 //! omitted); its caller must keep the original and print a recovery reference.
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -19,6 +20,9 @@ impl super::Bit for DiffBit {
 
 const MAX_INPUT: usize = 8 * 1024 * 1024;
 const NO_NEWLINE: &str = "\\ No newline at end of file";
+/// Lines kept at each end of a folded run of added lines.
+const ADDED_HEAD: usize = 6;
+const ADDED_TAIL: usize = 2;
 
 /// Validate the entire patch before removing redundant git headers or context.
 /// Unrecognized metadata, incomplete hunks and unmeasurable savings pass through.
@@ -288,6 +292,7 @@ fn hunk(
     omitted: &mut usize,
 ) -> Option<()> {
     let mut context = 0;
+    let mut added = Vec::new();
     let mut changed = false;
     while remaining != [0, 0] {
         let line = *lines.get(*at)?;
@@ -310,12 +315,17 @@ fn hunk(
         let marker = lines
             .get(*at)
             .filter(|line| line.strip_suffix('\n').unwrap_or(line) == NO_NEWLINE);
+        changed |= consumed != [1, 1];
         if fold && consumed == [1, 1] && marker.is_none() {
+            flush_added(&mut added, out, omitted);
             context += 1;
+        } else if fold && consumed == [0, 1] && marker.is_none() {
+            flush_context(&mut context, out, omitted);
+            added.push(line);
         } else {
             flush_context(&mut context, out, omitted);
+            flush_added(&mut added, out, omitted);
             out.push_str(line);
-            changed |= consumed != [1, 1];
         }
         if let Some(marker) = marker {
             // A no-newline marker belongs to the immediately preceding body
@@ -333,7 +343,25 @@ fn hunk(
         }
     }
     flush_context(&mut context, out, omitted);
+    flush_added(&mut added, out, omitted);
     changed.then_some(())
+}
+
+fn flush_added(lines: &mut Vec<&str>, out: &mut String, omitted: &mut usize) {
+    let hidden = lines.len().saturating_sub(ADDED_HEAD + ADDED_TAIL);
+    if hidden > 1 {
+        lines[..ADDED_HEAD]
+            .iter()
+            .for_each(|line| out.push_str(line));
+        out.push_str(&format!("… {hidden} more added lines\n"));
+        lines[lines.len() - ADDED_TAIL..]
+            .iter()
+            .for_each(|line| out.push_str(line));
+        *omitted += hidden;
+    } else {
+        lines.iter().for_each(|line| out.push_str(line));
+    }
+    lines.clear();
 }
 
 fn flush_context(count: &mut usize, out: &mut String, omitted: &mut usize) {
