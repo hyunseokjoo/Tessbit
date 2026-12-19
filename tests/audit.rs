@@ -297,3 +297,59 @@ fn audit_matches_hand_computed_tables_and_leaks_nothing() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn results_with_the_same_id_in_different_files_count_separately() {
+    let root = std::env::temp_dir().join(format!("tessbit-audit-fork-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let session = root.join(".claude/projects/p/s.jsonl");
+    let spawn = json!([{"type": "tool_use", "id": "t1", "name": "Agent", "input": {}}]);
+    write(
+        &session,
+        &[
+            assistant(
+                "m1",
+                "2099-01-01T00:00:00Z",
+                [0, 100, 0, 0, 1, 0],
+                spawn.clone(),
+            ),
+            result("t1", json!(BASH_OUT)),
+            assistant(
+                "m2",
+                "2099-01-01T00:01:00Z",
+                [0, 0, 0, 200, 1, 0],
+                json!([]),
+            ),
+        ],
+    );
+    write(
+        &root.join(".claude/projects/p/s/subagents/agent-f.jsonl"),
+        &[
+            assistant("m1", "2099-01-01T00:00:00Z", [0, 100, 0, 0, 1, 0], spawn),
+            result("t1", json!(READ_OUT)),
+            assistant(
+                "f1",
+                "2099-01-01T00:00:30Z",
+                [0, 0, 0, 150, 1, 0],
+                json!([]),
+            ),
+            assistant(
+                "f2",
+                "2099-01-01T00:00:40Z",
+                [0, 0, 0, 160, 1, 0],
+                json!([]),
+            ),
+        ],
+    );
+    let report: Value = serde_json::from_str(&audit(&root, None, &["--json"])).unwrap();
+    let (bash, read) = (
+        count_tokens(BASH_OUT).unwrap(),
+        count_tokens(READ_OUT).unwrap(),
+    );
+    assert_eq!(
+        report["providers"][0]["tool_results"][0],
+        json!({"name": "Agent", "results": 2, "tokens": bash + read,
+               "lifetime_tokens": bash + 2 * read, "percent": 100.0 * (bash + 2 * read) as f64 / 610.0})
+    );
+    let _ = fs::remove_dir_all(&root);
+}

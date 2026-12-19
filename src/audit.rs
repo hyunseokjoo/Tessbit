@@ -741,5 +741,29 @@ mod tests {
             at("2027-01-01T00:00:00Z") - at("2026-12-31T23:00:00Z"),
             3600
         );
+        assert_eq!(
+            at("2026-12-05T21:08:42+09:00"),
+            at("2026-12-05T12:08:42.000Z")
+        );
+        assert_eq!(at("2026-12-05T13:08:42-05:00"), at("2026-12-05T18:08:42Z"));
+        assert_eq!(at("2026-12-05T18:08:42+05:30"), at("2026-12-05T12:38:42Z"));
+        assert_eq!(seconds(Some("2026-12-19 10:00:00")), None);
+        assert_eq!(seconds(Some("2026-12-19T10:00:00+0900")), None);
+    }
+
+    #[test]
+    fn window_starts_at_since_and_earlier_calls_still_set_gap_and_prefix() {
+        let mut tally = Tally {
+            since: 1000,
+            ..Tally::default()
+        };
+        let mut session = Session::new(&mut tally, false);
+        session.call("a", [0, 50, 0, 0, 1], Some(999));
+        session.call("b", [0, 10, 0, 90, 1], Some(1000));
+        session.call("c", [0, 20, 0, 100, 1], Some(1400));
+        session.finish();
+        assert_eq!(tally.contexts, [100, 120]);
+        assert_eq!(tally.prefix, 100);
+        assert_eq!(tally.writes, [0, 0, 20, 0, 10]);
     }
 }
