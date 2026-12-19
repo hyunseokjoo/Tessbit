@@ -169,6 +169,30 @@ class Scoring(unittest.TestCase):
                            results={name: result for name in compare.TOOLS})
                 self.assertEqual(compare.summary([row])["tessbit"]["credited"], 0)
 
+    def test_range_header_hits_stay_in_their_own_file(self):
+        p = "packages/editor/src/preferences/"
+        body = "".join
+
+        def bodies(numbers):
+            return body(f"    validate({n})?;\n" for n in numbers)
+
+        for case in cases():
+            if case.category != "search":
+                continue
+            good = (f"{p}shortcuts.rs\n21-38:\n{bodies(range(21, 39))}"
+                    f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
+            self.assertFalse(compare.missing(case, good, case.status))
+            # Shortcuts 30-38 dropped; layout groups still hold every body.
+            lossy = (f"{p}shortcuts.rs\n21-38:\n{bodies(range(21, 30))}"
+                     f"{p}layout.rs\n32-38:\n{bodies(range(32, 39))}"
+                     f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
+            self.assertEqual(compare.missing(case, lossy, case.status), ["shortcuts_38"])
+            # A header whose range does not cover the line, or shifted bodies.
+            short = good.replace("21-38:", "21-37:", 1)
+            self.assertIn("shortcuts_38", compare.missing(case, short, case.status))
+            shifted = good.replace("21-38:", "22-39:", 1)
+            self.assertIn("shortcuts_29", compare.missing(case, shifted, case.status))
+
     def test_numeric_suffix_is_not_the_count(self):
         for case in cases():
             for key, value in [("failed", "1 failed"), ("warnings", "2 warnings"),

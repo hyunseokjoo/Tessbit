@@ -118,9 +118,11 @@ fn flush(output: &mut String, rests: &mut Vec<&str>) {
     let mut i = 0;
     while i < rests.len() {
         let run = match numbered(rests[i]) {
+            // Stops at u64::MAX instead of wrapping, so the header's end is
+            // always one of the numbers seen.
             Some((first, sep, _)) => rests[i..]
                 .iter()
-                .zip(first..)
+                .zip(std::iter::successors(Some(first), |n| n.checked_add(1)))
                 // Exact digits: `007` is not 7 and keeps its own record.
                 .take_while(|(rest, n)| rest.starts_with(&format!("{n}{sep}")))
                 .count(),
@@ -128,7 +130,8 @@ fn flush(output: &mut String, rests: &mut Vec<&str>) {
         };
         if run >= 3 {
             let (first, sep, _) = numbered(rests[i]).unwrap();
-            output.push_str(&format!("{first}-{}{sep}\n", first + run as u64 - 1));
+            let last = first + (run as u64 - 1);
+            output.push_str(&format!("{first}-{last}{sep}\n"));
             for rest in &rests[i..i + run] {
                 output.push_str(numbered(rest).unwrap().2);
             }
