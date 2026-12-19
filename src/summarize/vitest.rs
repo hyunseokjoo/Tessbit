@@ -36,6 +36,39 @@ fn passing_file(line: &str) -> Option<(usize, bool)> {
     Some((tests.parse().ok()?, plain))
 }
 
+/// ` ❯ src/panel.test.ts:17:24` gives `"17"`.
+fn location_row(line: &str) -> Option<&str> {
+    let (rest, column) = line.trim_end().strip_prefix(" ❯ ")?.rsplit_once(':')?;
+    let (path, row) = rest.rsplit_once(':')?;
+    (!path.is_empty() && number(row) && number(column)).then_some(row)
+}
+
+/// `     17|   code` gives `"17"`; the caret row `       |    ^` gives `""`.
+fn frame_row(line: &str) -> Option<&str> {
+    let (row, code) = line.strip_prefix(' ')?.trim_start().split_once('|')?;
+    if row.is_empty() {
+        code.trim_end().trim_start().starts_with('^').then_some(row)
+    } else {
+        number(row).then_some(row)
+    }
+}
+
+/// `⎯⎯⎯⎯[1/1]⎯` closes each failure.
+fn closing_separator(line: &str) -> bool {
+    let line = line.trim_end();
+    line.starts_with('⎯')
+        && line
+            .trim_matches('⎯')
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(at, of)| number(at) && number(of))
+}
+
+fn number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit())
+}
+
 /// `   Start at  08:32:03`
 fn start_time(line: &str) -> bool {
     line.trim_end()
@@ -105,12 +138,14 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
     let mut output = String::with_capacity(text.len());
     let (mut folded, mut kept, mut folded_tests, mut noise) = (0, 0, 0usize, 0);
     let mut skip = false;
+    // The failing row number while inside a code frame.
+    let mut frame = None;
     for (index, line) in lines.iter().enumerate() {
         if std::mem::take(&mut skip) {
             continue;
         }
         if index > summary {
-            if start_time(line) {
+            if start_time(line) || line.starts_with("   Duration  ") {
                 noise += 1;
                 continue;
             }
@@ -122,6 +157,23 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
             {
                 noise += 2;
                 skip = true;
+                continue;
+            }
+        }
+        if index >= report && index < summary {
+            if let Some(failing) = frame
+                && let Some(row) = frame_row(line)
+            {
+                if row == failing {
+                    output.push_str(line);
+                } else {
+                    noise += 1;
+                }
+                continue;
+            }
+            frame = location_row(line);
+            if closing_separator(line) {
+                noise += 1;
                 continue;
             }
         }
@@ -153,7 +205,7 @@ mod tests {
             " RUN  v3.0.0 /work\n\n{rows} ❯ src/b.test.ts (1 test | 1 failed) 8ms\n\n\
              ⎯⎯⎯ Failed Tests 1 ⎯⎯⎯\n\n FAIL  src/b.test.ts > b > fails\n\
              AssertionError: expected 1 to be 2\n ❯ src/b.test.ts:5:15\n\n\
-             \x20Test Files  {files}\n      Tests  {tests}\n   Duration  300ms\n"
+             \x20Test Files  {files}\n      Tests  {tests}\n"
         )
     }
 
@@ -182,12 +234,28 @@ mod tests {
         let plain = run("", "1 failed | 2 passed (3)", "1 failed | 4 passed (5)");
         let noise = "   Start at  08:32:03\n   Duration  300ms\n\n    Isolate  3 workers spawned\n\
              \x20            at least ~1ms faster with isolate: false\n";
-        let input = plain.replace("   Duration  300ms\n", noise);
-        let (output, omitted) = summarize(&input).unwrap();
-        assert_eq!(omitted, 3);
-        assert_eq!(output, plain.replace("300ms\n", "300ms\n\n"));
+        let (output, omitted) = summarize(&format!("{plain}{noise}")).unwrap();
+        assert_eq!(omitted, 4);
+        assert_eq!(output, format!("{plain}\n"));
         // The same text in the failure report is test output.
         let input = plain.replace("AssertionError", "   Start at  08:32:03\nAssertionError");
+        assert_eq!(summarize(&input), Some((input, 0)));
+    }
+
+    #[test]
+    fn keeps_only_the_failing_row_of_a_code_frame() {
+        let frame = " ❯ src/b.test.ts:5:15\n      4|   test(\"fails\", () => {\n      5|     expect(1).toBe(2);\n\
+             \x20      |               ^\n      6|   });\n\n⎯⎯⎯⎯⎯⎯[1/1]⎯\n";
+        let plain = run("", "1 failed | 2 passed (3)", "1 failed | 4 passed (5)");
+        let input = plain.replace(" ❯ src/b.test.ts:5:15\n", frame);
+        let (output, omitted) = summarize(&input).unwrap();
+        assert_eq!(omitted, 4);
+        assert_eq!(
+            output,
+            plain.replace(":5:15\n", ":5:15\n      5|     expect(1).toBe(2);\n\n")
+        );
+        // Numbered lines elsewhere are output, not a frame.
+        let input = plain.replace("AssertionError", "      4| text\nAssertionError");
         assert_eq!(summarize(&input), Some((input, 0)));
     }
 

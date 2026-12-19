@@ -81,17 +81,28 @@ fn benchmark_case_keeps_every_failure_fact() {
 
 #[test]
 fn real_runs_keep_the_report_and_drop_rows_and_timing() {
+    // v3: 25 rows, Start at, Duration, 4 frame rows, caret, separator.
+    // v5: Start at, Duration, Isolate pair, 4 frame rows, caret, separator.
     for (input, omitted) in [
-        (include_str!("fixtures/vitest/v3-failure.log"), 26),
-        (include_str!("fixtures/vitest/v5-failure.log"), 3),
+        (include_str!("fixtures/vitest/v3-failure.log"), 33),
+        (include_str!("fixtures/vitest/v5-failure.log"), 10),
     ] {
         let (short, original) = run(input);
         assert_eq!(original.unwrap(), input.as_bytes());
         assert!(short.ends_with(&format!("[{omitted} omitted | cat -- full.log]\n")));
-        let report = &input[input.find("⎯").unwrap()..input.find("   Start at").unwrap()];
-        assert!(short.contains(report));
+        for kept in [
+            " FAIL  src/panel.test.ts > panel > rejects missing key\n\
+             AssertionError: expected 403 to be 401 // Object.is equality\n",
+            "- 401\n+ 403\n",
+            " ❯ src/panel.test.ts:5:22\n      5|     expect(status()).toBe(401);\n\n",
+            " Test Files  1 failed | 26 passed (27)\n      Tests  1 failed | 51 passed",
+        ] {
+            assert!(short.contains(kept), "{kept}");
+        }
         assert!(short.contains(" ✓ src/skip.test.ts (3 tests | 2 skipped)") == input.contains('✓'));
-        assert!(!short.contains("Start at") && !short.contains("Isolate"));
+        for dropped in ["Start at", "Duration", "Isolate", "[1/1]", "      4|"] {
+            assert!(!short.contains(dropped), "{dropped}");
+        }
     }
 }
 
