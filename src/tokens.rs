@@ -1,4 +1,3 @@
-//! Offline token counting with OpenAI's `o200k_base` BPE (ranks embedded in the crate).
 mod vocabulary;
 
 use rustc_hash::FxHashMap;
@@ -12,13 +11,9 @@ use vocabulary::short_ranks;
 pub const TOKENIZER: &str = "o200k_base";
 pub const TOKENIZER_VERSION: &str = "tiktoken-rs 0.12.1";
 
-// ponytail: preflight-free 64 KiB pieces peaked below 54 MiB RSS (52 MiB tokenizer init); cap pieces at 64 KiB.
 const MAX_TOKEN_SPAN_BYTES: usize = 64 * 1024;
-// CoreBPE switches from array merges to a heap at this byte length.
 const CORE_PIECE_BYTES: usize = 100;
 
-// The filter preflight sees both original and candidate text before either count.
-// Latching the long-piece hint avoids loading both dictionaries in a fresh CLI.
 static PREFER_CORE: AtomicBool = AtomicBool::new(false);
 
 fn pre_tokenizer() -> Result<&'static fancy_regex::Regex, Unmeasured> {
@@ -110,9 +105,6 @@ fn core_count(text: &str) -> Result<u64, Unmeasured> {
     }
 }
 
-/// Counts tokens in text; special-token text is counted as ordinary text.
-/// Uses the same o200k pattern, dictionary, and BPE merge priorities as CoreBPE.
-/// A tokenizer load failure is an Err, never 0.
 pub fn count_tokens(text: &str) -> Result<u64, Unmeasured> {
     if PREFER_CORE.load(Ordering::Relaxed) {
         return core_count(text);
@@ -125,8 +117,6 @@ pub fn count_tokens(text: &str) -> Result<u64, Unmeasured> {
     for span in scanner.find_iter(text) {
         let span = span.map_err(|why| Unmeasured::PreTokenizationFailed(why.to_string()))?;
         let piece = span.as_str().as_bytes();
-        // Public byte_pair_split lacks CoreBPE's >=100-byte heap path.
-        // Preserve that path rather than applying quadratic splitting to long spans.
         if piece.len() >= CORE_PIECE_BYTES {
             PREFER_CORE.store(true, Ordering::Relaxed);
             return core_count(text);

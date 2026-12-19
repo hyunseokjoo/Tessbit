@@ -1,29 +1,7 @@
-//! The embedded `o200k_base` rank table (`assets/o200k_base.ranks`): its
-//! format, license header, and the loader that validates it.
 use super::Unmeasured;
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
-// Frozen rank-order bytes from the MIT-distributed tiktoken-rs 0.12.1 source
-// archive, whose package includes assets/**/* under license = "MIT".
-// The complete notices travel inside the asset and hence the release binary.
-// Regenerate offline from that pinned archive (Python standard library only):
-//
-// python3 -B - /path/to/o200k_base.tiktoken assets/o200k_base.ranks <<'PYTHON'
-// import base64, hashlib, pathlib, re, struct, sys
-// raw = pathlib.Path(sys.argv[1]).read_bytes()
-// assert hashlib.sha256(raw).hexdigest() == "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-// source = pathlib.Path("src/tokens/vocabulary.rs").read_text()
-// header = re.search(r'^const RANKS_HEADER: &str = r#"(.*?)"#;', source, re.M | re.S).group(1)
-// payload = bytearray()
-// for expected, line in enumerate(raw.splitlines()):
-//     token, rank = line.split()
-//     assert int(rank) == expected
-//     token = base64.b64decode(token, validate=True)
-//     payload += struct.pack("<H", len(token)) + token
-// assert expected + 1 == 199998
-// pathlib.Path(sys.argv[2]).write_bytes(header.encode() + b"\0" + payload)
-// PYTHON
 const RANKS_HEADER: &str = r#"Tessbit o200k_base rank-order encoding, version 1
 Source: tiktoken-rs 0.12.1 assets/o200k_base.tiktoken
 Upstream commit: 72a5a800651a1cea1ad609292446ba02c80e3bcd
@@ -91,7 +69,6 @@ fn load_ranks(data: &[u8]) -> Result<FxHashMap<Vec<u8>, tiktoken_rs::Rank>, Stri
 pub(super) fn short_ranks() -> Result<&'static FxHashMap<Vec<u8>, tiktoken_rs::Rank>, Unmeasured> {
     static RANKS: OnceLock<Result<FxHashMap<Vec<u8>, tiktoken_rs::Rank>, String>> = OnceLock::new();
     RANKS
-        // Keep the complete embedded notices, even under release optimization.
         .get_or_init(|| load_ranks(std::hint::black_box(RANKS_BYTES)))
         .as_ref()
         .map_err(|why| Unmeasured::TokenizerUnavailable(why.clone()))
