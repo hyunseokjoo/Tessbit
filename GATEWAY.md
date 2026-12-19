@@ -98,7 +98,7 @@ certificate chain and hostname against the built-in public root certificates.
 
 ## Upstream construction and redirect policy
 
-`ModelProvider::prepare` in `src/gateway.rs` is called after the local
+`ModelProvider::prepare` in `src/gateway/provider.rs` is called after the local
 authentication gate. It constructs a fresh `POST` to the configured full path,
 Host and authority, adds only the configured `Authorization: Bearer ...`, and
 sets JSON Content-Type, body length and `Connection: close`. Local headers are
