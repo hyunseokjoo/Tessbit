@@ -1,82 +1,18 @@
-use crate::segments::{self, Agent};
+use super::segments::{self, Agent};
+use super::shared::{Object, bash_event, read};
 use futures_executor::block_on;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
-    env, fmt,
+    env,
     io::{self, Read, Write},
-    path::Path,
 };
 use tessbit::{Mode, Workspace};
-
-const MAX_EVENT_BYTES: u64 = 8 * 1024 * 1024;
-
-pub(crate) struct Object(pub(crate) BTreeMap<String, Box<RawValue>>);
-
-impl<'de> Deserialize<'de> for Object {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Object;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object with unique keys")
-            }
-
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Object, A::Error> {
-                let mut fields = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(de::Error::custom("duplicate field"));
-                    }
-                }
-                Ok(Object(fields))
-            }
-        }
-        deserializer.deserialize_map(Visitor)
-    }
-}
-
-impl Object {
-    pub(crate) fn field<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
-        serde_json::from_str(self.0.get(key)?.get()).ok()
-    }
-}
 
 struct BashOutput {
     stdout: String,
     fields: BTreeMap<String, Box<RawValue>>,
-}
-
-pub(crate) fn read(mut input: impl Read) -> io::Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
-    input
-        .by_ref()
-        .take(MAX_EVENT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= MAX_EVENT_BYTES).then_some(bytes))
-}
-
-pub(crate) fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
-    let event: Object = serde_json::from_slice(bytes).ok()?;
-    (event.field::<String>("hook_event_name")? == name
-        && event.field::<String>("tool_name")? == "Bash")
-        .then_some(event)
-}
-
-pub(crate) fn shell_path(exe: &Path) -> Option<String> {
-    let exe = exe.to_str()?;
-    Some(
-        if exe
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_./+-@%:,".contains(c))
-        {
-            exe.to_owned()
-        } else {
-            format!("'{}'", exe.replace('\'', r"'\''"))
-        },
-    )
 }
 
 fn wrap(bytes: &[u8], stem: &str) -> Option<Vec<u8>> {
@@ -208,8 +144,10 @@ pub fn run(workspace: &Workspace, input: impl Read, mut output: impl Write) -> t
 
 #[cfg(test)]
 mod tests {
+    use super::super::shared::MAX_EVENT_BYTES;
     use super::*;
     use serde_json::{Value, json};
+    use std::path::Path;
 
     const STEM: &str = " | /opt/tessbit filter --mode ";
     const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";

@@ -1,13 +1,10 @@
-mod agent;
 mod cli;
 mod display;
 mod gateway;
-mod hook_claude;
-mod hook_codex;
+mod hooks;
 #[cfg(unix)]
 mod pipeline;
 mod run;
-mod segments;
 mod summarize;
 
 use cli::Command;
@@ -206,13 +203,13 @@ fn run(command: Command) -> Result<u8> {
         }
         Command::HookClaude => {
             if let Err(err) =
-                workspace().and_then(|ws| hook_claude::run(&ws, io::stdin().lock(), &mut out))
+                workspace().and_then(|ws| hooks::claude::run(&ws, io::stdin().lock(), &mut out))
             {
                 eprintln!("tessbit: hook skipped: {err}");
             }
         }
         Command::HookCodex => {
-            if let Err(err) = hook_codex::run(io::stdin().lock(), &mut out) {
+            if let Err(err) = hooks::codex::run(io::stdin().lock(), &mut out) {
                 eprintln!("tessbit: hook skipped: {err}");
             }
         }
@@ -251,24 +248,24 @@ fn run(command: Command) -> Result<u8> {
             writeln!(out, "Initialized {}", ws.scope_id())?;
         }
         Command::InitAgent(agent) => {
-            agent::check_version(agent).map_err(|err| err.to_string())?;
+            hooks::install::check_version(agent).map_err(|err| err.to_string())?;
             let ws = workspace()?;
             block_on(ws.init())?;
             writeln!(out, "Initialized {}", ws.scope_id())?;
             let label = agent.label();
-            match agent::register(agent, &home()?, &env::current_exe()?)
+            match hooks::install::register(agent, &home()?, &env::current_exe()?)
                 .map_err(|err| err.to_string())?
             {
-                agent::Registered::Added(path) => {
+                hooks::install::Registered::Added(path) => {
                     writeln!(out, "Registered the {label} hook in {}", path.display())?
                 }
-                agent::Registered::Already(path) => writeln!(
+                hooks::install::Registered::Already(path) => writeln!(
                     out,
                     "The {label} hook is already registered in {}",
                     path.display()
                 )?,
             }
-            if agent == agent::Agent::Codex {
+            if agent == hooks::install::Agent::Codex {
                 writeln!(
                     out,
                     "Codex runs a new hook only after you trust it: open Codex and review it in /hooks"
@@ -276,14 +273,15 @@ fn run(command: Command) -> Result<u8> {
             }
         }
         Command::DetachAgent(agent) => {
-            let detached = agent::detach(agent, &home()?).map_err(|err| err.to_string())?;
+            let detached =
+                hooks::install::detach(agent, &home()?).map_err(|err| err.to_string())?;
             writeln!(
                 out,
                 "Removed {} {} entries registered by tessbit",
                 detached.removed,
                 agent.label()
             )?;
-            if agent == agent::Agent::Codex && detached.removed > 0 {
+            if agent == hooks::install::Agent::Codex && detached.removed > 0 {
                 writeln!(
                     out,
                     "Codex keys hook trust by position: review any hooks listed after it again in /hooks"

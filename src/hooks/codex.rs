@@ -1,5 +1,5 @@
-use crate::hook_claude::{Object, bash_event, read};
-use crate::segments::{self, Agent};
+use super::segments::{self, Agent};
+use super::shared::{Object, bash_event, read};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{

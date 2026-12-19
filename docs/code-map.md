@@ -25,10 +25,12 @@ workspace database, token counting, and stats types.
 | `summarize/<tool>.rs` | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
 | `run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
 | `pipeline.rs` | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
-| `hook_claude.rs` | `tessbit hook claude`: Claude Code Bash hook adapter | `hook_claude::run` |
-| `hook_codex.rs` | `tessbit hook codex`: Codex PreToolUse adapter | `hook_codex::run` |
-| `segments.rs` | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
-| `agent.rs` | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `agent::register`, `agent::detach` |
+| `hooks.rs` | Declares the hook modules below | — |
+| `hooks/shared.rs` | Helpers every hook module uses: event reading, Bash event parsing, shell quoting of the tessbit path | `shared::bash_event`, `shared::shell_path` |
+| `hooks/claude.rs` | `tessbit hook claude`: Claude Code Bash hook adapter | `hooks::claude::run` |
+| `hooks/codex.rs` | `tessbit hook codex`: Codex PreToolUse adapter | `hooks::codex::run` |
+| `hooks/segments.rs` | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
+| `hooks/install.rs` | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
 | `gateway.rs` | `tessbit gateway`: loopback HTTP proxy to one model provider | `gateway::run` |
 | `gateway/transport.rs` | Upstream HTTPS client | `Transport::exchange` |
 | `gateway/sse.rs` | Watches relayed SSE for first output text | `FirstText::feed` |

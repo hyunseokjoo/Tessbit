@@ -66,7 +66,7 @@ pub(crate) enum Agent {
 pub(crate) fn filter_stem(exe: &std::path::Path) -> Option<String> {
     Some(format!(
         " | {} filter --mode ",
-        crate::hook_claude::shell_path(exe)?
+        super::shared::shell_path(exe)?
     ))
 }
 
