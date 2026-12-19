@@ -103,6 +103,34 @@ class Privacy(unittest.TestCase):
                 row = usage.profile(Path(tmp), measure)["codex"]["commands"]["jq"]
                 self.assertEqual((row["bytes"], row["tokens"], row["saved"]), (50, 19, 5))
 
+    def test_client_text_is_not_command_output(self):
+        stdout = "src/a.rs:3:fn a() {}\nsrc/b.rs:9:fn b() {}\n"
+        rows = claude_pair("a", "rg -n fn src", stdout + "Shell cwd was reset to /work/repo")
+        rows += claude_pair("b", "rg -n x", "Shell cwd was reset to x\n[notice]")
+        got = list(usage.pairs(map(json.dumps, rows), "claude", set(), collections.Counter()))
+        self.assertEqual([v for *_, v in got], [stdout, "Shell cwd was reset to x\n[notice]"])
+
+        exec_call = 'tools.exec_command({cmd:"rg -n fn src"})'
+        empty = {"chunk_id": "110f22", "wall_time_seconds": 0.1, "exit_code": 0,
+                 "original_token_count": 0, "output": ""}
+        scripts = {  # script -> items printed after the header, as Codex records them
+            f"text(await tools.write_stdin({{session_id:1}}));text((await {exec_call}).output)":
+                [json.dumps(empty), stdout],
+            f"text(await {exec_call});text({{session:1}})":
+                [json.dumps({**empty, "output": stdout}), '{"session":1}'],
+            f'const r=await {exec_call};r.output.split("\\n").forEach(text)':
+                stdout.split("\n"),
+        }
+        rows = []
+        for key, (script, items) in enumerate(scripts.items()):
+            header = "Script completed\nWall time 0.4 seconds\nOutput:\n"
+            rows += [dict(type="custom_tool_call", name="exec", call_id=str(key), input=script),
+                     dict(type="custom_tool_call_output", call_id=str(key), output=[
+                         {"type": "input_text", "text": text} for text in [header, *items]])]
+        lines = [json.dumps(dict(type="response_item", payload=r)) for r in rows]
+        got = list(usage.pairs(lines, "codex", set(), collections.Counter()))
+        self.assertEqual([v for *_, v in got], [stdout, stdout + '{"session":1}', stdout])
+
     def test_overlap_is_disjoint(self):
         spans = set()
         block = "a\nb\nc\nd\ne\nf\ng\n"

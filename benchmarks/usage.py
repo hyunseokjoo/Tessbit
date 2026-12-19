@@ -112,19 +112,50 @@ def prints_result(script):
     ) is not None
 
 
-def codex_text(value, *, wrapped):
+def claude_text(value):
     value = result_text(value)
-    if value is None:
-        return None
-    if "Output:\n" in value[:500] and ("Wall time:" in value[:500] or "Script " in value[:500]):
-        value = value.split("Output:\n", 1)[1]
-    if wrapped and value.startswith("{"):
+    if value is not None:
+        # Claude Code appends this line after the command's own output.
+        last = value.rpartition("\n")[2]
+        if last.startswith("Shell cwd was reset to "):
+            value = value[:-len(last)]
+    return value
+
+
+# Keys of the object Codex returns from tools.exec_command and write_stdin.
+ENVELOPE = {"chunk_id", "wall_time_seconds", "exit_code", "session_id",
+            "original_token_count", "output"}
+
+
+def unwrap(text, wrapped):
+    if text.startswith("{"):
         try:
-            obj = json.loads(value)
-            if isinstance(obj.get("output"), str) and ("exit_code" in obj or "chunk_id" in obj):
-                return obj["output"]
+            obj = json.loads(text)
         except ValueError:
-            pass
+            return text
+        if isinstance(obj, dict) and isinstance(obj.get("output"), str) and (
+                "chunk_id" in obj and obj.keys() <= ENVELOPE
+                or wrapped and ("exit_code" in obj or "chunk_id" in obj)):
+            return obj["output"]
+    return text
+
+
+def codex_text(value, *, wrapped):
+    """An exec result is a header item, then one item per text() call."""
+    if isinstance(value, list):
+        items = [x.get("text", "") for x in value if isinstance(x, dict)]
+    elif isinstance(value, str):
+        items = [value]
+    else:
+        return None
+    head = items[0][:500] if items else ""
+    if "Output:\n" in head and ("Wall time:" in head or "Script " in head):
+        items[0] = items[0].split("Output:\n", 1)[1]
+    value = ""
+    for item in items:
+        if value and not value.endswith("\n"):
+            value += "\n"
+        value += unwrap(item, wrapped)
     return value
 
 
@@ -139,7 +170,7 @@ def events(row, provider):
             if b.get("type") == "tool_use" and b.get("name") == "Bash":
                 yield "call", b.get("id"), b["input"].get("command")
             elif b.get("type") == "tool_result":
-                yield "out", b.get("tool_use_id"), result_text(b.get("content"))
+                yield "out", b.get("tool_use_id"), claude_text(b.get("content"))
     elif row.get("type") == "response_item":
         a = row["payload"]
         kind, key = a.get("type"), a.get("call_id")
