@@ -1,4 +1,5 @@
 //! The independent decoder is deliberately separate from the encoder.
+mod common;
 use tessbit::count_tokens;
 
 fn compact(input: &str) -> Vec<u8> {
@@ -8,7 +9,8 @@ fn compact(input: &str) -> Vec<u8> {
 }
 
 fn restore(encoded: &[u8]) -> Vec<u8> {
-    let text = std::str::from_utf8(encoded).unwrap();
+    // Paths mode runs read-blocks after path factoring; undo that first.
+    let text = common::expand(std::str::from_utf8(encoded).unwrap());
     let mut lines = text
         .strip_prefix("@paths/1\n")
         .unwrap()
@@ -64,9 +66,15 @@ fn paths_find_40_complete_round_trip_and_o200k_measurement() {
     let output = round_trip(&input);
     let before = count_tokens(&input).unwrap();
     let after = count_tokens(&output).unwrap();
+    // Every name is listed exactly once, literally or inside one brace range.
+    let listed = common::expand(&output);
     for n in 0..40 {
-        assert_eq!(output.matches(&format!("shortcut_{n:02}.rs")).count(), 1);
+        assert_eq!(listed.matches(&format!("shortcut_{n:02}.rs")).count(), 1);
     }
+    assert!(
+        output.contains("… 38 lines: shortcut_{01..38}.rs\n"),
+        "{output}"
+    );
     for required in ["panels", "shortcut_00.rs", "shortcut_39.rs"] {
         assert!(output.contains(required));
     }

@@ -1,61 +1,12 @@
+mod common;
+
+use common::expand;
 use tessbit::Mode;
 
 fn filter(input: &str) -> String {
     let mut out = Vec::new();
     tessbit::filter(Mode::ReadBlocks, input.as_bytes(), &mut out).unwrap();
     String::from_utf8(out).unwrap()
-}
-
-/// Independent decoder: expands every `… N lines: ` marker the way bash
-/// expands `{a..b}` (zero-padded when an endpoint has a leading zero).
-fn expand(output: &str) -> String {
-    let mut restored = String::new();
-    for line in output.split_inclusive('\n') {
-        let Some(rest) = line.strip_prefix("… ") else {
-            restored.push_str(line);
-            continue;
-        };
-        let (count, template) = rest.split_once(" lines: ").unwrap();
-        let count: usize = count.parse().unwrap();
-        let mut pieces = vec![String::new()];
-        let mut ranges = Vec::new();
-        let mut text = template;
-        while let Some(open) = text.find('{') {
-            let body = &text[open + 1..];
-            let range = body.find('}').and_then(|close| {
-                let (a, b) = body[..close].split_once("..")?;
-                let width = if [a, b].iter().any(|n| n.len() > 1 && n.starts_with('0')) {
-                    a.len().max(b.len())
-                } else {
-                    0
-                };
-                Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?, width, close))
-            });
-            match range {
-                Some((a, b, width, close)) => {
-                    pieces.last_mut().unwrap().push_str(&text[..open]);
-                    pieces.push(String::new());
-                    ranges.push((a, b, width));
-                    text = &body[close + 1..];
-                }
-                None => {
-                    pieces.last_mut().unwrap().push_str(&text[..=open]);
-                    text = body;
-                }
-            }
-        }
-        pieces.last_mut().unwrap().push_str(text);
-        for k in 0..count as i64 {
-            restored.push_str(&pieces[0]);
-            for (p, &(a, b, width)) in ranges.iter().enumerate() {
-                assert_eq!((b - a).abs() + 1, count as i64, "{line}");
-                let v = if b >= a { a + k } else { a - k };
-                restored.push_str(&format!("{v:0width$}"));
-                restored.push_str(&pieces[p + 1]);
-            }
-        }
-    }
-    restored
 }
 
 #[test]
