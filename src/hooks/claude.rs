@@ -135,7 +135,7 @@ pub fn run(
         return Ok(());
     };
     let mut filtered = Vec::new();
-    let measured = crate::policy(workspace).filter_with(
+    let measured = crate::commands::policy(workspace).filter_with(
         Mode::Logs,
         response.stdout.as_bytes(),
         &mut filtered,

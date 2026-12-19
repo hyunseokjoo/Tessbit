@@ -1,10 +1,11 @@
 # Tessbit code map: where things live
 
 Every command starts in `src/main.rs`: `cli::parse` turns the arguments into a
-`cli::Command`, and `run` in `main.rs` dispatches it. `run`, `hook`, `summarize`,
-`gateway` and `init/detach --agent` go to their own module below. `audit` goes to `audit.rs`. `init`, `status`,
-`stats`, `usage import`, `recall`, `bit` and `memory …` are a few lines in `run`
-that call `Workspace` methods in `store/`.
+`cli::Command`, and `commands::run` in `src/commands.rs` dispatches it to one file
+per command group in `src/commands/`. `run`, `hook`, `summarize`, `gateway`,
+`audit` and `init/detach --agent` call into their own module below. `init`, `status`,
+`stats`, `usage import`, `recall`, `bit` and `memory …` are a few lines that call
+`Workspace` methods in `store/`.
 The library crate (`src/lib.rs`) holds what commands share: filters, the
 workspace database, token counting, and stats types.
 
@@ -12,7 +13,18 @@ workspace database, token counting, and stats types.
 
 | Path | Responsibility | Entry point |
 |------|----------------|-------------|
-| `main.rs` | Binary: command dispatch, `stats --json` shape | `main`, `run(Command)` |
+| `main.rs` | Binary entry: parse arguments, print usage, map the result to an exit code | `main` |
+| `commands.rs` | Command dispatch and helpers several commands share: `workspace`, `home`, `policy`, `filter`, `stage_input`, `warn` | `commands::run(Command)` |
+| `commands/filter.rs` | `tessbit filter` (`--store`, `--pipeline`) | `filter::filter` |
+| `commands/summarize.rs` | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
+| `commands/run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
+| `commands/stats.rs` | `tessbit stats` (and the `stats --json` shape), `status`, `usage import` | `stats::stats` |
+| `commands/audit.rs` | `tessbit audit` entry: passes the home and `CLAUDE_CONFIG_DIR` to `audit.rs` | `audit::audit` |
+| `commands/memory.rs` | `tessbit memory add/search/switch/pin/unpin/preview`, `recall`, `forget` | `memory::add` |
+| `commands/bit.rs` | `tessbit bit enable\|disable` | `bit::bit` |
+| `commands/init.rs` | `tessbit init`, `init --agent`, `detach --agent` | `init::init_agent` |
+| `commands/hook.rs` | `tessbit hook claude\|codex` | `hook::claude`, `hook::codex` |
+| `commands/gateway.rs` | `tessbit gateway` entry | `gateway::gateway` |
 | `cli.rs` | Argument parsing into `Command` | `cli::parse` |
 | `lib.rs` | Public library API (re-exports) | — |
 | `bits/` | Generic line filters ("Bits") used by `tessbit filter --mode <mode>` | `Mode::ALL`, `bits::filter` |
@@ -23,7 +35,6 @@ workspace database, token counting, and stats types.
 | `bit_policy.rs` | Per-scope on/off switch for each Bit (`tessbit bit`) | `BitPolicy::filter_with` |
 | `summarize/` | Per-tool summarizers for `tessbit summarize <kind> --keep <file>` | `summarize::run` |
 | `summarize/<tool>.rs` | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
-| `run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
 | `pipeline.rs` | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
 | `hooks.rs` | Declares the hook modules below | — |
 | `hooks/shared.rs` | Helpers every hook module uses: event reading, Bash event parsing, shell quoting of the tessbit path | `shared::bash_event`, `shared::shell_path` |
