@@ -1,22 +1,3 @@
-//! Adapter for Codex PreToolUse on its `Bash` (`exec_command`) tool (#18).
-//!
-//! Codex accepts `updatedInput` only together with `permissionDecision: "allow"`,
-//! but that value approves nothing: exec policy, approval and sandbox still run
-//! on the rewritten command (codex-rs 0.179 `core/src/tools/registry.rs`,
-//! `exec_policy.rs`). Exec policy splits a `bash|zsh -lc` script made of plain
-//! words joined by `&&`, `||`, `;` and `|`, checks every command and keeps the
-//! strictest result, so each original command keeps its own rules as a
-//! pipeline stage. Redirections, expansions or line breaks would make that
-//! parse fail and the script be checked as one unknown command, so only plain
-//! scripts are rewritten (`segments`, #229). For the same reason stderr cannot
-//! be merged with `2>&1` (a redirect node fails the parse,
-//! shell-command/src/bash.rs); it reaches Codex directly, ahead of the filtered
-//! stdout. `--pipeline` still ends the input when the command exits.
-//!
-//! Known ceiling: in Codex's workspace-write or read-only sandbox the filter
-//! stage cannot write ~/.tessbit, so the call is not recorded; `--pipeline`
-//! keeps that silent so nothing is added to the model's result.
-
 use crate::hook_claude::{Object, bash_event, read};
 use crate::segments::{self, Agent};
 use serde::Serialize;
@@ -27,20 +8,11 @@ use std::{
     io::{Read, Write},
 };
 
-// Known ceiling: the model may pick another shell through exec_command's `shell`
-// argument, which the hook cannot see; an old dash then rejects pipefail visibly.
-
-/// The PreToolUse instruction that pipes each pipeline through the filter mode
-/// for its program, keeping every other input field verbatim; `None` leaves
-/// the call unchanged.
 fn wrap(bytes: &[u8], stem: &str, login_shell: Option<&str>) -> Option<Vec<u8>> {
-    // Codex runs `<login shell> -lc <command>`; only bash and zsh are split by its
-    // exec policy and understand `set -o pipefail`. A quoted path would not parse.
     if !matches!(login_shell, Some("bash" | "zsh")) || stem.contains('\'') {
         return None;
     }
     let event = bash_event(bytes, "PreToolUse")?;
-    // A remote target cannot run this host's tessbit path.
     if event.0.contains_key("tool_target_is_remote")
         && event.field::<bool>("tool_target_is_remote") != Some(false)
     {
@@ -77,12 +49,8 @@ fn wrap(bytes: &[u8], stem: &str, login_shell: Option<&str>) -> Option<Vec<u8>> 
     Some(json)
 }
 
-/// File name of the current user's login shell from the passwd entry, which is
-/// what Codex runs commands with.
 fn login_shell() -> Option<String> {
     #[cfg(unix)]
-    // SAFETY: getpwuid returns a pointer into static storage or null; both
-    // pointers are checked before use and copied out immediately.
     unsafe {
         let entry = libc::getpwuid(libc::getuid());
         if entry.is_null() || (*entry).pw_shell.is_null() {
@@ -95,8 +63,6 @@ fn login_shell() -> Option<String> {
     None
 }
 
-/// Emit one rewrite instruction, or nothing. Never executes the command and
-/// records nothing; `tessbit filter` records the call once when it runs.
 pub fn run(input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());

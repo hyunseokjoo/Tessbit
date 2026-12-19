@@ -1,17 +1,3 @@
-//! Adapter for Claude Code Bash hooks.
-//!
-//! PostToolUse replaces the stdout of a command that exited 0. A nonzero exit
-//! fires PostToolUseFailure instead, which cannot replace output, so PreToolUse
-//! pipes commands through `tessbit filter` before they execute (#177), one
-//! filter per pipeline with the mode for its program (#229, `segments`).
-//!
-//! Contract: https://code.claude.com/docs/en/hooks#posttooluse-decision-control
-//! and https://code.claude.com/docs/en/hooks#pretooluse-decision-control
-//! All-tool replacement was announced in Claude Code's 2.1.121 changelog:
-//! https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21121
-//! This does not establish that a particular installed client applies the result.
-//! A call is recorded in stats once, and only when a replacement was emitted (#42).
-
 use crate::segments::{self, Agent};
 use futures_executor::block_on;
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -24,11 +10,8 @@ use std::{
 };
 use tessbit::{Mode, Workspace};
 
-// Bound both parsing and buffering. Larger envelopes are unsupported, not errors.
 const MAX_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
-// Preserve every response value verbatim, including nested/unknown values and
-// numeric representations. Reject duplicate keys instead of choosing a value.
 pub(crate) struct Object(pub(crate) BTreeMap<String, Box<RawValue>>);
 
 impl<'de> Deserialize<'de> for Object {
@@ -82,7 +65,6 @@ pub(crate) fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
         .then_some(event)
 }
 
-/// `exe` as one shell word, quoted only when needed; `None` when not UTF-8.
 pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     let exe = exe.to_str()?;
     Some(
@@ -97,10 +79,6 @@ pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     )
 }
 
-/// The PreToolUse instruction that pipes each pipeline of a Bash command
-/// through the `tessbit filter` mode for its program (#229), keeping every
-/// other input field verbatim. Each original command stays its own pipeline
-/// stage, so Claude Code still matches its allow, ask and deny rules against it.
 fn wrap(bytes: &[u8], stem: &str) -> Option<Vec<u8>> {
     let event = bash_event(bytes, "PreToolUse")?;
     let mut input: Object = event.field("tool_input")?;
@@ -139,8 +117,6 @@ fn wrap(bytes: &[u8], stem: &str) -> Option<Vec<u8>> {
 }
 
 impl BashOutput {
-    /// `stem` marks commands `wrap` already piped through `tessbit filter`,
-    /// which filtered and recorded them.
     fn parse(bytes: &[u8], stem: &str) -> Option<Self> {
         let event = bash_event(bytes, "PostToolUse")?;
         if event
@@ -163,7 +139,6 @@ impl BashOutput {
         })
     }
 
-    /// Returns whether a replacement instruction was written.
     fn write_replacement(mut self, bytes: Vec<u8>, mut output: impl Write) -> io::Result<bool> {
         if bytes.len() >= self.stdout.len() {
             return Ok(false);
@@ -188,8 +163,6 @@ impl BashOutput {
             hook_event_name: &'static str,
             updated_tool_output: BTreeMap<String, Box<RawValue>>,
         }
-        // Serialize before the first write so malformed/unsupported input never
-        // emits a partial replacement instruction.
         let json = serde_json::to_vec(&Response {
             hook_specific_output: Replacement {
                 hook_event_name: "PostToolUse",
@@ -203,8 +176,6 @@ impl BashOutput {
     }
 }
 
-/// Emit one rewrite or replacement object, or nothing when the event cannot be
-/// shortened. Never execute the Bash command or install hooks.
 pub fn run(workspace: &Workspace, input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());
@@ -227,7 +198,6 @@ pub fn run(workspace: &Workspace, input: impl Read, mut output: impl Write) -> t
         &mut filtered,
         tessbit::filter,
     )?;
-    // The replacement is already written; a stats failure must not affect it.
     if response.write_replacement(filtered, output)?
         && let Err(err) = block_on(workspace.record(Mode::Logs, measured))
     {
@@ -364,8 +334,6 @@ mod tests {
 
     #[test]
     fn policy_pass_output_emits_no_instruction() {
-        // TB-15's disabled path copies the original stdout without invoking the
-        // enabled filter. Verify the adapter's observable response to that pass.
         let input = serde_json::to_vec(&event()).unwrap();
         let response = parse(&input).unwrap();
         let mut passed = Vec::new();

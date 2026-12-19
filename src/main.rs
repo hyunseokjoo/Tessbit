@@ -70,12 +70,8 @@ fn write_stats_json(out: &mut impl Write, report: &Report) -> Result<()> {
     Ok(())
 }
 
-/// In a pipeline, an interrupt or timeout signal reaches the producer too; keep
-/// reading until it closes the pipe so its output so far is still filtered and
-/// written instead of lost (#177). A terminal on stdin keeps the default.
 fn outlive_interrupts() {
     #[cfg(unix)]
-    // SAFETY: isatty and signal(SIG_IGN) have no memory-safety preconditions.
     unsafe {
         if libc::isatty(libc::STDIN_FILENO) == 0 {
             for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
@@ -97,8 +93,6 @@ fn workspace() -> Result<Workspace> {
     Workspace::new(&env::current_dir()?, &home()?)
 }
 
-// Set for `filter --pipeline`: its stderr is the agent's tool result, so
-// tessbit's own warnings must not be added to it.
 static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn warn(message: std::fmt::Arguments) {
@@ -107,7 +101,6 @@ fn warn(message: std::fmt::Arguments) {
     }
 }
 
-/// The scope's Bit policy; an unreadable policy keeps the default (all enabled).
 fn policy(ws: &Workspace) -> BitPolicy {
     block_on(ws.bit_policy()).unwrap_or_else(|err| {
         warn(format_args!("tessbit: bit policy unavailable: {err}"));
@@ -116,7 +109,6 @@ fn policy(ws: &Workspace) -> BitPolicy {
 }
 
 fn filter(mode: Mode, input: impl Read, mut out: impl Write) -> Result<Filtered> {
-    // Modes without a Bit cannot be toggled, so they skip the database entirely.
     let policy = match Bit::for_mode(mode) {
         None => BitPolicy::default(),
         Some(_) => workspace().map(|ws| policy(&ws)).unwrap_or_default(),
@@ -160,7 +152,6 @@ fn run(command: Command) -> Result<u8> {
                         );
                         filtered
                     }
-                    // Fail open with the complete original; nothing was stored or recorded.
                     Err(_) => {
                         out.write_all(&input)?;
                         out.flush()?;
@@ -181,7 +172,6 @@ fn run(command: Command) -> Result<u8> {
             }
         }
         Command::HookClaude => {
-            // A hook must never break the tool call: any failure leaves the result untouched.
             if let Err(err) =
                 workspace().and_then(|ws| hook_claude::run(&ws, io::stdin().lock(), &mut out))
             {
@@ -189,7 +179,6 @@ fn run(command: Command) -> Result<u8> {
             }
         }
         Command::HookCodex => {
-            // Same contract as the Claude hook: never break the tool call.
             if let Err(err) = hook_codex::run(io::stdin().lock(), &mut out) {
                 eprintln!("tessbit: hook skipped: {err}");
             }

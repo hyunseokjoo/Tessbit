@@ -1,33 +1,5 @@
-//! Splits an agent's Bash command at `;`, newlines, `&&`, `||` and `|`, and
-//! pipes each pipeline whose program has a lossless filter through
-//! `tessbit filter` (#229).
-//!
-//! Every original pipeline keeps its exact text; the rewrite only appends a
-//! filter stage after a pipeline and inserts one `set -o pipefail; ` before a
-//! list, so each original command is still its own subcommand for the agent's
-//! permission rules. Anything outside that grammar (heredocs, substitutions,
-//! groups, subshells, loops, background jobs, comments, redirects other than
-//! `2>&1` and `2>/dev/null`, unclosed quotes, line continuations) leaves the
-//! whole command unchanged.
-//!
-//! Exit codes: a pipe-free pipeline becomes `cmd 2>&1 | filter`, which keeps
-//! `cmd`'s status only under pipefail. A pipeline that already has a pipe must
-//! keep pipefail off, or `git log | head` would exit 141 once `head` closes
-//! early. Turning pipefail off again (`set +o pipefail`) or scoping it in a
-//! subshell is a subcommand no allow rule covers, and both prompt in Claude
-//! Code 2.1.352, so pipefail is turned on once, before the first list after the
-//! last list holding an original pipe; pipe-free pipelines up to there stay
-//! unwrapped. A piped pipeline gets the filter after its last stage only when
-//! that stage is `head`/`tail` with a line count and any stages between are
-//! `grep`/`head`/`tail`: the filter's status 0 then stands in for `head`'s.
-//!
-//! Every mode used here passes input it does not recognize through unchanged,
-//! so a wrong guess costs one filter run, never content.
-
 use tessbit::Mode;
 
-/// Builtins and precommand modifiers whose effect is lost inside a pipeline,
-/// which runs them in a subshell.
 const SHELL_BUILTINS: &[&str] = &[
     ".",
     "alias",
@@ -72,13 +44,10 @@ const SHELL_BUILTINS: &[&str] = &[
     "wait",
 ];
 
-/// Builtins that may change option or exit-status handling for later lists;
-/// a command holding one is left alone.
 const SHELL_STATE: &[&str] = &[
     ".", "emulate", "eval", "set", "setopt", "shopt", "source", "unsetopt",
 ];
 
-/// Words that open or close a compound command the splitter would cut through.
 const RESERVED: &[&str] = &[
     "!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for",
     "foreach", "function", "if", "repeat", "select", "then", "until", "while",
@@ -86,22 +55,14 @@ const RESERVED: &[&str] = &[
 
 const PIPEFAIL: &str = "set -o pipefail; ";
 
-/// Claude Code always asks for a command longer than this.
 const MAX_COMMAND: usize = 10_000;
 
-/// Which agent the rewrite is for.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Agent {
-    /// Merges stderr into a pipe-free pipeline; a lone command outside the
-    /// mode table still gets `logs`, as before #229.
     Claude,
-    /// Only scripts Codex's exec policy can split into plain commands
-    /// (codex-rs 0.179 shell-command/src/bash.rs), so no redirects and no
-    /// merged stderr; a lone `cargo test` still gets `logs` (#18).
     Codex,
 }
 
-/// ` | <tessbit> filter --mode `, or `None` when `exe` is not UTF-8.
 pub(crate) fn filter_stem(exe: &std::path::Path) -> Option<String> {
     Some(format!(
         " | {} filter --mode ",
@@ -109,9 +70,7 @@ pub(crate) fn filter_stem(exe: &std::path::Path) -> Option<String> {
     ))
 }
 
-/// The rewritten command, or `None` to leave it unchanged.
 pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String> {
-    // Already wrapped, or reads the status a filter stage would change.
     if command.contains(stem.trim_start())
         || command.contains("$?")
         || command.to_ascii_lowercase().contains("pipestatus")
@@ -149,7 +108,6 @@ pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String>
                     inserts.push((script.starts[index], PIPEFAIL.into()));
                     pipefail_set = true;
                 }
-                // Merge stderr so the filter keeps both streams in their order.
                 let merge = agent == Agent::Claude && !last.redirected;
                 inserts.push((
                     last.end,
@@ -200,8 +158,6 @@ fn pipeline_mode(pipeline: &[Stage], single: bool, agent: Agent) -> Option<Mode>
     })
 }
 
-/// `head`/`tail` arguments that only choose a line count (`-n 40`, `-40`,
-/// `-n+5`), so the stage reads stdin and cannot fail on its own.
 fn line_count(args: &[&str]) -> bool {
     let number = |s: &str| {
         let s = s.strip_prefix(['+', '-']).unwrap_or(s);
@@ -221,8 +177,6 @@ fn line_count(args: &[&str]) -> bool {
     true
 }
 
-/// The program name and its arguments, after assignments and the wrappers
-/// Claude Code also strips before matching rules (`timeout 60 grep …`).
 fn program<'a, 'b>(words: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
     let mut words = words;
     loop {
@@ -244,9 +198,6 @@ fn program<'a, 'b>(words: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
         .then_some((name, args))
 }
 
-/// The lossless filter for a command's output, chosen from its program and
-/// options; `None` when no lossless mode fits. This is the decision #111 asks
-/// for, limited to the programs the hook wraps.
 pub(crate) fn mode(words: &[&str]) -> Option<Mode> {
     let (program, args) = words.split_first()?;
     match program.rsplit('/').next()? {
@@ -291,8 +242,6 @@ fn short_flags<'a>(args: &'a [&str]) -> impl Iterator<Item = char> + 'a {
         .flat_map(|a| a[1..].chars())
 }
 
-/// `grep`/`rg`: file lists are paths; counts, `-o`, JSON and NUL-separated
-/// output match no filter.
 fn search(args: &[&str]) -> Option<Mode> {
     let long = |names: &[&str]| {
         args.iter()
@@ -318,31 +267,25 @@ fn search(args: &[&str]) -> Option<Mode> {
 
 struct Stage<'a> {
     words: Vec<&'a str>,
-    /// Holds `2>&1` or `2>/dev/null`, the only redirects accepted.
     redirected: bool,
     start: usize,
     end: usize,
 }
 
-/// Lists (split at `;` and newlines) of pipelines (`&&`, `||`) of stages (`|`).
 struct Script<'a> {
     lists: Vec<Vec<Vec<Stage<'a>>>>,
     starts: Vec<usize>,
-    /// Plain words, quotes and `&& || ; |` only, which Codex's exec policy splits.
     plain: bool,
 }
 
 enum Token<'a> {
     Word(&'a str, usize),
     Redirect(usize),
-    /// `;` (true) or a newline (false).
     End(bool),
-    /// `&&` or `||`.
     AndOr,
     Pipe,
 }
 
-/// The command's structure, or `None` for anything outside the grammar.
 fn parse(command: &str) -> Option<Script<'_>> {
     let mut plain = true;
     let tokens = tokenize(command, &mut plain)?;
@@ -365,13 +308,12 @@ fn parse(command: &str) -> Option<Script<'_>> {
                 if stage.words.is_empty() && RESERVED.contains(&word) {
                     return None;
                 }
-                // Codex's parser rejects an assignment prefix (`A=1 cmd`).
                 script.plain &= program(&stage.words).is_some() || !word.contains('=');
                 stage.words.push(word);
                 stage.end = at + word.len();
             }
             Token::Redirect(at) => {
-                let stage = stage.as_mut()?; // a leading redirect is unusual; skip it
+                let stage = stage.as_mut()?;
                 stage.redirected = true;
                 stage.end = at;
             }
@@ -379,7 +321,6 @@ fn parse(command: &str) -> Option<Script<'_>> {
                 match stage.take() {
                     Some(done) if !done.words.is_empty() => pipeline.push(done),
                     Some(_) => return None,
-                    // Only a newline may follow nothing (`; a` and `a; ;` are syntax errors).
                     None if matches!(token, Token::End(false))
                         && pipeline.is_empty()
                         && list.is_empty() =>
@@ -401,7 +342,7 @@ fn parse(command: &str) -> Option<Script<'_>> {
     }
     match stage {
         Some(done) => pipeline.push(done),
-        None if !pipeline.is_empty() || !list.is_empty() => return None, // trailing `|` or `&&`
+        None if !pipeline.is_empty() || !list.is_empty() => return None,
         None => {}
     }
     if !pipeline.is_empty() {
@@ -434,7 +375,6 @@ fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
                 tokens.push(Token::Pipe);
                 i += 1;
             }
-            // Background jobs, `&>`, `|&`, other redirects, groups, substitutions, comments.
             b'&' | b'|' | b'<' | b'>' | b'(' | b')' | b'`' | b'#' => return None,
             _ => {
                 let end = word(command, i, plain)?;
@@ -458,9 +398,6 @@ fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
     Some(tokens)
 }
 
-/// End of the word starting at `start`, honouring quotes and escapes; `None`
-/// for substitutions, unclosed quotes and line continuations. Clears `plain`
-/// for anything Codex's parser would not take as a literal word.
 fn word(command: &str, start: usize, plain: &mut bool) -> Option<usize> {
     let bytes = command.as_bytes();
     let mut i = start;
@@ -563,7 +500,6 @@ mod tests {
                 f("matches")
             )
         );
-        // Pipe-free pipelines before a piped one would need pipefail off again.
         assert_eq!(
             claude("git status; find . | grep -v target | tail -n 30").unwrap(),
             format!(
