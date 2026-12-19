@@ -82,16 +82,25 @@ pub(crate) fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
 
 /// The text `wrap` appends to a command; `None` when this binary's path is not UTF-8.
 pub(crate) fn wrap_suffix(exe: &Path) -> Option<String> {
+    Some(format!(
+        " | {} filter --mode logs --pipeline",
+        shell_path(exe)?
+    ))
+}
+
+/// `exe` as one shell word, quoted only when needed; `None` when not UTF-8.
+pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     let exe = exe.to_str()?;
-    let exe = if exe
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_./+-@%:,".contains(c))
-    {
-        exe.to_owned()
-    } else {
-        format!("'{}'", exe.replace('\'', r"'\''"))
-    };
-    Some(format!(" | {exe} filter --mode logs --pipeline"))
+    Some(
+        if exe
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./+-@%:,".contains(c))
+        {
+            exe.to_owned()
+        } else {
+            format!("'{}'", exe.replace('\'', r"'\''"))
+        },
+    )
 }
 
 // Turns on pipefail so the command's exit code, not the filter's, reaches Claude.
