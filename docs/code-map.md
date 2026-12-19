@@ -32,6 +32,8 @@ workspace database, token counting, and stats types.
 | `hooks/segments.rs` | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
 | `hooks/install.rs` | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
 | `gateway.rs` | `tessbit gateway`: loopback HTTP proxy to one model provider | `gateway::run` |
+| `gateway/connection.rs` | One client connection: local authentication gate, then the chunked relay of the provider response | `serve_connection` |
+| `gateway/provider.rs` | Provider endpoint validation and upstream request construction | `ModelProvider::prepare` |
 | `gateway/transport.rs` | Upstream HTTPS client | `Transport::exchange` |
 | `gateway/sse.rs` | Watches relayed SSE for first output text | `FirstText::feed` |
 | `gateway/tls_tests.rs` | TLS tests for `transport.rs` (test-only) | — |
