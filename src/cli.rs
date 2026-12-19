@@ -15,6 +15,7 @@ pub enum Command {
     MemoryAdd,
     Recall(String),
     Run(OsString, Vec<OsString>),
+    HookClaude,
     Bit { name: String, enabled: bool },
 }
 
@@ -54,6 +55,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         }
         [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
         [arg, sub] if arg == "memory" && sub == "add" => Ok(Command::MemoryAdd),
+        [arg, agent] if arg == "hook" && agent == "claude" => Ok(Command::HookClaude),
         [arg, sep, program, args @ ..] if arg == "run" && sep == "--" => {
             Ok(Command::Run(program.clone(), args.to_vec()))
         }
