@@ -4,8 +4,8 @@ use futures_executor::block_on;
 use std::io::{self, Write};
 use tessbit::Result;
 
-pub fn stats(daily: bool, json: bool, out: &mut impl Write) -> Result<()> {
-    let report = block_on(workspace()?.stats(daily))?;
+pub fn stats(daily: bool, json: bool, all: bool, out: &mut impl Write) -> Result<()> {
+    let report = block_on(workspace()?.stats(daily, all))?;
     if json {
         json::write_stats_json(&mut *out, &report)?;
         writeln!(out)?;

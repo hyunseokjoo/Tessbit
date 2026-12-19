@@ -240,7 +240,16 @@ instead of attributing those counts to the built-in tokenizer.
 The database omits commands, input and output text, and counter error details.
 A database error can produce a warning on stderr without changing the filter result.
 
-- `tessbit stats` shows totals by mode. Savings equal total bytes saved divided by total input bytes.
+Hook calls are the exception: when the Claude Code hook replaces a Bash result, or a
+`filter --pipeline` stage that the hook added makes the output shorter, the call is
+recorded even where `init` was never run, as long as `~/.tessbit/tessbit.db` exists.
+Nothing is written to the working directory, and calls that do not get shorter are not
+recorded anywhere. Stored originals, `recall`, memory and bit settings still need `init`.
+
+- `tessbit stats` shows totals by mode for the current project: in a git checkout, every
+  linked worktree of the same repository counts, including worktrees that were removed.
+  Savings equal total bytes saved divided by total input bytes.
+- `tessbit stats --all` adds every scope in the database and a per-scope table (`scopes` in JSON).
 - `tessbit stats --daily` groups by UTC day and mode.
 - `tessbit stats --daily --json` emits a versioned report with the current scope ID, filter rows, and an overall total.
 

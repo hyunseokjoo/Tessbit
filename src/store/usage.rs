@@ -20,7 +20,6 @@ impl Workspace {
             tx.commit().await?;
             return Ok(false);
         }
-        // Check the all-days group as well as daily totals, even with unknown counters.
         let rows = query(
             "SELECT input_tokens, cached_tokens, output_tokens FROM usage
              WHERE scope_id = ? AND provider IS ? AND model IS ?",
@@ -69,15 +68,18 @@ impl Workspace {
         &self,
         conn: &mut SqliteConnection,
         daily: bool,
+        all: bool,
     ) -> Result<Vec<UsageStats>> {
-        // Older databases may already exceed SQLite's signed 64-bit SUM range.
         let rows = query(
-            "SELECT CASE WHEN ? THEN date(occurred_at,'unixepoch') END AS day,
-                    provider, model, input_tokens, cached_tokens, output_tokens
-             FROM usage WHERE scope_id = ?",
+            "SELECT CASE WHEN ? THEN date(u.occurred_at,'unixepoch') END AS day,
+                    u.provider, u.model, u.input_tokens, u.cached_tokens, u.output_tokens
+             FROM usage u LEFT JOIN scope_project p ON p.scope_id = u.scope_id
+             WHERE ? OR u.scope_id = ? OR p.project_id = ?",
         )
         .bind(daily)
+        .bind(all)
         .bind(self.scope_id())
+        .bind(self.verified_project())
         .fetch_all(conn)
         .await?;
         let mut groups = BTreeMap::new();
@@ -95,7 +97,6 @@ impl Workspace {
                 output_tokens: Some(0),
             });
             tokens.responses += 1;
-            // A missing counter makes the entire group's counter unknown.
             for (total, column) in [
                 (&mut tokens.input_tokens, "input_tokens"),
                 (&mut tokens.cached_tokens, "cached_tokens"),

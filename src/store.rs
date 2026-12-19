@@ -39,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/013_memory_search.sql"),
     include_str!("store/014_memory_pin.sql"),
     include_str!("store/015_memory_delivery.sql"),
+    include_str!("store/016_scope_initialized.sql"),
 ];
 
 pub struct Workspace {
@@ -110,6 +111,10 @@ impl Workspace {
     }
 
     pub async fn init(&self) -> Result<()> {
+        self.register(true).await
+    }
+
+    async fn register(&self, initialize: bool) -> Result<()> {
         let mut dir = fs::DirBuilder::new();
         let mut file = fs::OpenOptions::new();
         #[cfg(unix)]
@@ -130,10 +135,14 @@ impl Workspace {
         for sql in &MIGRATIONS[current..] {
             raw_sql(*sql).execute(&mut *tx).await?;
         }
-        query("INSERT INTO scope(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
-            .bind(self.scope_id())
-            .execute(&mut *tx)
-            .await?;
+        query(
+            "INSERT INTO scope(id, initialized) VALUES (?, ?)
+             ON CONFLICT(id) DO UPDATE SET initialized = max(initialized, excluded.initialized)",
+        )
+        .bind(self.scope_id())
+        .bind(initialize)
+        .execute(&mut *tx)
+        .await?;
         let (project, verified) = self.project();
         if *verified {
             query("INSERT INTO project(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
@@ -156,6 +165,8 @@ impl Workspace {
             if &stored != project {
                 return Err("scope already belongs to another project".into());
             }
+        }
+        if *verified && initialize {
             query(
                 "INSERT INTO memory_space(project_id, name) VALUES (?, 'default')
                  ON CONFLICT(project_id, name) DO NOTHING",
@@ -186,6 +197,18 @@ impl Workspace {
         &self,
         busy: Duration,
     ) -> Result<Option<SqliteConnection>> {
+        let Some(mut conn) = self.database(busy).await? else {
+            return Ok(None);
+        };
+        let initialized: bool =
+            query_scalar("SELECT EXISTS(SELECT 1 FROM scope WHERE id = ? AND initialized)")
+                .bind(self.scope_id())
+                .fetch_one(&mut conn)
+                .await?;
+        Ok(initialized.then_some(conn))
+    }
+
+    async fn database(&self, busy: Duration) -> Result<Option<SqliteConnection>> {
         if !self.db.try_exists()? {
             return Ok(None);
         }
@@ -193,11 +216,26 @@ impl Workspace {
         if version(&mut conn).await? != MIGRATIONS.len() {
             return Err("run tessbit init to upgrade the database".into());
         }
+        Ok(Some(conn))
+    }
+
+    async fn statistics(&self) -> Result<Option<SqliteConnection>> {
+        let Some(mut conn) = self.database(Duration::from_secs(5)).await? else {
+            return Ok(None);
+        };
         let registered: bool = query_scalar("SELECT EXISTS(SELECT 1 FROM scope WHERE id = ?)")
             .bind(self.scope_id())
             .fetch_one(&mut conn)
             .await?;
-        Ok(registered.then_some(conn))
+        if !registered {
+            self.register(false).await?;
+        }
+        Ok(Some(conn))
+    }
+
+    fn verified_project(&self) -> Option<&str> {
+        let (id, verified) = self.project();
+        verified.then_some(id.as_str())
     }
 
     pub async fn initialized(&self) -> Result<bool> {

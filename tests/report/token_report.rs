@@ -156,7 +156,7 @@ fn report_uses_weighted_savings_and_counts_each_call_once() {
         }
         call(&mut conn, &ws, 0, "logs", Measurement::Missing).await;
         for daily in [false, true] {
-            let report = ws.stats(daily).await.unwrap();
+            let report = ws.stats(daily, false).await.unwrap();
             assert_eq!(report.total.calls, 3);
             assert_eq!(report.filters.len(), 1);
             assert_eq!(report.filters[0].calls, 3);
@@ -191,7 +191,7 @@ fn increased_token_totals_keep_negative_savings() {
             )
             .await;
         }
-        let report = ws.stats(false).await.unwrap();
+        let report = ws.stats(false, false).await.unwrap();
         assert_tokens(&report.total.tokens, (2, 0), Some((100, 120, -20, -20.0)));
         assert_tokens(
             &report.measurements[0].tokens,
@@ -210,14 +210,14 @@ fn unmeasured_is_distinct_from_measured_zero_input() {
             if initialized {
                 ws.init().await.unwrap();
             }
-            let report = ws.stats(false).await.unwrap();
+            let report = ws.stats(false, false).await.unwrap();
             assert_tokens(&report.total.tokens, (0, 0), None);
             assert!(report.measurements.is_empty());
         }
         let mut conn = p.db().await;
         call(&mut conn, &ws, 0, "pass", Measurement::Missing).await;
         call(&mut conn, &ws, 0, "pass", Measurement::Unmeasured(None)).await;
-        let report = ws.stats(false).await.unwrap();
+        let report = ws.stats(false, false).await.unwrap();
         assert_tokens(&report.total.tokens, (0, 2), None);
         assert_tokens(&report.filters[0].tokens, (0, 2), None);
         assert!(report.measurements.is_empty());
@@ -231,7 +231,7 @@ fn unmeasured_is_distinct_from_measured_zero_input() {
             )
             .await;
         }
-        let report = ws.stats(false).await.unwrap();
+        let report = ws.stats(false, false).await.unwrap();
         assert_tokens(&report.total.tokens, (2, 2), Some((0, 7, -7, 0.0)));
         assert_tokens(&report.measurements[0].tokens, (1, 0), Some((0, 0, 0, 0.0)));
         assert_tokens(
@@ -264,7 +264,7 @@ fn token_sums_and_signed_differences_exceed_u64_without_overflow() {
         }
         let large = 27_670_116_110_564_327_421;
         for daily in [false, true] {
-            let report = ws.stats(daily).await.unwrap();
+            let report = ws.stats(daily, false).await.unwrap();
             assert_tokens(&report.total.tokens, (6, 0), Some((large, large, 0, 0.0)));
             assert_tokens(
                 &report.measurements[0].tokens,
@@ -312,7 +312,7 @@ fn missing_and_explicit_unmeasured_calls_are_not_assigned_to_tokenizer_groups() 
         call(&mut conn, &ws, 0, "logs", Measurement::Missing).await;
         call(&mut conn, &ws, 0, "pass", Measurement::Unmeasured(None)).await;
         for daily in [false, true] {
-            let report = ws.stats(daily).await.unwrap();
+            let report = ws.stats(daily, false).await.unwrap();
             assert_eq!(report.total.calls, 6);
             assert_tokens(&report.total.tokens, (2, 4), Some((20, 10, 10, 50.0)));
             assert_eq!(report.filters[0].calls, 5);
@@ -370,9 +370,9 @@ fn groups_isolate_scope_utc_day_mode_tokenizer_and_version() {
             Measurement::Unmeasured(Some(("tok:a", "v1"))),
         )
         .await;
-        let all = a.stats(false).await.unwrap();
+        let all = a.stats(false, false).await.unwrap();
         assert_eq!(all.measurements.len(), 4);
-        let daily = a.stats(true).await.unwrap();
+        let daily = a.stats(true, false).await.unwrap();
         assert_eq!(daily.measurements.len(), 5);
         assert_eq!(daily.filters.len(), 3);
         for (report, expected) in [
@@ -418,7 +418,7 @@ fn groups_isolate_scope_utc_day_mode_tokenizer_and_version() {
         assert_tokens(&daily.filters[0].tokens, (1, 1), Some((10, 0, 10, 100.0)));
         assert_eq!(daily.filters[2].calls, 4);
         assert_tokens(&daily.filters[2].tokens, (3, 1), Some((90, 0, 90, 100.0)));
-        let other = b.stats(true).await.unwrap();
+        let other = b.stats(true, false).await.unwrap();
         assert_eq!(other.total.calls, 1);
         assert_tokens(&other.total.tokens, (1, 0), Some((900, 900, 0, 0.0)));
         assert_eq!(other.measurements.len(), 1);
@@ -468,7 +468,7 @@ fn upgraded_v3_calls_remain_unmeasured_alongside_new_measurements() {
             Measurement::Unmeasured(Some(("tok", "v1"))),
         )
         .await;
-        let report = ws.stats(false).await.unwrap();
+        let report = ws.stats(false, false).await.unwrap();
         assert_eq!(report.total.calls, 3);
         assert_tokens(&report.total.tokens, (1, 2), Some((100, 50, 50, 50.0)));
         assert_eq!(report.measurements.len(), 1);

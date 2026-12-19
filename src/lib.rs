@@ -11,7 +11,7 @@ pub use bits::{
 };
 pub use metrics::{
     FilterStats, InputDetails, MeasurementStats, OptimizationStats, Report, ResponseUsage,
-    TokenStats, Usage, UsageStats,
+    ScopeStats, TokenStats, Usage, UsageStats,
 };
 pub use store::Workspace;
 pub use tokens::{

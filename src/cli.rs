@@ -13,6 +13,7 @@ pub enum Command {
     Stats {
         daily: bool,
         json: bool,
+        all: bool,
     },
     Audit {
         days: u64,
@@ -96,15 +97,16 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Gateway(address))
         }
         [arg, flags @ ..] if arg == "stats" => {
-            let (mut daily, mut json) = (false, false);
+            let (mut daily, mut json, mut all) = (false, false, false);
             for flag in flags {
                 match flag.to_str() {
                     Some("--daily") if !daily => daily = true,
                     Some("--json") if !json => json = true,
+                    Some("--all") if !all => all = true,
                     _ => return Err(()),
                 }
             }
-            Ok(Command::Stats { daily, json })
+            Ok(Command::Stats { daily, json, all })
         }
         [arg, flags @ ..] if arg == "audit" => {
             let (mut days, mut json) = (None, false);

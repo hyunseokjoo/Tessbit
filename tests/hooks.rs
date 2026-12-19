@@ -10,3 +10,5 @@ mod hook_codex;
 mod hook_recall;
 #[path = "hooks/hook_segments.rs"]
 mod hook_segments;
+#[path = "hooks/hook_uninit.rs"]
+mod hook_uninit;

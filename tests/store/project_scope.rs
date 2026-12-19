@@ -186,7 +186,7 @@ fn linked_worktrees_init_once_with_distinct_scopes() {
         assert_eq!(bindings(&mut conn).await, expected);
         assert_eq!(number(&mut conn, "SELECT count(*) FROM project").await, 1);
         assert_eq!(number(&mut conn, "SELECT count(*) FROM scope").await, 2);
-        assert_eq!(number(&mut conn, "PRAGMA user_version").await, 15);
+        assert_eq!(number(&mut conn, "PRAGMA user_version").await, 16);
         for (scope, project) in [
             (main.scope_id(), main.project_id()),
             ("missing-scope", main.project_id()),
@@ -249,10 +249,10 @@ fn v4_upgrade_links_only_the_current_scope_and_preserves_history() {
             assert_eq!(number(&mut conn, sql).await, total);
         }
         for ws in [&main, &linked] {
-            let report = serde_json::to_value(ws.stats(false).await.unwrap()).unwrap();
-            assert_eq!(report["total"]["calls"], 1);
-            assert_eq!(report["total"]["input_bytes"], 100);
-            assert_eq!(report["usage"][0]["input_tokens"], 10);
+            let report = serde_json::to_value(ws.stats(false, false).await.unwrap()).unwrap();
+            assert_eq!(report["total"]["calls"], 2);
+            assert_eq!(report["total"]["input_bytes"], 200);
+            assert_eq!(report["usage"][0]["input_tokens"], 20);
             ws.init().await.unwrap();
         }
         assert_eq!(history(&mut conn).await, before);

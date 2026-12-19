@@ -33,7 +33,14 @@ pub fn filter(mode: Mode, store: bool, pipeline: bool, out: &mut impl Write) -> 
         out.flush()?;
         crate::pipeline::drain_in_background();
     }
-    if let Err(err) = workspace().and_then(|ws| block_on(ws.record(mode, filtered))) {
+    let recorded = workspace().and_then(|ws| {
+        if pipeline {
+            block_on(ws.record_reduction(mode, filtered))
+        } else {
+            block_on(ws.record(mode, filtered))
+        }
+    });
+    if let Err(err) = recorded {
         warn(format_args!("tessbit: statistics unavailable: {err}"));
     }
     Ok(())

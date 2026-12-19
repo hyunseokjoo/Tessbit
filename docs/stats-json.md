@@ -19,6 +19,15 @@ of the top-level schema, database migration version, and tokenizer version.
 `groups[].tokenizer_version` identifies the counting implementation for that group;
 it is a string, not a JSON schema version or a model identifier.
 
+`stats` reports the current project: the current scope plus every scope linked to
+the same verified project, such as other worktrees of one git repository. This
+applies to `total`, `filters`, `measurements` and `usage` alike.
+`scope_id` still names the current scope. With `--all`, the report covers every
+scope in the database and adds a `scopes` array with one object per scope that has
+calls, sorted by `scope_id`. Each object has `scope_id`, `project_id` (`null` when the
+scope is not linked to a project) and the same fields as `total`. Without `--all`
+the `scopes` field is absent.
+
 Consumers must ignore unknown object fields. Additive fields preserve the current
 schema version. Removing or renaming fields, changing their types or units, or
 changing grouping, ordering, or null semantics requires a new relevant schema
@@ -30,7 +39,7 @@ do not support. Object key order is not part of the contract; array order is.
 | Field | Meaning |
 | --- | --- |
 | `schema_version` | Integer `1`, the token measurement JSON contract version. |
-| `total` | The existing `Report.total.tokens` summary across the current scope and all dates, even with `--daily`. |
+| `total` | The existing `Report.total.tokens` summary across the reported scopes and all dates, even with `--daily`. |
 | `filters` | Day/mode summaries projected from `Report.filters`, with `day`, `mode`, and the summary fields below. |
 | `groups` | The existing `Report.measurements`, grouped by day, mode, tokenizer, and tokenizer version. |
 

@@ -91,7 +91,7 @@ pub fn run(command: Command) -> Result<u8> {
         }
         Command::Recall(reference) => memory::recall(reference, &mut out)?,
         Command::Forget(reference) => memory::forget(reference)?,
-        Command::Stats { daily, json } => stats::stats(daily, json, &mut out)?,
+        Command::Stats { daily, json, all } => stats::stats(daily, json, all, &mut out)?,
         Command::Audit { days, json } => audit::audit(days, json, &mut out)?,
         Command::ImportUsage => stats::import_usage(&mut out)?,
         Command::Init => init::init(&mut out)?,

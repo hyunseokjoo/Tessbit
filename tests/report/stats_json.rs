@@ -67,7 +67,7 @@ impl Project {
             .remove("token_measurements")
             .unwrap();
         let report: Value = serde_json::from_slice(
-            &serde_json::to_vec(&self.workspace().stats(daily).await.unwrap()).unwrap(),
+            &serde_json::to_vec(&self.workspace().stats(daily, false).await.unwrap()).unwrap(),
         )
         .unwrap();
         assert_eq!(actual, report, "every pre-existing field must be preserved");
