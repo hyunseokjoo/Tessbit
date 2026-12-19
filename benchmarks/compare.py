@@ -15,43 +15,18 @@ import tempfile
 import time
 
 from corpus import cases
+import decode
 from usage import ROOT, counter
 
 RTK_VERSION = "rtk 1.4.0"
 TOOLS = ("tessbit", "rtk")
 
 
-RANGE = re.compile(r"([0-9]+)-([0-9]+)([:-])\n")
-
-
-def expand_ranges(text):
-    """Decode `filter --mode matches` range headers before the search checks.
-
-    `a-b:` (or `a-b-`) stands for exactly b - a + 1 following lines, numbered
-    a..b, and needs b >= a + 2. The encoder never writes a body that reads as a
-    range header (such input passes through whole), so a block containing one
-    is malformed. A malformed header stays as it is, so a range that claims
-    more or fewer lines than belong to it, or one shorter than 3, fails."""
-    # Lines end at LF only, as in the encoder; splitlines would also split at
-    # CR, FF, U+2028 and others and so count bodies the format does not have.
-    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
-    out, i = [], 0
-    while i < len(lines):
-        found = RANGE.fullmatch(lines[i])
-        if found:
-            start, end, sep = int(found[1]), int(found[2]), found[3]
-            bodies = lines[i + 1:i + 2 + end - start] if end >= start + 2 else []
-            if len(bodies) == end - start + 1 and not any(map(RANGE.fullmatch, bodies)):
-                out += [f"{n}{sep}{body}" for n, body in zip(range(start, end + 1), bodies)]
-                i += len(bodies) + 1
-                continue
-        out.append(lines[i])
-        i += 1
-    return "".join(out)
-
-
 def missing(case, text, status):
-    checked = expand_ranges(text) if case.category == "search" else text
+    # A range notation keeps the facts it hides only when an independent
+    # decoder gives back the input byte for byte (#225). Otherwise only the
+    # literal text counts. The rule is the same for every tool.
+    checked = case.raw if decode.restores(text, case.raw) else text
     lost = [name for name, pattern in case.checks.items() if not re.search(pattern, checked)]
     if case.exact and text != case.raw:
         lost.append("byte_exact")

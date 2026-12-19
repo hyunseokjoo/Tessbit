@@ -1,3 +1,4 @@
+mod common;
 use tessbit::count_tokens;
 
 fn compact(input: &str) -> Vec<u8> {
@@ -6,11 +7,24 @@ fn compact(input: &str) -> Vec<u8> {
     out
 }
 
+/// Matches left `input` alone; matches mode then runs read-blocks, which may
+/// only add `… N lines:` markers that expand back to the input.
+fn passed_through(input: &str) -> bool {
+    let output = compact(input);
+    let text = String::from_utf8(output).unwrap();
+    common::expand(&text) == input
+        && text
+            .split_inclusive('\n')
+            .all(|line| line.starts_with("… ") || input.contains(line))
+}
+
 // Independent decoder: headers contain no colon, records start with the exact
 // original line number. Never sort or deduplicate records during reconstruction.
 /// Independent decoder step: `a-b:` / `a-b-` headers back to one
 /// `N:body` / `N-body` remainder per following line.
 fn expand_ranges(text: &str) -> String {
+    // Matches mode runs read-blocks last; undo that first.
+    let text = &common::expand(text);
     let mut out = String::new();
     let mut lines = text.split_inclusive('\n');
     while let Some(line) = lines.next() {
@@ -83,9 +97,14 @@ fn matches_two_files_all_eighteen_records_restore_independently() {
             assert_eq!(output.matches(path).count(), 1);
         }
         assert_eq!(output.matches("\n21-38:\n").count(), 2, "{output}");
+        // Read-blocks folds the counted bodies of each file into one marker
+        // (one line shorter at the end when the final LF is missing).
+        assert_eq!(output.matches("\n… ").count(), 2, "{output}");
+        assert!(output.contains("\n… 16 lines:     validate({22..37})?;\n"));
+        let expanded = common::expand(output);
         for number in 21..39 {
             let body = format!("\n    validate({number})?;");
-            assert_eq!(output.matches(&body).count(), 2);
+            assert_eq!(expanded.matches(&body).count(), 2);
         }
         assert_eq!(output.ends_with('\n'), trailing_newline);
         assert!(count_tokens(output).unwrap() < count_tokens(&input).unwrap());
@@ -142,9 +161,7 @@ fn matches_ansi_context_binary_ambiguous_truncated_and_short_pass_through() {
         "src/a.rs:2:body\rbroken\n",
     ] {
         for input in [invalid.to_owned(), format!("{prefix}{invalid}")] {
-            let output = compact(&input);
-            assert_eq!(output, input.as_bytes(), "{invalid:?}");
-            assert_eq!(output, input.as_bytes());
+            assert!(passed_through(&input), "{invalid:?}");
         }
     }
     for input in ["", "a:1:x", "a:1:x\n"] {
@@ -291,7 +308,7 @@ fn matches_ambiguous_context_headers_and_plain_text_pass_through() {
         // A context line for no matched path.
         format!("{hits}src/b.rs-7-    other();\n"),
     ] {
-        assert_eq!(compact(&input), input.as_bytes(), "{input}");
+        assert!(passed_through(&input), "{input}");
     }
 }
 

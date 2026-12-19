@@ -122,7 +122,8 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Pass => &[],
         Mode::Logs => &[&LogBit],
         Mode::Json => &[&JsonBit],
-        Mode::Matches => &[&matches::MatchesBit],
+        // Read-blocks folds counted bodies (`validate({22..37})`) inside a range.
+        Mode::Matches => &[&matches::MatchesBit, &read_blocks::ReadBlocksBit],
         // Read-blocks still folds counted runs in mixed output that paths passes through.
         Mode::Paths => &[&paths::PathsBit, &read_blocks::ReadBlocksBit],
         Mode::Diff => &[&diff::DiffBit],

@@ -43,7 +43,7 @@ def cases():
         f"    {i:4}\t    assert_eq!(normalize({i}), {i});\n" for i in range(104, 148)
     )
     yield Case("reads", "sed-numbered", excerpt, "@read",
-               facts(start="104", end="147", code="normalize(132), 132"))
+               facts(start="104", end="147", code="normalize(132), 132"), "read-blocks")
     for name in ("grep", "rg"):
         matches = "".join(
             f"{prefix}{file}.rs:{i}:    validate({i})?;\n"
@@ -57,7 +57,7 @@ def cases():
                facts(parent="panels", first="shortcut_00.rs", last="shortcut_39.rs"), "paths")
     names = [f"panel_{i:02}.rs" for i in range(32)]
     yield Case("paths", "ls", "\n".join(names)+"\n", "@ls",
-               facts(first=names[0], middle=names[16], last=names[-1]))
+               facts(first=names[0], middle=names[16], last=names[-1]), "paths")
     diff = (
         "diff --git a/src/panel.rs b/src/panel.rs\nindex 9ac712a..bf544b2 100644\n"
         "--- a/src/panel.rs\n+++ b/src/panel.rs\n"

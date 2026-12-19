@@ -192,26 +192,28 @@ class Scoring(unittest.TestCase):
             self.assertIn("shortcuts_38", compare.missing(case, short, case.status))
             shifted = good.replace("21-38:", "22-39:", 1)
             self.assertIn("shortcuts_29", compare.missing(case, shifted, case.status))
-            # A header that claims more bodies than its group has would decode
-            # the next file's group as its own lines.
+            # An output that does not decode to the input byte for byte gets
+            # no credit for anything inside a range header, in any file (#225).
             overlong = good.replace("21-38:", "21-56:", 1)
-            self.assertEqual(compare.missing(case, overlong, case.status),
-                             ["shortcuts_21", "shortcuts_29", "shortcuts_38"])
+            self.assertEqual(len(compare.missing(case, overlong, case.status)), 6)
             # A one-line range is not a header the encoder writes.
             single = (f"{p}shortcuts.rs\n21-37:\n{bodies(range(21, 38))}38-38:\n"
                       f"{bodies([38])}{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
-            self.assertEqual(compare.missing(case, single, case.status), ["shortcuts_38"])
+            self.assertEqual(len(compare.missing(case, single, case.status)), 6)
             # Only LF ends a body, and only ASCII digits make a header.
             for stray in ("\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028"):
                 split = good.replace("validate(30)?;\n", f"validate(30)?;{stray}", 1)
                 self.assertTrue(compare.missing(case, split, case.status), repr(stray))
             wide = good.replace("21-38:", "２１-３８:")
             self.assertEqual(len(compare.missing(case, wide, case.status)), 6)
-            # Per-line records after a range in the same group still count.
+            # Per-line records after a range in the same group still decode.
             mixed = (f"{p}shortcuts.rs\n21-23:\n{bodies(range(21, 24))}"
-                     + "".join(f"{n}:    validate({n})?;\n" for n in range(29, 39))
+                     + "".join(f"{n}:    validate({n})?;\n" for n in range(24, 39))
                      + f"{p}layout.rs\n21-38:\n{bodies(range(21, 39))}")
             self.assertEqual(compare.missing(case, mixed, case.status), [])
+            # A range over a group that lost lines 24-28 restores nothing.
+            gap = mixed.replace("".join(f"{n}:    validate({n})?;\n" for n in range(24, 29)), "")
+            self.assertEqual(len(compare.missing(case, gap, case.status)), 6)
 
     def test_numeric_suffix_is_not_the_count(self):
         for case in cases():
