@@ -8,8 +8,8 @@
 //! with a space is quoted, counted runs become `first p{a..b}s last`). The
 //! fixed `(use "git ...")` hints, blank lines and the `no changes added` /
 //! `nothing added` footers are dropped. Conflicts, renames, copies, short or
-//! `-z` formats, other locales, quotes or braces in paths, and any unknown
-//! line pass through.
+//! `-z` formats, `--column` layout, submodule `(new commits)` suffixes, other
+//! locales, quotes or braces in paths, and any unknown line pass through.
 
 use super::paths::{directory, push_names, push_token};
 use std::io::{self, Write};
@@ -90,7 +90,15 @@ fn entry<'a>(line: &'a str, section: &str) -> Option<(String, &'a str)> {
             &rest[word.len()..],
         )
     };
-    if path.is_empty() || path.starts_with(' ') || path.contains(['{', '}', '"', '\t']) {
+    // A submodule's `sm (new commits)` suffix looks like part of the path, and
+    // `--column` layout puts several untracked names on one line, sometimes
+    // one space apart.
+    if path.is_empty()
+        || path.starts_with(' ')
+        || path.ends_with(')')
+        || (section == "??" && path.contains(' '))
+        || path.contains(['{', '}', '"', '\t'])
+    {
         return None;
     }
     Some((code, path))
@@ -119,7 +127,7 @@ fn compact(text: &str) -> Option<String> {
             "Changes not staged for commit:" => section = Some(" _"),
             "Untracked files:" => section = Some("??"),
             "" => section = None,
-            _ if line.starts_with("  (") && line.ends_with(')') => {}
+            _ if line.starts_with("  (use \"git ") && line.ends_with(')') => {}
             _ if DROPPED.iter().any(|prefix| line.starts_with(prefix)) => {}
             _ if LITERAL.iter().any(|prefix| line.starts_with(prefix)) => out.push(line.to_owned()),
             _ => return None,

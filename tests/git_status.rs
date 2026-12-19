@@ -211,6 +211,14 @@ fn unsupported_status_shapes_pass_through() {
         format!(
             "On branch x\nChanges not staged for commit:\n\tmodified:   src/{{a}}.rs\n{entries}"
         ),
+        // submodule suffixes and --column layout
+        format!(
+            "On branch x\nChanges not staged for commit:\n{entries}\tmodified:   sm (new commits)\n"
+        ),
+        "On branch x\nUntracked files:\n\taa  bb  gen/new\n".to_owned(),
+        "On branch x\nUntracked files:\n\taa bb\n".to_owned(),
+        // a parenthesized line that is not a git hint
+        format!("On branch x\nChanges not staged for commit:\n  (note)\n{entries}"),
         // entries outside a section, CRLF, no final newline
         format!("On branch x\n{entries}"),
         format!("On branch x\r\nChanges not staged for commit:\r\n{entries}"),
