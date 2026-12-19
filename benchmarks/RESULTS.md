@@ -23,7 +23,7 @@ Measured with `python3 -B benchmarks/compare.py --runs 21` against rtk 1.4.0, wi
 
 The real-usage-weighted column waits for the research agent's weights issue. No weights are assumed here.
 
-Tessbit saves more than rtk in every category, both credited and raw. All of rtk's credited savings come from the three cases where it keeps every fact: cargo-test (417), git-diff and git-status (33 together).
+Tessbit saves more than rtk in every category, both credited and raw. All of rtk's credited savings come from the three cases where it keeps every fact and saves tokens: cargo-test (417), git-diff and git-status (33 together).
 
 | Category | Input | Credited T / R | Raw T / R | Kept T / R / possible | Tessbit leads |
 |---|---:|---:|---:|---:|---|
@@ -39,7 +39,7 @@ Tessbit saves more than rtk in every category, both credited and raw. All of rtk
 | control | 8 | 0 / 0 | 0 / 0 | 3 / 3 / 3 | exact, as required |
 | **Total** | **8,477** | **6,316 / 450** | **6,316 / 5,381** | **90 / 76 / 90** | |
 
-Every category except reads and control is p50-slower than rtk outside a git repo (for example python 12.37 / 5.18 ms). The slowdown comes from the fixed cost of summary modes, tracked in #234. The p50 criterion is set in an initialized git repo, where Tessbit is faster.
+Outside a git repo, every category except paths and control has a slower p50 than rtk (for example python 12.37 / 5.18 ms). The slowdown comes from the fixed cost of summary modes, tracked in #234. The p50 criterion is set in an initialized git repo, where Tessbit is faster.
 
 The sections below are the historical record, starting with the 18 December baseline.
 
@@ -147,7 +147,7 @@ The first review covered the README, Gateway notes, 77 earlier issue bodies, PR 
 | `68ed3f3` | 2026-12-19. Same 8,477 input. #195 git-status +201 (265 → 64 tokens out). #191 gh-list and #197 git-show +0, because no fixed case uses them. On real commands they save 498–796 per list (rtk drops rows and cuts titles) and 1,439–2,810 per `git show`. #153 and #154 are memory only. Local replay at the 2026-12-19T01:33:36Z cutoff: matches+paths+json+logs 11,665, git-status +0 (2 short calls) | 6,057 / 5,381 | 90/90 · 76/90 | 11.76 / 5.12 | 13.71 / 8.01 | 532 default, 5,502 with those modes |
 | `#215` | 2026-12-19, on develop `5428bd9` plus this change. Same 8,477 input. #215 search +128 (268 → 204 tokens out per case): consecutive line numbers within one file become one `21-38:` range header followed by the raw bodies. The grep/rg must-keep regex now also reads that header (body for line N is N−a lines below `a-b:`); `reference.json` signatures for grep and rg change with it, while the facts and rtk's misses stay the same. Local replay at the 2026-12-19T00:00:00Z cutoff, whole outputs through matches: grep 40,465 → 41,649 saved (1,206 calls), rg 691 → 696 (100 calls) | 6,195 / 5,381 | 90/90 · 76/90 | 12.08 / 5.36 | 13.73 / 7.78 | grep +1,184, rg +5 with matches |
 | `#211/#214` | 2026-12-19, on develop `93677c7` plus this change. Same 8,477 input. pytest +121 (188 → 67 tokens out): a single-frame failure block becomes `FAILED id`, `file:line > source` and its `E` lines up to pytest's `assert` introspection, and warnings become one `(N× file:line Kind, ...)` suffix on the totals line when the counts add up to the total. Python saves 779 vs rtk 771 with 7/7 kept. No other case changed. Local replay: +0 (no local pytest calls) | 6,316 / 5,381 | 90/90 · 76/90 | 13.1 / 6.28 | 24.11 / 11.18 | +0 |
-| `2d49085` | 2026-12-19. Same 8,477 input. Scoreboard rerun. Since `68ed3f3` (6,057 saved): #201, #203, #204, #213, #217, #223 and #228 merged. The 6,195 at `#215` covers search +128. #228 adds pytest +121. #223 is a range-check fix (+0). Credited 6,316 / 450, real-usage weighted pending. Initialized git repo p50 3.53 / 5.03 ms. See the scoreboard at the top | 6,316 / 5,381 | 90/90 · 76/90 | 11.54 / 5.07 | 13.26 / 7.37 | not rerun |
+| `2d49085` | 2026-12-19. Same 8,477 input. Scoreboard rerun. Since `68ed3f3` (6,057 saved), these benchmark-affecting PRs merged: #201, #203, #204 and #213 (+10 together, measured at `5428bd9`), #217 (search +128, 6,195 at `#215`), #223 (a range-check fix, +0) and #228 (pytest +121). The other merges in that span are hook, memory, CLI and docs changes. Credited 6,316 / 450, real-usage weighted pending. Initialized git repo p50 3.53 / 5.03 ms. See the scoreboard at the top | 6,316 / 5,381 | 90/90 · 76/90 | 11.54 / 5.07 | 13.26 / 7.37 | not rerun |
 
 Each row uses 21 samples per case. The first precedes the checklist correction. Subsequent runs use file-specific search checks and numeric boundaries. Starting with `a830748` the Vitest checks distinguish test totals from file totals. Through `f12238c` all 17 input hashes, output token counts and observed exits were unchanged. At `6120e7b` the inputs, exits and rtk counts still match `reference.json`, and Tessbit's output changed in the eight cases that now use those modes. Concurrent builds varied. These times include machine contention, so they cannot isolate the effect of a storage or reporting change.
 
