@@ -8,50 +8,23 @@ fn compact(input: &str) -> Vec<u8> {
     out
 }
 
-/// Space-separated tokens; `"..."` holds a token with spaces.
-fn tokens(mut line: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    while !line.is_empty() {
-        let (token, rest) = match line.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"').expect("unterminated quote"),
-            None => line.split_once(' ').unwrap_or((line, "")),
-        };
-        tokens.push(token);
-        line = rest.strip_prefix(' ').unwrap_or(rest);
-    }
-    tokens
-}
-
-/// A `{a..b}` token is a run of names, expanded like the read-blocks marker.
-fn names(token: &str) -> Vec<String> {
-    let Some((_, range)) = token.split_once('{') else {
-        return vec![token.to_string()];
-    };
-    let (a, b) = range.split_once('}').unwrap().0.split_once("..").unwrap();
-    let count = b.parse::<i64>().unwrap() - a.parse::<i64>().unwrap() + 1;
-    common::expand(&format!("… {count} lines: {token}\n"))
-        .lines()
-        .map(String::from)
-        .collect()
-}
-
 fn restore(encoded: &[u8]) -> Vec<u8> {
     // Paths mode runs read-blocks after path factoring; undo that first.
     let text = common::expand(std::str::from_utf8(encoded).unwrap());
     let (header, body) = text.split_once('\n').unwrap();
-    let root = tokens(header.strip_prefix("@paths/2").unwrap().trim_start())
+    let root = common::tokens(header.strip_prefix("@paths/2").unwrap().trim_start())
         .first()
         .map_or("", |root| *root);
     let mut paths = Vec::new();
     for line in body.lines() {
-        let tokens = tokens(line);
+        let tokens = common::tokens(line);
         let (directory, listed) = match tokens[0].ends_with('/') {
             true => (tokens[0], &tokens[1..]),
             false => ("", &tokens[..]),
         };
         assert!(!listed.is_empty());
         for token in listed {
-            for name in names(token) {
+            for name in common::names(token) {
                 paths.push(format!("{root}{directory}{name}"));
             }
         }

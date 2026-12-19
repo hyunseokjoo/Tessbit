@@ -66,11 +66,11 @@ fn path_parts(line: &str) -> Option<(&str, &str)> {
 }
 
 /// `dir/` of a path, or `""` at the root.
-fn directory(path: &str) -> &str {
+pub(super) fn directory(path: &str) -> &str {
     &path[..path.rfind('/').map_or(0, |slash| slash + 1)]
 }
 
-fn push_token(line: &mut String, token: &str) {
+pub(super) fn push_token(line: &mut String, token: &str) {
     if !line.is_empty() {
         line.push(' ');
     }
@@ -105,7 +105,7 @@ fn render(value: u64, first: &str) -> String {
 
 /// Names in order; five or more that count up by one in their last digit
 /// group become `first prefix{a..b}suffix last`.
-fn push_names(line: &mut String, names: &[&str]) {
+pub(super) fn push_names(line: &mut String, names: &[&str]) {
     let mut start = 0;
     while start < names.len() {
         let mut end = start + 1;
