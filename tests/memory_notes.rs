@@ -150,8 +150,14 @@ fn directory_without_a_memory_space_stores_nothing() {
     block_on(async {
         ws.init().await.unwrap();
         assert!(ws.add_note("orphan").await.is_err());
+        assert!(ws.switch_space("side").await.is_err());
         let mut conn = home.connect().await;
         assert_eq!(count(&mut conn).await, 0);
+        let spaces: i64 = query_scalar("SELECT count(*) FROM memory_space")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(spaces, 0);
         conn.close().await.unwrap();
     });
 }

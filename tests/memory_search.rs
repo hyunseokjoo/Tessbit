@@ -273,3 +273,45 @@ fn deleted_and_edited_notes_leave_the_index() {
     assert!(home.search("main", "draft").is_empty());
     assert_eq!(home.search("main", "final"), [edited]);
 }
+
+#[test]
+fn cli_switch_separates_notes_and_returns_to_them() {
+    let home = Home::new();
+    let run = |args: &[&str], stdin: &str| {
+        let out = home.tessbit("main", args, stdin);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        run(&["memory", "switch", "task-a"], ""),
+        "Memory space: task-a\n"
+    );
+    let id = run(&["memory", "add"], "task A decided to keep FTS5");
+    run(&["memory", "switch", "task-b"], "");
+    assert_eq!(run(&["memory", "search", "FTS5"], ""), "");
+    run(&["memory", "switch", "task-a"], "");
+    assert!(run(&["memory", "search", "FTS5"], "").starts_with(&format!("{}\t", id.trim())));
+}
+
+#[test]
+fn switch_is_per_worktree_keeps_notes_and_rejects_bad_names() {
+    let home = Home::new();
+    let main = home.workspace("main");
+    let before = home.add("main", "default space note");
+    for bad in ["", "  ", "a/b", "a\\b", "line\nbreak"] {
+        assert!(block_on(main.switch_space(bad)).is_err(), "{bad:?}");
+    }
+    // Failed switches left the default selection in place.
+    assert_eq!(home.search("main", "note"), [before]);
+
+    block_on(main.switch_space("side")).unwrap();
+    assert!(home.search("main", "note").is_empty());
+    // The linked worktree of the same project still sees its own (default) space.
+    assert_eq!(home.search("linked", "note"), [before]);
+
+    let side = home.add("main", "side note");
+    block_on(main.switch_space("side")).unwrap();
+    assert_eq!(home.search("main", "note"), [side]);
+    block_on(main.switch_space("default")).unwrap();
+    assert_eq!(home.search("main", "note"), [before]);
+}

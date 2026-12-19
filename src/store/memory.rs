@@ -1,6 +1,8 @@
 use super::Workspace;
 use crate::Result;
-use sqlx_core::{query_as::query_as, query_scalar::query_scalar};
+use sqlx_core::{
+    connection::Connection, query::query, query_as::query_as, query_scalar::query_scalar,
+};
 use sqlx_sqlite::SqliteConnection;
 
 impl Workspace {
@@ -113,6 +115,48 @@ fn excerpt(marked: &str) -> String {
         text.push('…');
     }
     text
+}
+
+impl Workspace {
+    /// Selects `name` as this worktree's memory space, creating it empty the
+    /// first time. Other worktrees keep their own selection; reselecting a
+    /// space keeps its notes. An invalid name changes nothing.
+    pub async fn switch_space(&self, name: &str) -> Result<()> {
+        if name.trim().is_empty()
+            || name
+                .chars()
+                .any(|c| matches!(c, '/' | '\\') || c.is_control())
+        {
+            return Err("memory space name must be non-empty without path separators".into());
+        }
+        let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        query(
+            "INSERT INTO memory_space(project_id, name)
+             SELECT project_id, ? FROM scope_memory_space WHERE scope_id = ?
+             ON CONFLICT(project_id, name) DO NOTHING",
+        )
+        .bind(name)
+        .bind(self.scope_id())
+        .execute(&mut *tx)
+        .await?;
+        let switched = query(
+            "UPDATE scope_memory_space SET space_id = (
+                 SELECT id FROM memory_space
+                 WHERE project_id = scope_memory_space.project_id AND name = ?)
+             WHERE scope_id = ?",
+        )
+        .bind(name)
+        .bind(self.scope_id())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if switched == 0 {
+            return Err("no memory space is selected here; run tessbit init in a project".into());
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
