@@ -67,8 +67,20 @@ impl Drop for Sandbox {
     }
 }
 
-fn ours() -> (Value, String) {
+fn exe() -> String {
     let exe = env!("CARGO_BIN_EXE_tessbit");
+    if exe
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_./+-@%:,".contains(c))
+    {
+        exe.to_owned()
+    } else {
+        format!("'{}'", exe.replace('\'', r"'\''"))
+    }
+}
+
+fn ours() -> (Value, String) {
+    let exe = exe();
     (
         json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{exe} hook claude")}]}),
         format!("Bash({exe} filter:*)"),
@@ -217,7 +229,7 @@ fn detach_removes_exactly_what_was_registered() {
 fn store_registers_the_stored_summary_hook_and_its_allow_rules() {
     let sandbox = Sandbox::new("2.1.352");
     sandbox.ok(&["init", "--agent", "claude", "--store"]);
-    let exe = env!("CARGO_BIN_EXE_tessbit");
+    let exe = exe();
     let settings = sandbox.json();
     let hook = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{exe} hook claude --store")}]});
     assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
