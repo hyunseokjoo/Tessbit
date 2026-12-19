@@ -165,7 +165,6 @@ fn cli_authentication_keeps_responses_logs_and_existing_database_free_of_secrets
         assert_eq!(running.error(), "");
         assert_eq!(fs::read(&database).unwrap(), before);
     }
-    // Scan every temporary artifact, including DB sidecars and CLI diagnostics.
     fn assert_clean(path: &std::path::Path) {
         for entry in fs::read_dir(path).unwrap() {
             let path = entry.unwrap().path();

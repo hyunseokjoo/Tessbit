@@ -1,7 +1,3 @@
-//! `tessbit gateway`: a foreground loopback listener that forwards each
-//! authenticated request to one configured model provider and records how it
-//! ended. `connection` serves one client; `provider` builds the upstream
-//! request; `transport` sends it; `sse` watches the reply for the first text.
 use std::{
     io::Write,
     net::{SocketAddr, TcpListener},
@@ -17,7 +13,7 @@ mod provider;
 mod sse;
 #[path = "gateway/transport.rs"]
 mod transport;
-#[allow(unused_imports)] // Read by tests/gateway only.
+#[allow(unused_imports)]
 pub(crate) use connection::INVALID_CHUNK;
 pub(crate) use connection::{ProviderResponse, serve_connection};
 pub(crate) use provider::{ModelProvider, ProviderError, ProviderRequest};
@@ -36,7 +32,6 @@ pub fn run(address: SocketAddr, workspace: Option<Workspace>, out: &mut impl Wri
     writeln!(out, "Gateway listening on {}", listener.local_addr()?)?;
     out.flush()?;
     let origin = Instant::now();
-    // Local request ids stay unique across Gateway restarts in one scope.
     let session = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -55,8 +50,6 @@ pub fn run(address: SocketAddr, workspace: Option<Workspace>, out: &mut impl Wri
                     .send_once(|prepared| transport.exchange(prepared))
             },
         );
-        // The response is complete before recording, so a failure here cannot
-        // change it. Statistics are best effort and never stop the listener.
         drop(connection);
         if let (Some(finished), Some(workspace)) = (finished, &workspace) {
             let id = format!("{}-{session:x}-{number}", std::process::id());
@@ -82,7 +75,6 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// How a request that reached the provider ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Relay {
     Completed,
@@ -100,9 +92,6 @@ impl Relay {
     }
 }
 
-/// One provider request: how it ended, the upstream status if a response head
-/// arrived, and the times from the authenticated request to the end and to the
-/// first output text (None when no text arrived).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Finished {
     pub(crate) relay: Relay,

@@ -1,5 +1,3 @@
-//! One client connection: the local authentication gate (`authenticate`), then
-//! the provider call and the chunked relay of its response back to the client.
 use super::{Finished, MAX_BODY, ProviderError, Relay, sse};
 use std::{
     io::{Read, Write},
@@ -13,28 +11,22 @@ const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nUnauthorized\n";
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n";
-// Not a hexadecimal chunk size: marks a relayed body as failed mid-stream.
 pub(crate) const INVALID_CHUNK: &[u8] = b"!\r\n";
 const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Gateway\n";
 
-// The handler receives only a complete, authenticated request, without the local
-// credential. All socket requests enter through this gate. Returns None when no
-// provider request was made. `clock` is monotonic; only differences are used.
 pub(crate) fn serve_connection(
     connection: &mut TcpStream,
     token: Option<&str>,
     clock: &dyn Fn() -> Duration,
     handler: &mut impl FnMut(&[u8]) -> std::result::Result<ProviderResponse, ProviderError>,
 ) -> Option<Finished> {
-    // Request failures never escape into diagnostics or stop the listener.
     if connection
         .set_read_timeout(Some(Duration::from_secs(2)))
         .is_err()
         || connection
             .set_write_timeout(Some(Duration::from_secs(2)))
             .is_err()
-        // Each relayed chunk must leave immediately, not wait for a delayed ACK.
         || connection.set_nodelay(true).is_err()
     {
         return None;
@@ -88,19 +80,6 @@ impl std::fmt::Debug for ProviderResponse {
 }
 
 impl ProviderResponse {
-    // Send the status first, then each upstream read as one HTTP chunk as soon
-    // as it arrives. Read boundaries are not SSE event boundaries; the bytes are
-    // never parsed, joined or split here.
-    //
-    // An upstream failure after the status line can only close the connection;
-    // the missing final chunk marks the response incomplete. When the client is
-    // gone, returning drops the upstream body, which closes that connection and
-    // stops the provider stream. Neither case is retried.
-    // ponytail: a disconnect is noticed on the next write, so an upstream that is
-    // silent stays open until it sends a byte (providers ping every few seconds).
-    // Watching the client socket while reading needs an async transport.
-    //
-    // Also returns the clock time at which the first output text arrived.
     fn relay(
         mut self,
         connection: &mut impl Write,
@@ -110,7 +89,6 @@ impl ProviderResponse {
             Ok(()) => (Relay::Completed, None),
             Err(_) => (Relay::ClientGone, None),
         };
-        // RFC 9110 forbids a body on 204. A 304 never reaches relay.
         if self.status == 204 {
             return gone(
                 connection.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
@@ -132,18 +110,13 @@ impl ProviderResponse {
                 Ok(length) => length,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => {
-                    // With Connection: close, Node's fetch (undici) accepts a
-                    // chunked body cut at a chunk boundary as complete. An
-                    // invalid chunk-size line makes every client report an error.
                     let _ = connection.write_all(INVALID_CHUNK);
                     return (Relay::UpstreamFailed, first_text);
                 }
             };
-            // Arrival time, before the chunk is written to the client.
             if watch.feed(&buffer[..length]) {
                 first_text = Some(clock());
             }
-            // A zero-length read writes the terminating chunk.
             chunk.clear();
             let _ = write!(chunk, "{length:x}\r\n");
             chunk.extend_from_slice(&buffer[..length]);

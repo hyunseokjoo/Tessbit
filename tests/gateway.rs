@@ -43,8 +43,6 @@ impl Project {
             fn signal(number: i32, handler: usize) -> usize;
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
-        // SAFETY: signal is async-signal-safe; this changes only the forked child's
-        // SIGINT disposition before exec (0 = SIG_DFL, 1 = SIG_IGN on Unix).
         unsafe {
             command.pre_exec(move || {
                 if signal(2, disposition) == usize::MAX {
@@ -206,7 +204,6 @@ fn assert_no_connection(listener: &TcpListener) {
     );
 }
 
-// Authentication-only tests share the production gate with a synthetic handler.
 fn serve_authenticated_connection(
     connection: &mut TcpStream,
     token: Option<&str>,
@@ -221,9 +218,6 @@ fn serve_authenticated_connection(
     });
 }
 
-// This adapter consumes only Gateway's constructed destination and wire bytes.
-// It performs one raw exchange and returns the actual status, including 3xx.
-// Routing, credentials and redirect policy are all owned by src/gateway/provider.rs.
 fn loopback_exchange(
     prepared: &gateway::ProviderRequest<'_>,
 ) -> Result<gateway::ProviderResponse, ()> {
@@ -275,8 +269,6 @@ fn receive_mock_request(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
             Err(error) => panic!("mock accept failed: {error}"),
         }
     };
-    // Accepted sockets can inherit O_NONBLOCK on macOS. Only accept uses polling;
-    // the bounded request reader must use blocking I/O with its timeout.
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -323,7 +315,6 @@ fn exchange(address: SocketAddr, request: &[u8]) -> String {
         match connection.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => response.extend_from_slice(&buffer[..n]),
-            // Closing with unread rejected input can reset TCP after the response.
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
             Err(e) => panic!("response read failed: {e}"),
         }

@@ -107,7 +107,7 @@ fn gateway_rejects_actual_redirect_statuses_without_contacting_location() {
         }
         assert_no_connection(&selected);
     });
-    let local_request = request("", "{}"); // Already-authenticated handler input.
+    let local_request = request("", "{}");
     for status in statuses {
         let result = provider
             .prepare(local_request.as_bytes())
@@ -322,7 +322,6 @@ fn cli_provider_configuration_is_validated_before_listening_without_secret_outpu
             );
         }
     }
-    // A configured provider now receives exactly one request from the CLI.
     let mock = thread::spawn(move || {
         let (mut stream, _) = receive_mock_request(&selected);
         stream

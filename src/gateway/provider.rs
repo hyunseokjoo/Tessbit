@@ -1,9 +1,5 @@
-//! The configured model provider: endpoint validation, and the one request
-//! built from an authenticated local request.
 use super::{MAX_BODY, ProviderResponse};
 
-// These types intentionally have no Debug implementation: even a configured
-// endpoint's path can contain a secret. Errors never retain untrusted values.
 pub(crate) struct ModelProvider {
     pub(super) authority: String,
     pub(super) target: String,
@@ -55,7 +51,6 @@ impl ModelProvider {
         credential: &str,
     ) -> std::result::Result<Self, ProviderError> {
         let invalid = ProviderError::Configuration;
-        // RFC 6750 b64token, with padding only at the end. Never trim secrets.
         let unpadded = credential.trim_end_matches('=');
         if unpadded.is_empty()
             || credential.len() > 4096
@@ -79,9 +74,6 @@ impl ModelProvider {
             Some(index) => (&rest[..index], &rest[index..]),
             None => (rest, "/"),
         };
-        // Accept a deliberately narrow endpoint grammar, not a general URL.
-        // In particular, userinfo, queries, fragments and encoded hosts cannot
-        // be interpreted differently by a later HTTP transport.
         let (host, port) = if authority.starts_with('[') {
             let end = authority.find(']').ok_or(invalid)?;
             authority[1..end]
@@ -129,7 +121,6 @@ impl ModelProvider {
                 return Err(invalid);
             }
         }
-        // Require URI path characters and well-formed percent escapes.
         let mut path = target.bytes();
         while let Some(byte) = path.next() {
             if !(byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:/%".contains(&byte)) {
@@ -150,8 +141,6 @@ impl ModelProvider {
         })
     }
 
-    // Called only after the local authentication gate. No local request header,
-    // path, method or JSON field participates in routing or authentication.
     pub(crate) fn prepare(
         &self,
         authenticated: &[u8],
@@ -193,7 +182,6 @@ impl ProviderRequest<'_> {
         (&self.provider.authority, self.provider.tls, &self.bytes)
     }
 
-    // Only this prepared value reaches transport; no local headers or routing.
     pub(crate) fn send_once(
         self,
         exchange: impl FnOnce(&Self) -> std::result::Result<ProviderResponse, ()>,
@@ -209,8 +197,6 @@ impl ProviderRequest<'_> {
     }
 }
 
-// Inspect only the streaming switch and retain the original JSON bytes. Reject
-// duplicate or non-boolean stream keys rather than letting provider parsers disagree.
 fn validate_stream_flag(body: &[u8]) -> std::result::Result<(), ProviderError> {
     use serde::de::{self, IgnoredAny, MapAccess, Visitor};
     struct StreamFlag;
