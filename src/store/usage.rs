@@ -10,10 +10,12 @@ impl Workspace {
         let mut conn = self.existing().await?.ok_or("run tessbit init first")?;
         let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         let duplicate: bool = query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM usage WHERE scope_id = ? AND response_id = ?)",
+            "SELECT EXISTS(SELECT 1 FROM usage u LEFT JOIN scope_project p ON p.scope_id = u.scope_id
+             WHERE u.response_id = ? AND (u.scope_id = ? OR p.project_id = ?))",
         )
-        .bind(self.scope_id())
         .bind(&response.id)
+        .bind(self.scope_id())
+        .bind(self.verified_project())
         .fetch_one(&mut *tx)
         .await?;
         if duplicate {

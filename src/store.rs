@@ -135,14 +135,10 @@ impl Workspace {
         for sql in &MIGRATIONS[current..] {
             raw_sql(*sql).execute(&mut *tx).await?;
         }
-        query(
-            "INSERT INTO scope(id, initialized) VALUES (?, ?)
-             ON CONFLICT(id) DO UPDATE SET initialized = max(initialized, excluded.initialized)",
-        )
-        .bind(self.scope_id())
-        .bind(initialize)
-        .execute(&mut *tx)
-        .await?;
+        query("INSERT INTO scope(id, initialized) VALUES (?, 0) ON CONFLICT(id) DO NOTHING")
+            .bind(self.scope_id())
+            .execute(&mut *tx)
+            .await?;
         let (project, verified) = self.project();
         if *verified {
             query("INSERT INTO project(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
@@ -151,7 +147,8 @@ impl Workspace {
                 .await?;
             query(
                 "INSERT INTO scope_project(scope_id, project_id) VALUES (?, ?)
-                 ON CONFLICT(scope_id) DO NOTHING",
+                 ON CONFLICT(scope_id) DO UPDATE SET project_id = excluded.project_id
+                 WHERE NOT (SELECT initialized FROM scope WHERE id = excluded.scope_id)",
             )
             .bind(self.scope_id())
             .bind(project)
@@ -165,6 +162,12 @@ impl Workspace {
             if &stored != project {
                 return Err("scope already belongs to another project".into());
             }
+        }
+        if initialize {
+            query("UPDATE scope SET initialized = 1 WHERE id = ?")
+                .bind(self.scope_id())
+                .execute(&mut *tx)
+                .await?;
         }
         if *verified && initialize {
             query(

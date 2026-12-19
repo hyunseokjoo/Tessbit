@@ -7,13 +7,19 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 struct Sandbox(PathBuf);
 
 impl Sandbox {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("tessbit-hook-uninit-{}", std::process::id()));
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tessbit-hook-uninit-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&root);
         for dir in ["home", "bin", "a", "b", "plain"] {
             fs::create_dir_all(root.join(dir)).unwrap();
@@ -236,4 +242,40 @@ fn reduced_hook_calls_are_recorded_for_uninitialized_scopes_and_linked_worktrees
         b"",
     );
     assert_eq!(sandbox.calls("a"), a_calls);
+}
+
+#[test]
+fn a_hook_recorded_directory_can_be_initialized_after_git_init() {
+    let sandbox = Sandbox::new();
+    sandbox.tessbit("a", &["init", "--agent", "claude"], b"");
+    let repeated = "npm WARN deprecated x\n".repeat(40);
+    assert!(!sandbox.post("plain", &repeated).is_empty());
+    sandbox.tessbit(
+        "plain",
+        &["filter", "--mode", "logs", "--pipeline"],
+        repeated.as_bytes(),
+    );
+    assert_eq!(sandbox.calls("plain"), 2);
+    sandbox.run("plain", "git", &["init", "--quiet"], b"");
+    sandbox.tessbit("plain", &["init"], b"");
+    let status = String::from_utf8(sandbox.tessbit("plain", &["status"], b"")).unwrap();
+    assert!(status.contains("Initialized: true"), "{status}");
+    sandbox.tessbit("plain", &["memory", "add"], b"note");
+    assert_eq!(sandbox.calls("plain"), 2);
+}
+
+#[test]
+fn the_same_response_imported_in_two_worktrees_counts_once() {
+    let sandbox = Sandbox::new();
+    let response = br#"{"id":"resp1","usage":{"input_tokens":10,"output_tokens":1}}"#;
+    for (dir, expected) in [("a", "Imported\n"), ("linked", "Already imported\n")] {
+        sandbox.tessbit(dir, &["init"], b"");
+        let out = sandbox.tessbit(dir, &["usage", "import"], response);
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
+    }
+    let usage = &sandbox.stats("a", &[])["usage"][0];
+    assert_eq!(
+        (usage["responses"].clone(), usage["input_tokens"].clone()),
+        (1.into(), 10.into())
+    );
 }
