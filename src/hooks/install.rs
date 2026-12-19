@@ -54,19 +54,27 @@ impl Agent {
         }
     }
 
-    fn entries(self, exe: &Path) -> Result<Vec<(usize, Value)>> {
+    fn entries(self, exe: &Path, store: bool) -> Result<Vec<(usize, Value)>> {
         let exe = super::shared::shell_path(exe).ok_or("tessbit path is not UTF-8")?;
+        let flag = if store { " --store" } else { "" };
         let hook = json!({
             "matcher": "Bash",
-            "hooks": [{"type": "command", "command": format!("{exe} hook {}", self.name())}]
+            "hooks": [{"type": "command", "command": format!("{exe} hook {}{flag}", self.name())}]
         });
         Ok(match self {
-            Self::Claude => vec![
-                (0, hook.clone()),
-                (1, hook),
-                (2, json!("Bash(set -o pipefail)")),
-                (2, json!(format!("Bash({exe} filter:*)"))),
-            ],
+            Self::Claude => {
+                let mut entries = vec![
+                    (0, hook.clone()),
+                    (1, hook),
+                    (2, json!("Bash(set -o pipefail)")),
+                    (2, json!(format!("Bash({exe} filter:*)"))),
+                ];
+                if store {
+                    entries.push((2, json!(format!("Bash({exe} summarize --store:*)"))));
+                    entries.push((2, json!("Bash(tessbit recall:*)")));
+                }
+                entries
+            }
             Self::Codex => vec![(0, hook)],
         })
     }
@@ -365,13 +373,13 @@ pub enum Registered {
     Already(PathBuf),
 }
 
-pub fn register(agent: Agent, home: &Path, exe: &Path) -> Result<Registered> {
+pub fn register(agent: Agent, home: &Path, exe: &Path, store: bool) -> Result<Registered> {
     let sections = agent.sections();
     let path = agent.settings_path(home)?;
     let mut root = read_settings(&path)?;
     let record = agent.record_path(home);
     let mut recorded = read_record(&record)?;
-    let current = agent.entries(exe)?;
+    let current = agent.entries(exe, store)?;
     let stale = |(file, section, entry): &(PathBuf, usize, Value)| {
         canonical(file) == path && !current.iter().any(|(s, e)| s == section && e == entry)
     };

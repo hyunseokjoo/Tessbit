@@ -6,7 +6,7 @@ use tessbit::Mode;
 pub enum Command {
     Version,
     Init,
-    InitAgent(Agent),
+    InitAgent(Agent, bool),
     DetachAgent(Agent),
     Status,
     ImportUsage,
@@ -27,9 +27,14 @@ pub enum Command {
     },
     MemoryAdd,
     Recall(String),
-    Run(OsString, Vec<OsString>),
-    HookClaude,
-    HookCodex,
+    Run {
+        program: OsString,
+        args: Vec<OsString>,
+        store: bool,
+    },
+    Forget(String),
+    HookClaude(bool),
+    HookCodex(bool),
     Bit {
         name: String,
         enabled: bool,
@@ -41,6 +46,14 @@ pub enum Command {
     MemoryPreview,
 }
 
+fn store_flag(flags: &[OsString]) -> Result<bool, ()> {
+    match flags {
+        [] => Ok(false),
+        [flag] if flag == "--store" => Ok(true),
+        _ => Err(()),
+    }
+}
+
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
     let args = args.collect::<Vec<_>>();
     match args.as_slice() {
@@ -48,7 +61,12 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
             Ok(Command::Summarize(kind, file.clone()))
         }
-        [cmd, kind, store, rest @ ..] if cmd == "summarize" && store == "--store" => {
+        [cmd, kind, store, rest @ ..]
+            if cmd == "summarize" && store == "--store" && kind != "--store" =>
+        {
+            parse([cmd, store, kind].into_iter().chain(rest).cloned())
+        }
+        [cmd, store, kind, rest @ ..] if cmd == "summarize" && store == "--store" => {
             let kind = summarize::Kind::parse(kind.to_str().ok_or(())?).ok_or(())?;
             let pipeline = match rest {
                 [] => false,
@@ -86,12 +104,25 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         }
         [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
         [arg, sub] if arg == "memory" && sub == "add" => Ok(Command::MemoryAdd),
-        [arg, agent] if arg == "hook" && agent == "claude" => Ok(Command::HookClaude),
-        [arg, agent] if arg == "hook" && agent == "codex" => Ok(Command::HookCodex),
-        [arg, sep, program, args @ ..] if arg == "run" && sep == "--" => {
-            Ok(Command::Run(program.clone(), args.to_vec()))
+        [arg, agent, flags @ ..] if arg == "hook" => {
+            let store = store_flag(flags)?;
+            match agent.to_str() {
+                Some("claude") => Ok(Command::HookClaude(store)),
+                Some("codex") => Ok(Command::HookCodex(store)),
+                _ => Err(()),
+            }
+        }
+        [arg, flags @ ..] if arg == "run" => {
+            let at = flags.iter().position(|f| f == "--").ok_or(())?;
+            let (program, args) = flags[at + 1..].split_first().ok_or(())?;
+            Ok(Command::Run {
+                program: program.clone(),
+                args: args.to_vec(),
+                store: store_flag(&flags[..at])?,
+            })
         }
         [arg, id] if arg == "recall" => Ok(Command::Recall(id.to_str().ok_or(())?.to_owned())),
+        [arg, id] if arg == "forget" => Ok(Command::Forget(id.to_str().ok_or(())?.to_owned())),
         [arg, sub, id] if arg == "memory" && sub == "pin" => Ok(Command::MemoryPin(
             id.to_str().ok_or(())?.parse().map_err(|_| ())?,
         )),
@@ -104,9 +135,12 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::MemorySearch(query.to_str().ok_or(())?.to_owned()))
         }
         [arg] if arg == "init" => Ok(Command::Init),
-        [arg, flag, agent] if arg == "init" && flag == "--agent" => Ok(Command::InitAgent(
-            Agent::parse(agent.to_str().ok_or(())?).ok_or(())?,
-        )),
+        [arg, flag, agent, flags @ ..] if arg == "init" && flag == "--agent" => {
+            Ok(Command::InitAgent(
+                Agent::parse(agent.to_str().ok_or(())?).ok_or(())?,
+                store_flag(flags)?,
+            ))
+        }
         [arg, flag, agent] if arg == "detach" && flag == "--agent" => Ok(Command::DetachAgent(
             Agent::parse(agent.to_str().ok_or(())?).ok_or(())?,
         )),

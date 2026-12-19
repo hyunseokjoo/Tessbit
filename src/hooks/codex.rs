@@ -8,7 +8,7 @@ use std::{
     io::{Read, Write},
 };
 
-fn wrap(bytes: &[u8], stem: &str, login_shell: Option<&str>) -> Option<Vec<u8>> {
+fn wrap(bytes: &[u8], stem: &str, store: bool, login_shell: Option<&str>) -> Option<Vec<u8>> {
     if !matches!(login_shell, Some("bash" | "zsh")) || stem.contains('\'') {
         return None;
     }
@@ -19,7 +19,12 @@ fn wrap(bytes: &[u8], stem: &str, login_shell: Option<&str>) -> Option<Vec<u8>> 
         return None;
     }
     let mut input: Object = event.field("tool_input")?;
-    let command = segments::rewrite(input.field::<String>("command")?.trim(), stem, Agent::Codex)?;
+    let command = segments::rewrite(
+        input.field::<String>("command")?.trim(),
+        stem,
+        Agent::Codex,
+        store,
+    )?;
     input.0.insert(
         "command".into(),
         serde_json::value::to_raw_value(&command).ok()?,
@@ -63,14 +68,14 @@ fn login_shell() -> Option<String> {
     None
 }
 
-pub fn run(input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
+pub fn run(store: bool, input: impl Read, mut output: impl Write) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());
     };
-    let Some(stem) = segments::filter_stem(&env::current_exe()?) else {
+    let Some(stem) = segments::stem(&env::current_exe()?) else {
         return Ok(());
     };
-    if let Some(json) = wrap(&bytes, &stem, login_shell().as_deref()) {
+    if let Some(json) = wrap(&bytes, &stem, store, login_shell().as_deref()) {
         output.write_all(&json)?;
         output.flush()?;
     }
@@ -82,7 +87,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    const STEM: &str = " | /opt/tessbit filter --mode ";
+    const STEM: &str = " | /opt/tessbit ";
     const SUFFIX: &str = " | /opt/tessbit filter --mode logs --pipeline";
 
     fn pre(command: &str) -> Value {
@@ -95,7 +100,7 @@ mod tests {
     }
 
     fn wrapped(event: &Value, shell: Option<&str>) -> Option<Value> {
-        wrap(&serde_json::to_vec(event).unwrap(), STEM, shell)
+        wrap(&serde_json::to_vec(event).unwrap(), STEM, false, shell)
             .map(|json| serde_json::from_slice(&json).unwrap())
     }
 
@@ -123,7 +128,9 @@ mod tests {
                 Some("zsh")
             )
             .unwrap()["hookSpecificOutput"]["updatedInput"]["command"],
-            format!("cd /w && git status && rg -n x src | head -20{STEM}matches --pipeline")
+            format!(
+                "cd /w && git status && rg -n x src | head -20{STEM}filter --mode matches --pipeline"
+            )
         );
     }
 
@@ -166,7 +173,8 @@ mod tests {
         }
         let quoted = wrap(
             &serde_json::to_vec(&pre("cargo test")).unwrap(),
-            " | '/a b/tessbit' filter --mode ",
+            " | '/a b/tessbit' ",
+            false,
             Some("zsh"),
         );
         assert!(quoted.is_none());
