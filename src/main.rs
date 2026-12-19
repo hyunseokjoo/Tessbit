@@ -94,7 +94,7 @@ fn run(command: Command) -> Result<u8> {
         Command::Summarize(kind, file) => {
             summarize::run(kind, &file, io::stdin().lock(), &mut out)?;
         }
-        Command::Gateway(address) => gateway::run(address, &mut out)?,
+        Command::Gateway(address) => gateway::run(address, workspace().ok(), &mut out)?,
         Command::Version => writeln!(out, "{}", cli::version(env!("CARGO_PKG_VERSION")))?,
         Command::Bit { name, enabled } => block_on(workspace()?.set_bit_enabled(&name, enabled))?,
         Command::Filter { mode, store } => {

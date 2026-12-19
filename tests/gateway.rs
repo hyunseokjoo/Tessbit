@@ -450,7 +450,7 @@ fn serve_authenticated_connection(
     token: Option<&str>,
     handler: &mut impl FnMut(&[u8]),
 ) {
-    gateway::serve_connection(connection, token, &mut |request| {
+    gateway::serve_connection(connection, token, &|| Duration::ZERO, &mut |request| {
         handler(request);
         Ok(gateway::ProviderResponse {
             status: 204,

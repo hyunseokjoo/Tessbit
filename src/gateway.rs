@@ -1,9 +1,9 @@
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
-use tessbit::Result;
+use tessbit::{Result, Workspace};
 
 #[path = "gateway/transport.rs"]
 mod transport;
@@ -21,7 +21,7 @@ pub(crate) const INVALID_CHUNK: &[u8] = b"!\r\n";
 const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Gateway\n";
 
-pub fn run(address: SocketAddr, out: &mut impl Write) -> Result<()> {
+pub fn run(address: SocketAddr, workspace: Option<Workspace>, out: &mut impl Write) -> Result<()> {
     if !address.ip().is_loopback() {
         return Err("Gateway listen address must be loopback".into());
     }
@@ -31,17 +31,46 @@ pub fn run(address: SocketAddr, out: &mut impl Write) -> Result<()> {
     let listener = TcpListener::bind(address)?;
     writeln!(out, "Gateway listening on {}", listener.local_addr()?)?;
     out.flush()?;
-    for connection in listener.incoming() {
+    let origin = Instant::now();
+    // Local request ids stay unique across Gateway restarts in one scope.
+    let session = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for (number, connection) in listener.incoming().enumerate() {
         let mut connection = connection?;
-        serve_connection(&mut connection, token.as_deref(), &mut |request| {
-            provider
-                .as_ref()
-                .ok_or(ProviderError::Configuration)?
-                .prepare(request)?
-                .send_once(|prepared| transport.exchange(prepared))
-        });
+        let finished = serve_connection(
+            &mut connection,
+            token.as_deref(),
+            &|| origin.elapsed(),
+            &mut |request| {
+                provider
+                    .as_ref()
+                    .ok_or(ProviderError::Configuration)?
+                    .prepare(request)?
+                    .send_once(|prepared| transport.exchange(prepared))
+            },
+        );
+        // The response is complete before recording, so a failure here cannot
+        // change it. Statistics are best effort and never stop the listener.
+        drop(connection);
+        if let (Some(finished), Some(workspace)) = (finished, &workspace) {
+            let id = format!("{}-{session:x}-{number}", std::process::id());
+            if let Err(err) = record(workspace, &id, finished) {
+                eprintln!("tessbit: statistics unavailable: {err}");
+            }
+        }
     }
     Ok(())
+}
+
+pub(crate) fn record(workspace: &Workspace, id: &str, finished: Finished) -> Result<bool> {
+    futures_executor::block_on(workspace.record_gateway_request(
+        id,
+        finished.relay.label(),
+        finished.status,
+        u64::try_from(finished.total.as_millis()).unwrap_or(u64::MAX),
+    ))
 }
 
 /// How a request that reached the provider ended.
@@ -52,14 +81,34 @@ pub(crate) enum Relay {
     ClientGone,
 }
 
+impl Relay {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::UpstreamFailed => "upstream_failed",
+            Self::ClientGone => "client_gone",
+        }
+    }
+}
+
+/// One provider request: how it ended, the upstream status if a response head
+/// arrived, and the time from the authenticated request to the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Finished {
+    pub(crate) relay: Relay,
+    pub(crate) status: Option<u16>,
+    pub(crate) total: Duration,
+}
+
 // The handler receives only a complete, authenticated request, without the local
 // credential. All socket requests enter through this gate. Returns None when no
-// provider request was made.
+// provider request was made. `clock` is monotonic; only differences are used.
 pub(crate) fn serve_connection(
     connection: &mut TcpStream,
     token: Option<&str>,
+    clock: &dyn Fn() -> Duration,
     handler: &mut impl FnMut(&[u8]) -> std::result::Result<ProviderResponse, ProviderError>,
-) -> Option<Relay> {
+) -> Option<Finished> {
     // Request failures never escape into diagnostics or stop the listener.
     if connection
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -72,19 +121,35 @@ pub(crate) fn serve_connection(
     {
         return None;
     }
-    let (failure, outcome) = match authenticate(connection, token) {
-        Ok(request) => match handler(&request) {
-            Ok(response) => return Some(response.relay(connection)),
-            Err(ProviderError::Request) => (BAD_REQUEST, None),
-            Err(ProviderError::Configuration) => (BAD_GATEWAY, None),
-            Err(ProviderError::Transport | ProviderError::Redirect) => {
-                (BAD_GATEWAY, Some(Relay::UpstreamFailed))
-            }
-        },
-        Err(failure) => (failure, None),
+    let request = match authenticate(connection, token) {
+        Ok(request) => request,
+        Err(failure) => {
+            let _ = connection.write_all(failure);
+            return None;
+        }
     };
-    let _ = connection.write_all(failure);
-    outcome
+    let started = clock();
+    let (relay, status) = match handler(&request) {
+        Ok(response) => {
+            let status = response.status;
+            (response.relay(connection), Some(status))
+        }
+        Err(error) => {
+            let _ = connection.write_all(match error {
+                ProviderError::Request => BAD_REQUEST,
+                _ => BAD_GATEWAY,
+            });
+            match error {
+                ProviderError::Request | ProviderError::Configuration => return None,
+                ProviderError::Transport | ProviderError::Redirect => (Relay::UpstreamFailed, None),
+            }
+        }
+    };
+    Some(Finished {
+        relay,
+        status,
+        total: clock().saturating_sub(started),
+    })
 }
 
 pub(crate) struct ProviderResponse {

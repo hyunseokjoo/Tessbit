@@ -312,7 +312,7 @@ fn cli_upgrades_v7_to_latest_without_changing_local_sessions() {
                 .fetch_one(&mut conn)
                 .await
                 .unwrap();
-            assert_eq!(version, 10);
+            assert_eq!(version, 11);
             let rows: i64 = query_scalar("SELECT count(*) FROM bit_policy_disabled")
                 .fetch_one(&mut conn)
                 .await
