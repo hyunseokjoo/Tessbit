@@ -397,7 +397,7 @@ fn two_processes_resolve_the_first_event_to_one_session() {
                 let child = Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
-                        "local_sessions::session_child",
+                        &crate::child::exact(module_path!(), "session_child"),
                         "--nocapture",
                         "--test-threads=1",
                     ])
@@ -411,6 +411,7 @@ fn two_processes_resolve_the_first_event_to_one_session() {
                     .env("TESSBIT_SESSION_TEST_EXTERNAL", &external)
                     .current_dir(fixture.0.join("work"))
                     .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
                     .spawn()
                     .unwrap();
                 Peer(child)
@@ -422,7 +423,7 @@ fn two_processes_resolve_the_first_event_to_one_session() {
         }
         for peer in &mut peers {
             wait_until(|| peer.0.try_wait().unwrap().is_some());
-            assert!(peer.0.wait().unwrap().success());
+            crate::child::assert_child_ran_one(&mut peer.0);
         }
         let id = fs::read_to_string(fixture.0.join(format!("id-{round}-0"))).unwrap();
         assert_eq!(

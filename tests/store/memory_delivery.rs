@@ -182,7 +182,11 @@ fn two_processes_deliver_exactly_once() {
         let mut peers: Vec<_> = (0..2)
             .map(|peer| {
                 let child = Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "memory_delivery::delivery_child", "--nocapture"])
+                    .args([
+                        "--exact",
+                        &crate::child::exact(module_path!(), "delivery_child"),
+                        "--nocapture",
+                    ])
                     .env_clear()
                     .env("HOME", &home.0)
                     .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -191,7 +195,7 @@ fn two_processes_deliver_exactly_once() {
                     .env("TESSBIT_DELIVERY_TEST_SESSION", &session)
                     .current_dir(home.0.join("work"))
                     .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
+                    .stdout(Stdio::piped())
                     .spawn()
                     .unwrap();
                 Peer(child)
@@ -203,7 +207,7 @@ fn two_processes_deliver_exactly_once() {
         }
         for peer in &mut peers {
             wait_until(|| peer.0.try_wait().unwrap().is_some());
-            assert!(peer.0.wait().unwrap().success());
+            crate::child::assert_child_ran_one(&mut peer.0);
         }
         let mut sent: Vec<String> = (0..2)
             .map(|peer| fs::read_to_string(home.0.join(format!("sent-{round}-{peer}"))).unwrap())

@@ -374,7 +374,7 @@ fn candidate_storage_failure_replays_the_original_without_sigxfsz() {
     command
         .args([
             "--exact",
-            "bit_engine::candidate_storage_limit_child",
+            &crate::child::exact(module_path!(), "candidate_storage_limit_child"),
             "--nocapture",
         ])
         .env("TESSBIT_ENGINE_LIMIT_CHILD", "1");
@@ -400,14 +400,7 @@ fn candidate_storage_failure_replays_the_original_without_sigxfsz() {
             Ok(())
         });
     }
-    let result = command.output().unwrap();
-    assert!(
-        result.status.success(),
-        "{:?}: {}{}",
-        result.status,
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
+    crate::child::assert_ran_one(&command.output().unwrap());
 }
 
 #[cfg(unix)]

@@ -1,3 +1,5 @@
+#[path = "common/child.rs"]
+mod child;
 #[path = "store/local_sessions.rs"]
 mod local_sessions;
 #[path = "store/memory_delivery.rs"]
