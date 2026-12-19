@@ -103,6 +103,7 @@ The first review covered the README, Gateway notes, 77 earlier issue bodies, PR 
 | `328f428` | #119 | 668 / 5,081 | 90/90 · 76/90 | 39.64 / 8.75 | 139.97 / 14.20 | 532, JSON only |
 | `f12238c` | #100 oversized logs | 668 / 5,081 | 90/90 · 76/90 | 29.49 / 7.76 | 192.84 / 14.56 | 532, JSON only |
 | `6120e7b` | 2026-12-19: summary/filter modes from #123, #131, #134, #136, #137, #148; #148 logs added 837 | 3,247 / 5,081 | 90/90 · 76/90 | 10.64 / 7.37 | 22.22 / 11.49 | 532 default, 1,933 with those modes |
+| `20dc8b8` | 2026-12-19. Input is 8,477 after #176, so not comparable with earlier rows. On the 8,162 input: #151 json +276, #155 vitest +341, #163 tsc +382, #157 git-log +838 (5,084 / 5,081); #181 and #135 +0. #176 gave 4,945 / 5,381, then #183 vitest +151, #166 +0, #178 cat +515 | 5,611 / 5,381 | 90/90 · 76/90 | 14.81 / 7.84 | 25.54 / 13.89 | 532 default, 5,416 with those modes |
 
 Each row uses 21 samples per case. The first precedes the checklist correction. Subsequent runs use file-specific search checks and numeric boundaries. Starting with `a830748` the Vitest checks distinguish test totals from file totals. Through `f12238c` all 17 input hashes, output token counts and observed exits were unchanged. At `6120e7b` the inputs, exits and rtk counts still match `reference.json`, and Tessbit's output changed in the eight cases that now use those modes. Concurrent builds varied. These times include machine contention, so they cannot isolate the effect of a storage or reporting change.
 
