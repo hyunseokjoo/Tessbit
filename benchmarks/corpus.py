@@ -37,7 +37,8 @@ def cases():
     )
     source += 'export const label = "한글  spacing"; // keep both spaces\n'
     yield Case("reads", "cat", source, "@read",
-               facts(first="shortcut00", last="shortcut35", value="한글  spacing"))
+               facts(first="shortcut00", last="shortcut35", value="한글  spacing"),
+               "read-blocks")
     excerpt = "".join(
         f"    {i:4}\t    assert_eq!(normalize({i}), {i});\n" for i in range(104, 148)
     )
