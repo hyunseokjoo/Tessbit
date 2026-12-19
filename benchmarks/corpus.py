@@ -80,7 +80,7 @@ def cases():
                   f"Date:   Mon Jan 5 10:00:00 2026 +0000\n\n    Fix panel {i:02}\n\n"
                   for i in range(18, 0, -1))
     yield Case("git", "git-log", log, "git-log",
-               facts(first="Fix panel 18", last="Fix panel 01"))
+               facts(first="Fix panel 18", last="Fix panel 01"), "summary:git-log")
     rust = ("running 41 tests\n"
             + "".join(f"test panel::test_shortcut_{i} ... ok\n" for i in range(40))
             + "test panel::test_bounds ... FAILED\n\nfailures:\n\n---- panel::test_bounds stdout ----\n"
