@@ -72,7 +72,9 @@ pub(crate) fn filter_stem(exe: &std::path::Path) -> Option<String> {
 
 pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String> {
     if command.contains(stem.trim_start())
-        || command.contains("$?")
+        || ["$?", "$_", "${_}", "$status"]
+            .iter()
+            .any(|special| command.contains(special))
         || command.to_ascii_lowercase().contains("pipestatus")
     {
         return None;
@@ -139,8 +141,9 @@ fn pipeline_mode(pipeline: &[Stage], single: bool, agent: Agent) -> Option<Mode>
     }
     if let Some((last, middle)) = rest.split_last() {
         let line_tool = |stage: &Stage, tools: &[&str]| {
-            program(&stage.words)
-                .is_some_and(|(p, a)| tools.contains(&p) && (p == "grep" || line_count(a)))
+            program(&stage.words).is_some_and(|(p, a)| {
+                tools.contains(&p) && (p == "grep" || line_count(p == "tail", a))
+            })
         };
         if !line_tool(last, &["head", "tail"])
             || !middle
@@ -158,17 +161,16 @@ fn pipeline_mode(pipeline: &[Stage], single: bool, agent: Agent) -> Option<Mode>
     })
 }
 
-fn line_count(args: &[&str]) -> bool {
-    let number = |s: &str| {
-        let s = s.strip_prefix(['+', '-']).unwrap_or(s);
-        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-    };
+fn line_count(tail: bool, args: &[&str]) -> bool {
+    let positive =
+        |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i32>().is_ok_and(|n| n > 0);
+    let count = |s: &str| positive(s) || tail && s.strip_prefix('+').is_some_and(positive);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let ok = match arg.strip_prefix("-n") {
-            Some("") => args.next().is_some_and(|n| number(n)),
-            Some(n) => number(n),
-            None => arg.starts_with('-') && number(arg),
+            Some("") => args.next().is_some_and(|n| count(n)),
+            Some(n) => count(n),
+            None => arg.strip_prefix('-').is_some_and(positive),
         };
         if !ok {
             return false;
@@ -405,7 +407,7 @@ fn word(command: &str, start: usize, plain: &mut bool) -> Option<usize> {
         match b {
             b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')' => break,
             b'`' => return None,
-            b'$' if matches!(bytes.get(i + 1), Some(b'(' | b'{')) => return None,
+            b'$' if matches!(bytes.get(i + 1), Some(b'(' | b'{' | b'\'')) => return None,
             b'\\' => {
                 if matches!(bytes.get(i + 1), None | Some(b'\n')) {
                     return None;
@@ -507,6 +509,19 @@ mod tests {
                 f("paths")
             )
         );
+        for command in [
+            "grep foo a.txt | head -n 2",
+            "grep foo a.txt | head -n007",
+            "grep foo a.txt | head -2147483647",
+            "grep foo a.txt | tail -n +2",
+            "grep foo a.txt | grep -v x | tail -1",
+        ] {
+            assert_eq!(
+                claude(command).unwrap(),
+                format!("{command}{}", f("matches")),
+                "{command}"
+            );
+        }
         assert_eq!(
             claude("cd d && ls -la && grep -rn P . | tail -30").unwrap(),
             format!("cd d && ls -la && grep -rn P . | tail -30{}", f("matches"))
@@ -520,6 +535,19 @@ mod tests {
             "grep -rn x . | xargs rm",
             "grep -rn x . | head -n",
             "git log -8 | head -60",
+            "grep foo a.txt | head -n -1",
+            "grep foo a.txt | head -0",
+            "grep foo a.txt | head -n 0",
+            "grep foo a.txt | head -n0",
+            "grep foo a.txt | head -n 00",
+            "grep foo a.txt | head -n +2",
+            "grep foo a.txt | head -n 2147483648",
+            "grep foo a.txt | head -99999999999999999999",
+            "grep foo a.txt | tail -n 0",
+            "grep foo a.txt | tail -n +0",
+            "grep foo a.txt | tail -n -2",
+            "grep foo a.txt | tail -+2",
+            "grep foo a.txt | tail -n 9223372036854775807",
         ] {
             assert_eq!(claude(command), None, "{command}");
         }
@@ -566,6 +594,13 @@ mod tests {
             "source env; grep x .",
             "grep x .; echo $?",
             "grep x . | head -3; echo $pipestatus",
+            "grep x .; echo $status",
+            "ls d && cd $_ && pwd",
+            "git diff README.md && git add $_",
+            "ls d && cd ${_}",
+            "ls d && echo \"$_\"",
+            "grep $'\\';' q.txt \\'",
+            "grep $'a' .",
             "grep x . && && ls",
             "; grep x .",
             ";",
@@ -626,6 +661,8 @@ mod tests {
             "cargo test --release",
             "npm test",
             "grep -rn x src 2>&1",
+            "rg -n x src | head -n 0",
+            "rg -n x src | tail -n -2",
             "grep -rn x src 2>/dev/null",
             "find . -name *.rs",
             "A=1 grep x .",
