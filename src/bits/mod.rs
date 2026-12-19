@@ -7,6 +7,7 @@ mod matches;
 mod paths;
 mod read_blocks;
 mod spool;
+mod wc;
 
 pub use diff::summary as diff_summary;
 pub use engine::FilterEngine;
@@ -39,12 +40,13 @@ pub enum Mode {
     Diff,
     ReadBlocks,
     GitStatus,
+    Wc,
 }
 
 impl Mode {
     /// Every mode, in the order `filter --mode` lists them. A new mode goes
     /// here, in `name` and in `mode_bits`; the CLI picks it up from these.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Pass,
         Self::Logs,
         Self::Json,
@@ -53,6 +55,7 @@ impl Mode {
         Self::Diff,
         Self::ReadBlocks,
         Self::GitStatus,
+        Self::Wc,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -69,6 +72,7 @@ impl Mode {
             Self::Diff => "diff",
             Self::ReadBlocks => "read-blocks",
             Self::GitStatus => "git-status",
+            Self::Wc => "wc",
         }
     }
 }
@@ -116,6 +120,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
         Mode::Diff => &[&diff::DiffBit],
         Mode::ReadBlocks => &[&read_blocks::ReadBlocksBit],
         Mode::GitStatus => &[&git_status::GitStatusBit, &read_blocks::ReadBlocksBit],
+        Mode::Wc => &[&wc::WcBit],
     }
 }
 
