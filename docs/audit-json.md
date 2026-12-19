@@ -20,7 +20,7 @@ transcript text, command argument, path or prompt appears in it.
 | `files` | Transcript files read. Files reached through more than one root (a symlinked `$CLAUDE_CONFIG_DIR/projects`) count once. |
 | `calls` | API calls after deduplication by `message.id` (Claude) or `response_id` (Codex). Calls whose usage counters are all zero (Claude's `<synthetic>` messages) are left out. |
 | `input_tokens` | Sum of uncached input, cache writes and cache reads over all calls. |
-| `skipped` | What could not be counted: `unparsed_lines` (non-empty lines that are not valid JSON), `uncounted_results` (tool results the tokenizer could not count; they are left out of tables 2 and 3), `undated_calls` (calls without a parseable timestamp; left out of every table). |
+| `skipped` | What could not be counted: `unparsed_lines` (non-empty lines that are not valid JSON), `uncounted_results` (tool results the tokenizer could not count; they are left out of tables 2 and 3), `undated_calls` (calls without an RFC 3339 timestamp ending in `Z` or a `±HH:MM` offset; left out of every table). |
 | `cost` | Table 1, below. |
 | `input_composition` | Table 2. |
 | `tool_results` | Table 3. |
@@ -41,9 +41,9 @@ Rows `fixed_prefix`, `tool_results`, `other`, each with `tokens` and `percent` o
 `input_tokens`.
 
 - `fixed_prefix`: for every call, the smaller of its context and the first
-  call's context in the same file. The first call's context approximates the
+  call's context in the same file, even when that first call is older than the window. The first call's context approximates the
   system prompt, tools and instructions that every later call re-reads.
-- `tool_results`: tool results are deduplicated by `tool_use_id` (Claude) or `call_id` (Codex) across all files. The value is the sum over tool results of the result's o200k token count
+- `tool_results`: tool results are deduplicated by `tool_use_id` (Claude) or `call_id` (Codex) within each file, so a forked subagent's copy of a parent result counts in the fork too. The value is the sum over tool results of the result's o200k token count
   times the number of API calls after it in the same file, stopping at the next
   compaction boundary (`compact_boundary` in Claude, `compacted` in Codex). The
   tokenizer differs from the model's, so this is an estimate.
