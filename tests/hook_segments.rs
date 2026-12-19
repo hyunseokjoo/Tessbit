@@ -12,6 +12,7 @@ impl Sandbox {
     fn new() -> Self {
         let root =
             std::env::temp_dir().join(format!("tessbit-hook-segments-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir(&root).unwrap();
         for dir in ["home", "project", "project/d"] {
             fs::create_dir_all(root.join(dir)).unwrap();
@@ -103,6 +104,12 @@ fn rewritten_commands_keep_their_exit_status_under_bash_and_zsh() {
         ("grep foo a.txt | head -n 2147483648", false),
         ("grep foo a.txt | tail -n 9223372036854775807", false),
         ("grep $'\\';' q.txt \\'", false),
+        ("ls d && cd $~_ && test -f marker", false),
+        ("grep foo a.txt; test -o pipefail", false),
+        ("grep foo a.txt | tail -n 2 -n 3", false),
+        ("grep foo a.txt | tail -1 -2", false),
+        ("grep foo a.txt | head -n 1 -2", false),
+        ("grep foo a.txt | timeout abc head -n 2", false),
         ("grep foo a.txt | head -n 2", true),
         ("grep foo a.txt | tail -n +2", true),
         ("grep foo a.txt | head -2147483647", true),

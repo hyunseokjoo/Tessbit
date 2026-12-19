@@ -71,11 +71,17 @@ pub(crate) fn filter_stem(exe: &std::path::Path) -> Option<String> {
 }
 
 pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent) -> Option<String> {
+    let lower = command.to_ascii_lowercase();
     if command.contains(stem.trim_start())
-        || ["$?", "$_", "${_}", "$status"]
+        || command.split('$').skip(1).any(|rest| {
+            let rest = rest.trim_start_matches(['=', '~', '^', '#', '+']);
+            ["?", "_", "status"]
+                .iter()
+                .any(|name| rest.starts_with(name))
+        })
+        || ["pipestatus", "pipefail", "shellopts"]
             .iter()
-            .any(|special| command.contains(special))
-        || command.to_ascii_lowercase().contains("pipestatus")
+            .any(|name| lower.contains(name))
     {
         return None;
     }
@@ -141,8 +147,8 @@ fn pipeline_mode(pipeline: &[Stage], single: bool, agent: Agent) -> Option<Mode>
     }
     if let Some((last, middle)) = rest.split_last() {
         let line_tool = |stage: &Stage, tools: &[&str]| {
-            program(&stage.words).is_some_and(|(p, a)| {
-                tools.contains(&p) && (p == "grep" || line_count(p == "tail", a))
+            stage.words.split_first().is_some_and(|(p, a)| {
+                tools.contains(p) && (*p == "grep" || line_count(*p == "tail", a))
             })
         };
         if !line_tool(last, &["head", "tail"])
@@ -165,18 +171,15 @@ fn line_count(tail: bool, args: &[&str]) -> bool {
     let positive =
         |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i32>().is_ok_and(|n| n > 0);
     let count = |s: &str| positive(s) || tail && s.strip_prefix('+').is_some_and(positive);
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let ok = match arg.strip_prefix("-n") {
-            Some("") => args.next().is_some_and(|n| count(n)),
-            Some(n) => count(n),
-            None => arg.strip_prefix('-').is_some_and(positive),
-        };
-        if !ok {
-            return false;
-        }
+    match args {
+        [] => true,
+        ["-n", n] => count(n),
+        [arg] => match arg.strip_prefix("-n") {
+            Some(n) if !n.is_empty() => count(n),
+            _ => arg.strip_prefix('-').is_some_and(positive),
+        },
+        _ => false,
     }
-    true
 }
 
 fn program<'a, 'b>(words: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
@@ -515,6 +518,7 @@ mod tests {
             "grep foo a.txt | head -2147483647",
             "grep foo a.txt | tail -n +2",
             "grep foo a.txt | grep -v x | tail -1",
+            "grep foo a.txt | head",
         ] {
             assert_eq!(
                 claude(command).unwrap(),
@@ -548,6 +552,12 @@ mod tests {
             "grep foo a.txt | tail -n -2",
             "grep foo a.txt | tail -+2",
             "grep foo a.txt | tail -n 9223372036854775807",
+            "grep foo a.txt | tail -n 2 -n 3",
+            "grep foo a.txt | tail -1 -2",
+            "grep foo a.txt | head -n 1 -2",
+            "grep foo a.txt | head -n",
+            "grep foo a.txt | timeout abc head -n 2",
+            "grep foo a.txt | grep -v x | timeout 5 tail -1",
         ] {
             assert_eq!(claude(command), None, "{command}");
         }
@@ -599,6 +609,12 @@ mod tests {
             "git diff README.md && git add $_",
             "ls d && cd ${_}",
             "ls d && echo \"$_\"",
+            "ls d && cd $~_",
+            "ls d && cd $=_",
+            "ls d && echo $^_ $#_",
+            "grep x .; echo $~status",
+            "grep x .; test -o pipefail",
+            "grep x .; echo $SHELLOPTS",
             "grep $'\\';' q.txt \\'",
             "grep $'a' .",
             "grep x . && && ls",
