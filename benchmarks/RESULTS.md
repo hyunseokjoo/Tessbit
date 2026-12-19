@@ -106,6 +106,8 @@ The first review covered the README, Gateway notes, 77 earlier issue bodies, PR 
 
 Each row uses 21 samples per case. The first precedes the checklist correction. Subsequent runs use file-specific search checks and numeric boundaries. Starting with `a830748` the Vitest checks distinguish test totals from file totals. Through `f12238c` all 17 input hashes, output token counts and observed exits were unchanged. At `6120e7b` the inputs, exits and rtk counts still match `reference.json`, and Tessbit's output changed in the eight cases that now use those modes. Concurrent builds varied. These times include machine contention, so they cannot isolate the effect of a storage or reporting change.
 
+**Input change, #142.** The pytest and vitest inputs are now real tool output: pytest 9.0.3 `-v` in a clean venv and Vitest 5.1.2 `npx vitest run 2>&1` with no TTY and no NO_COLOR, paths shortened to `/work`. The input total is 8,477 tokens, so later rows are not comparable with earlier ones. On one build (develop `08e5875`) the change moved Tessbit from 4,246 to 4,107 and rtk from 5,081 to 5,381 saved tokens, with 90/90 vs 76/90 kept. Vitest 5 prints no passing file rows, so Tessbit saves 46 of 397 tokens on it.
+
 At `8b220ce` the original local sample had identical per-command counts to the baseline. Later runs used synthetic inputs and repository commands only. The native and nested Codex JSON parsing corrections have synthetic regression coverage. They may affect the earlier private estimates.
 
 ### Follow-up decisions
