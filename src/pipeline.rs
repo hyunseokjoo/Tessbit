@@ -1,5 +1,8 @@
 use std::{
+    fs::File,
     io::{self, Read},
+    mem::ManuallyDrop,
+    os::fd::FromRawFd,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -43,10 +46,8 @@ fn readable(timeout_ms: libc::c_int) -> io::Result<bool> {
 }
 
 fn read_stdin(buf: &mut [u8]) -> io::Result<usize> {
-    match unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) } {
-        -1 => Err(io::Error::last_os_error()),
-        read => Ok(read as usize),
-    }
+    let mut stdin = ManuallyDrop::new(unsafe { File::from_raw_fd(libc::STDIN_FILENO) });
+    stdin.read(buf)
 }
 
 impl Read for StageInput {
