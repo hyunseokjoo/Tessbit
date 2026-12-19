@@ -7,10 +7,9 @@ import tempfile
 from compare import execute
 from usage import ROOT, counter
 
-# These are explicit, conservative modes. No automatic routing is implied.
 COMMANDS = [
     ("cat", "pass", ["cat", "src/bits/mod.rs"]),
-    ("sed", "pass", ["sed", "-n", "1,140p", "src/tokens.rs"]),
+    ("sed", "pass", ["sed", "-n", "1,170p", "src/tokens.rs"]),
     ("rg", "pass", ["rg", "--sort", "path", "-n", "filter", "src"]),
     ("paths", "pass", ["git", "ls-files", "src"]),
     ("diff", "pass", ["git", "diff", "--no-ext-diff", "--no-textconv", "HEAD^", "HEAD", "--"]),
