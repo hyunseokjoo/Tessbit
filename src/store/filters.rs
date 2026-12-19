@@ -1,10 +1,11 @@
 use super::Workspace;
 use crate::{
     ByteCounts, FilterStats, Filtered, MeasurementStats, Mode, Optimization, OptimizationStats,
-    Report, Result, Unmeasured,
+    Report, Result, ScopeStats, Unmeasured,
 };
 use sqlx_core::{connection::Connection, query::query, row::Row};
-use std::collections::BTreeMap;
+use sqlx_sqlite::SqliteConnection;
+use std::{collections::BTreeMap, time::Duration};
 
 impl Workspace {
     pub async fn record(&self, mode: Mode, filtered: Filtered) -> Result<()> {
@@ -12,9 +13,28 @@ impl Workspace {
     }
 
     pub async fn record_as(&self, name: &str, filtered: Filtered) -> Result<()> {
-        let Some(mut conn) = self.existing().await? else {
+        match self.existing().await? {
+            Some(conn) => self.insert(conn, name, filtered).await,
+            None => Ok(()),
+        }
+    }
+
+    pub async fn record_reduction(&self, mode: Mode, filtered: Filtered) -> Result<()> {
+        if filtered.bytes.output_bytes >= filtered.bytes.input_bytes {
             return Ok(());
-        };
+        }
+        match self.statistics().await? {
+            Some(conn) => self.insert(conn, mode.name(), filtered).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn insert(
+        &self,
+        mut conn: SqliteConnection,
+        name: &str,
+        filtered: Filtered,
+    ) -> Result<()> {
         query("PRAGMA busy_timeout = 250")
             .execute(&mut conn)
             .await?;
@@ -74,7 +94,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub async fn stats(&self, daily: bool) -> Result<Report> {
+    pub async fn stats(&self, daily: bool, all: bool) -> Result<Report> {
         let mut report = Report {
             schema_version: 1,
             scope_id: self.scope_id().to_owned(),
@@ -86,27 +106,34 @@ impl Workspace {
             filters: Vec::new(),
             measurements: Vec::new(),
             usage: Vec::new(),
+            scopes: all.then(Vec::new),
         };
-        let Some(mut conn) = self.existing().await? else {
+        let Some(mut conn) = self.database(Duration::from_secs(5)).await? else {
             return Ok(report);
         };
         let mut tx = conn.begin().await?;
         let rows = query(
             "SELECT CASE WHEN ? THEN date(f.occurred_at,'unixepoch') END AS day,
-                    f.mode, f.input_bytes, f.output_bytes,
+                    f.scope_id, p.project_id, f.mode, f.input_bytes, f.output_bytes,
                     m.tokenizer, m.tokenizer_version, m.input_tokens, m.output_tokens
              FROM filter_event f LEFT JOIN token_measurement m
                ON m.scope_id = f.scope_id AND m.call_id = f.id
-             WHERE f.scope_id = ?",
+             LEFT JOIN scope_project p ON p.scope_id = f.scope_id
+             WHERE ? OR f.scope_id = ? OR p.project_id = ?",
         )
         .bind(daily)
+        .bind(all)
         .bind(self.scope_id())
+        .bind(self.verified_project())
         .fetch_all(&mut *tx)
         .await?;
         let mut filters = BTreeMap::new();
         let mut measurements = BTreeMap::new();
+        let mut scopes = BTreeMap::new();
         for row in rows {
             let day: Option<String> = row.try_get("day")?;
+            let scope_id: String = row.try_get("scope_id")?;
+            let project_id: Option<String> = row.try_get("project_id")?;
             let mode: String = row.try_get("mode")?;
             let bytes = ByteCounts {
                 input_bytes: row.try_get("input_bytes")?,
@@ -136,10 +163,25 @@ impl Workspace {
                 });
             group.add(1, bytes)?;
             group.tokens.add(measurement);
+            let scope = scopes
+                .entry(scope_id.clone())
+                .or_insert_with(|| ScopeStats {
+                    scope_id,
+                    project_id,
+                    total: FilterStats {
+                        mode: "all".into(),
+                        ..Default::default()
+                    },
+                });
+            scope.total.add(1, bytes)?;
+            scope.total.tokens.add(measurement);
             report.total.add(1, bytes)?;
             report.total.tokens.add(measurement);
         }
         report.filters = filters.into_values().collect();
+        if all {
+            report.scopes = Some(scopes.into_values().collect());
+        }
         report.measurements = measurements
             .into_iter()
             .map(
@@ -152,7 +194,7 @@ impl Workspace {
                 },
             )
             .collect();
-        report.usage = self.usage(&mut tx, daily).await?;
+        report.usage = self.usage(&mut tx, daily, all).await?;
         tx.commit().await?;
         Ok(report)
     }

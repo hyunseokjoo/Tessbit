@@ -108,7 +108,7 @@ async fn assert_overflow(p: &Project, ws: &Workspace) {
             "tessbit: filter input byte total exceeds u64::MAX"
         );
         assert_eq!(
-            ws.stats(daily).await.unwrap_err().to_string(),
+            ws.stats(daily, false).await.unwrap_err().to_string(),
             "filter input byte total exceeds u64::MAX"
         );
     }
@@ -116,7 +116,7 @@ async fn assert_overflow(p: &Project, ws: &Workspace) {
 
 async fn assert_max(p: &Project, ws: &Workspace, same_output: bool) {
     for daily in [false, true] {
-        let report = ws.stats(daily).await.unwrap();
+        let report = ws.stats(daily, false).await.unwrap();
         let output = if same_output { u64::MAX } else { 0 };
         let saved = u64::MAX - output;
         assert_eq!(report.total.calls, 3);
@@ -195,7 +195,7 @@ fn report_total_overflow_is_detected_when_individual_groups_fit() {
                     assert_overflow(&p, &ws).await;
                 } else {
                     for daily in [false, true] {
-                        let report = ws.stats(daily).await.unwrap();
+                        let report = ws.stats(daily, false).await.unwrap();
                         assert_eq!(report.total.bytes.input_bytes, u64::MAX);
                         assert_eq!(report.total.saved_bytes, u64::MAX);
                         assert_eq!(

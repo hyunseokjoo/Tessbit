@@ -142,7 +142,7 @@ pub fn run(
         tessbit::filter,
     )?;
     if response.write_replacement(filtered, output)?
-        && let Err(err) = block_on(workspace.record(Mode::Logs, measured))
+        && let Err(err) = block_on(workspace.record_reduction(Mode::Logs, measured))
     {
         eprintln!("tessbit: statistics unavailable: {err}");
     }

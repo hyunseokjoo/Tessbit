@@ -376,6 +376,7 @@ fn display_uses_report_values_verbatim_including_large_and_signed_totals() {
             },
         }],
         usage: vec![],
+        scopes: None,
     };
     let mut out = Vec::new();
     display::stats(&mut out, &report).unwrap();

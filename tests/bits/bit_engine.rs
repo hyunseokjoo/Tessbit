@@ -309,7 +309,7 @@ fn write_and_final_flush_errors_at_both_sizes_never_produce_success_records() {
         }
     }
     assert_eq!(
-        futures_executor::block_on(ws.stats(false))
+        futures_executor::block_on(ws.stats(false, false))
             .unwrap()
             .total
             .calls,

@@ -152,6 +152,16 @@ pub struct Report {
     pub filters: Vec<FilterStats>,
     pub measurements: Vec<MeasurementStats>,
     pub usage: Vec<UsageStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<ScopeStats>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScopeStats {
+    pub scope_id: String,
+    pub project_id: Option<String>,
+    #[serde(flatten)]
+    pub total: FilterStats,
 }
 
 #[cfg(test)]

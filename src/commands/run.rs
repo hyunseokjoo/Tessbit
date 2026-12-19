@@ -241,7 +241,7 @@ mod tests {
     }
 
     fn assert_record(workspace: &Workspace, mode: &str, input: usize, output: usize) {
-        let report = block_on(workspace.stats(false)).unwrap();
+        let report = block_on(workspace.stats(false, false)).unwrap();
         assert_eq!(report.total.calls, 1);
         assert_eq!(report.total.bytes.input_bytes, input as u64);
         assert_eq!(report.total.bytes.output_bytes, output as u64);
@@ -315,7 +315,7 @@ mod tests {
         assert!(!callback.exists());
         assert_eq!(fs::read(sandbox.0.join("executions")).unwrap(), b"once\n");
         assert_record(&workspace, "pass", expected.len(), expected.len());
-        let report = block_on(workspace.stats(false)).unwrap();
+        let report = block_on(workspace.stats(false, false)).unwrap();
         assert_eq!(report.total.tokens.measured_calls, 0);
         assert_eq!(report.total.tokens.unmeasured_calls, 1);
     }
@@ -337,7 +337,10 @@ mod tests {
             127
         );
         assert!(output.is_empty());
-        assert_eq!(block_on(workspace.stats(false)).unwrap().total.calls, 0);
+        assert_eq!(
+            block_on(workspace.stats(false, false)).unwrap().total.calls,
+            0
+        );
     }
 
     #[test]
@@ -355,7 +358,10 @@ mod tests {
         let workspace = sandbox.workspace();
         let args = sandbox.args("printf 'payload\\n'");
         assert!(run(OsStr::new("/bin/sh"), &args, &workspace, false, Broken).is_err());
-        assert_eq!(block_on(workspace.stats(false)).unwrap().total.calls, 0);
+        assert_eq!(
+            block_on(workspace.stats(false, false)).unwrap().total.calls,
+            0
+        );
     }
 
     #[test]

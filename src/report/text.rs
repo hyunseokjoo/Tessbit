@@ -72,6 +72,28 @@ pub fn stats(out: &mut impl Write, report: &Report) -> io::Result<()> {
             )?;
         }
     }
+    if let Some(scopes) = &report.scopes {
+        writeln!(out, "\nScopes")?;
+        writeln!(
+            out,
+            "{:<64} {:<64} {:>7} {:>12} {:>12} {:>12} {:>8}",
+            "Scope", "Project", "Calls", "Input", "Output", "Saved", "Saved %"
+        )?;
+        for row in scopes {
+            let total = &row.total;
+            writeln!(
+                out,
+                "{:<64} {:<64} {:>7} {:>12} {:>12} {:>12} {:>7.2}%",
+                row.scope_id,
+                row.project_id.as_deref().unwrap_or("-"),
+                total.calls,
+                total.bytes.input_bytes,
+                total.bytes.output_bytes,
+                total.saved_bytes,
+                total.savings_percent
+            )?;
+        }
+    }
     if !report.usage.is_empty() {
         writeln!(out, "\nReported tokens")?;
     }
