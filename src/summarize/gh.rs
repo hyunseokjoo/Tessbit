@@ -30,7 +30,8 @@ fn row<'a>(line: &'a str, issue: bool) -> Option<Row<'a>> {
     let fields: [&str; 5] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
     let [number, a, b, c, time] = fields;
     let (state, title, extra) = if issue {
-        let labels = if c.is_empty() {
+        // An empty `[]` keeps a title ending in `]` from reading as labels.
+        let labels = if c.is_empty() && !b.ends_with(']') {
             String::new()
         } else {
             format!(" [{c}]")
@@ -79,7 +80,13 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
             output.push_str(":\n");
         }
         output.push_str(row.number);
-        if row.state != common {
+        // A title starting with a state word would read as that state.
+        let looks_stated = STATES.iter().any(|state| {
+            row.title
+                .strip_prefix(state)
+                .is_some_and(|rest| rest.starts_with(' '))
+        });
+        if row.state != common || looks_stated {
             output.push(' ');
             output.push_str(row.state);
         }
@@ -99,14 +106,15 @@ mod tests {
     fn issues_group_dates_and_keep_labels() {
         let input = "182\tOPEN\t[TB-122] 같은 출력\tready-for-agent, bug\t2026-12-19T00:20:38Z\n\
             177\tCLOSED\tFix\t\t2026-12-19T00:22:06Z\n\
+            176\tOPEN\tKeep [x]\t\t2026-12-19T00:21:00Z\n\
             171\tOPEN\tOld one\t\t2026-12-18T23:01:00Z\n";
         assert_eq!(
             summarize(input),
             Some((
                 "OPEN unless noted\n2026-12-19:\n182 [TB-122] 같은 출력 [ready-for-agent, bug]\n\
-                 177 CLOSED Fix\n2026-12-18:\n171 Old one\n"
+                 177 CLOSED Fix\n176 Keep [x] []\n2026-12-18:\n171 Old one\n"
                     .to_owned(),
-                3
+                4
             ))
         );
     }
@@ -121,7 +129,7 @@ mod tests {
         assert_eq!(
             output,
             "MERGED unless noted\n2026-12-19:\n183 OPEN Vitest report <feat/tb113-vitest-report>\n\
-             181 OPEN diff <feat/tb116>\n180 docs <bench>\n"
+             181 MERGED OPEN diff <feat/tb116>\n180 docs <bench>\n"
         );
     }
 

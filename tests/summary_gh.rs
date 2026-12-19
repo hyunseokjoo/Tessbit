@@ -54,7 +54,10 @@ fn both_lists_keep_every_number_title_and_state_and_save_30_percent() {
         let common = short.split(' ').next().unwrap();
         for line in input.lines() {
             let fields: Vec<_> = line.split('\t').collect();
-            let shown = if fields[state] == common {
+            let stated = ["OPEN ", "CLOSED ", "MERGED ", "DRAFT "]
+                .iter()
+                .any(|word| fields[title].starts_with(word));
+            let shown = if fields[state] == common && !stated {
                 format!("\n{} {}", fields[0], fields[title])
             } else {
                 format!("\n{} {} {}", fields[0], fields[state], fields[title])
