@@ -95,38 +95,37 @@ fn first_error<'a>(block: &[&'a str]) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix("E ").map(str::trim))
 }
 
-/// `(crash location, last > source, first E line)` of a long traceback, or
-/// None when a line is not a frame part (captured output, chained exceptions).
-fn failure<'a>(block: &[&'a str]) -> Option<(&'a str, &'a str, &'a str)> {
-    let (mut source, mut error, mut crash) = (None, None, None::<(&str, &str, &str)>);
+/// `(crash location, > source, E lines)` of a single-frame long traceback,
+/// or None for anything else (more frames, captured output, chained
+/// exceptions). The E lines stop before pytest's `assert ...` introspection.
+fn failure<'a>(block: &[&'a str]) -> Option<(&'a str, &'a str, Vec<&'a str>)> {
+    let (mut source, mut errors, mut crash) = (None, Vec::new(), None);
     let mut errors_done = false;
     for &line in block {
         if crash.is_some() && !line.is_empty() {
             return None;
         }
         if line == "E" || line.starts_with("E ") {
-            if errors_done {
+            if source.is_none() || errors_done {
                 return None;
             }
-            error.get_or_insert(line[1..].trim());
+            errors.push(line[1..].trim());
             continue;
         }
-        errors_done |= error.is_some();
+        errors_done = !errors.is_empty();
         if let Some(code) = line.strip_prefix('>') {
-            if error.is_some() {
+            if source.replace(code.trim()).is_some() {
                 return None;
             }
-            source = Some(code.trim());
         } else if let Some((at, kind)) = location(line) {
-            match (error, kind.trim()) {
-                (None, "") => {}
-                (Some(_), kind) if !kind.is_empty() => crash = Some((line, at, kind)),
-                _ => return None,
+            let kind = kind.trim();
+            if errors.is_empty() || kind.is_empty() {
+                return None;
             }
+            crash = Some((line, at, kind));
         } else if !(line.is_empty()
             || line.starts_with(' ')
-            || line.starts_with("_ _")
-            || error.is_none()
+            || source.is_none()
                 && line.split_once(" = ").is_some_and(|(name, _)| {
                     name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 }))
@@ -134,13 +133,22 @@ fn failure<'a>(block: &[&'a str]) -> Option<(&'a str, &'a str, &'a str)> {
             return None;
         }
     }
-    let ((line, at, kind), source, error) = (crash?, source?, error.filter(|e| !e.is_empty())?);
+    let (line, at, kind) = crash?;
+    errors.retain(|error| !error.is_empty());
+    let introspection = errors.iter().position(|error| {
+        error
+            .strip_prefix("AssertionError: ")
+            .unwrap_or(error)
+            .starts_with("assert ")
+    });
+    errors.truncate(introspection.map_or(errors.len(), |at| at.max(1)));
     // Keep the exception type when the E line does not name it (`assert 2 == 1`).
-    Some((
-        if error.starts_with(kind) { at } else { line },
-        source,
-        error,
-    ))
+    let at = if errors.first()?.starts_with(kind) {
+        at
+    } else {
+        line
+    };
+    Some((at, source?, errors))
 }
 
 /// `(location, kind, count)` in first-seen order, when every group is ids, one
@@ -155,7 +163,8 @@ fn warnings<'a>(section: &[&'a str], root: Option<&str>) -> Option<Vec<(&'a str,
             }
             (ids, detailed) = (0, false);
         } else if detailed {
-            // A two-space line here continues a multi-line message.
+            // Only source lines may follow; a two-space line would continue a
+            // multi-line message, which stays verbatim.
             line.starts_with("    ").then_some(())?;
         } else if !line.starts_with(' ') {
             // pytest folds ten or more ids into `file: N warnings`.
@@ -271,6 +280,13 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
         }
         if line.starts_with("===") && line.ends_with("===") {
             let title = line.trim_matches('=').trim();
+            // A repeated title means captured output printed a heading.
+            if sections
+                .iter()
+                .any(|(seen, _)| seen.is_some_and(|(seen, _)| seen == title))
+            {
+                return None;
+            }
             has_details |= matches!(title, "FAILURES" | "short test summary info");
             sections.push((Some((title, line)), Vec::new()));
         } else if !has_details && row(line).is_some() {
@@ -316,10 +332,13 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
                     let id = ids.next().filter(|_| ids.next().is_none()).copied();
                     let error = first_error(block);
                     match (id, failure(block)) {
-                        (Some(id), Some((at, source, error))) => {
-                            body.push_str(&format!("FAILED {id}\n{at} > {source}\nE {error}\n"));
+                        (Some(id), Some((at, source, lines))) => {
+                            body.push_str(&format!("FAILED {id}\n{at} > {source}\n"));
+                            for line in &lines {
+                                body.push_str(&format!("E {line}\n"));
+                            }
                             compact.insert(id);
-                            errors.insert(id, error);
+                            errors.insert(id, lines[0]);
                         }
                         _ => {
                             verbatim(&mut body, &section[pair[0]..pair[1]]);
@@ -337,20 +356,28 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
                 None => verbatim(&mut body, &[&[title.unwrap().1], &section[..]].concat()),
             },
             Some("short test summary info") => {
-                for line in section {
-                    // Drop `FAILED id - message` when the block above already
-                    // shows that message for that id (pytest may cut it with `...`).
-                    let shown = line
-                        .strip_prefix("FAILED ")
-                        .and_then(|s| s.split_once(" - "))
-                        .is_some_and(|(id, message)| {
-                            errors.get(id).is_some_and(|error: &&str| {
-                                *error == message
-                                    || message
-                                        .strip_suffix("...")
-                                        .is_some_and(|p| error.starts_with(p))
-                            })
-                        });
+                for (i, line) in section.iter().enumerate() {
+                    // Drop a one-line `FAILED id - message` when the block above
+                    // already shows that message (pytest may cut it with `...`).
+                    // `-vv` and CI print multi-line messages; those stay.
+                    let single = section.get(i + 1).is_none_or(|next| {
+                        next.is_empty()
+                            || ["FAILED ", "ERROR ", "SKIPPED ", "XFAIL ", "XPASS "]
+                                .iter()
+                                .any(|entry| next.starts_with(entry))
+                    });
+                    let shown = single
+                        && line
+                            .strip_prefix("FAILED ")
+                            .and_then(|s| s.split_once(" - "))
+                            .is_some_and(|(id, message)| {
+                                errors.get(id).is_some_and(|error: &&str| {
+                                    *error == message
+                                        || message
+                                            .strip_suffix("...")
+                                            .is_some_and(|p| error.starts_with(p))
+                                })
+                            });
                     if !shown {
                         verbatim(&mut body, &[line]);
                     }
@@ -465,5 +492,42 @@ mod tests {
             "a.py:3: AssertionError\n---- Captured stdout call ----\nhi\n",
         );
         assert!(summarize(&captured).unwrap().0.contains("hi\n"));
+    }
+
+    #[test]
+    fn only_single_frame_blocks_collapse() {
+        let frames = FAILING.replace(
+            ">       assert f()\n",
+            ">       assert f()\n\na.py:3: \n_ _ _ _\n\n    def f():\n>       g()\n",
+        );
+        assert!(
+            summarize(&frames)
+                .unwrap()
+                .0
+                .contains("a.py::test_y FAILED\n____ test_y ____\n")
+        );
+        let lines = FAILING.replace(
+            "E       assert False\n",
+            "E       more detail\nE       assert False\n",
+        );
+        assert!(summarize(&lines).unwrap().0.starts_with(
+            "FAILED a.py::test_y\na.py:3 > assert f()\nE AssertionError: bad\nE more detail\n1 failed"
+        ));
+        // `-vv` and CI print the whole message under the summary entry.
+        let long = FAILING.replace(
+            " - AssertionError: bad\n",
+            " - AssertionError: bad\nassert False\n",
+        );
+        assert!(
+            summarize(&long)
+                .unwrap()
+                .0
+                .contains("FAILED a.py::test_y - AssertionError: bad\nassert False\n")
+        );
+        let heading = FAILING.replace(
+            "E       AssertionError",
+            "==== FAILURES ====\nE       AssertionError",
+        );
+        assert!(summarize(&heading).is_none());
     }
 }
