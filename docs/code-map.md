@@ -63,9 +63,10 @@ workspace database, token counting, and stats types.
 
 | Path | Responsibility |
 |------|----------------|
-| `tests/` | Integration tests, one file per feature (`summary_*.rs` for summarizers, filter names for Bits) |
+| `tests/<group>.rs` + `tests/<group>/` | One test binary per `src/` folder: `bits`, `summarize` (one file per tool), `hooks`, `store` (with `store/workspace/`), `report`, `gateway`. Each `tests/<group>.rs` declares its files with `#[path]` |
+| `tests/*.rs` | Other top-level tests: `audit`, `cli`, `run`, `run_recall`, `filter_eval`, `task_cost_eval`, `pr32_regressions` |
 | `tests/common/` | Shared test helpers |
-| `tests/gateway/`, `tests/workspace/`, `tests/fixtures/` | Gateway and workspace sub-tests, recorded tool output |
+| `tests/fixtures/` | Recorded tool output |
 | `benches/filters.rs` | `cargo bench` throughput for filters |
 | `benchmarks/` | Token comparison against rtk (`compare.py`, `corpus.py`, `RESULTS.md`) |
 | `examples/` | Offline filter and task-cost evaluations |

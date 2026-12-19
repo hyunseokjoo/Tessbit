@@ -1,0 +1,12 @@
+#[path = "hooks/agent_claude.rs"]
+mod agent_claude;
+#[path = "hooks/agent_codex.rs"]
+mod agent_codex;
+#[path = "hooks/hook_claude.rs"]
+mod hook_claude;
+#[path = "hooks/hook_codex.rs"]
+mod hook_codex;
+#[path = "hooks/hook_recall.rs"]
+mod hook_recall;
+#[path = "hooks/hook_segments.rs"]
+mod hook_segments;

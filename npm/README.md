@@ -92,7 +92,7 @@ Run the existing Rust contracts separately, using their original test bodies:
 ```sh
 cargo test --locked --bin tessbit cli::tests
 cargo test --locked --lib bits::tests::arbitrary_bytes_across_reads -- --exact
-cargo test --locked --test filter_tokens pass_writes_each_read_before_reading_again -- --exact
+cargo test --locked --test bits filter_tokens::pass_writes_each_read_before_reading_again -- --exact
 cargo test --locked --test cli version_is_stable_without_initialization -- --exact
 cargo test --locked --test cli pass_is_byte_exact -- --exact
 cargo test --locked --test cli unknown_mode_prints_only_diagnostics -- --exact

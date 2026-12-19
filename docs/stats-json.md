@@ -90,7 +90,7 @@ For example, one measured call with zero tokens plus one unmeasured call gives:
 }
 ```
 
-See `tests/stats_json.rs` for isolated CLI regressions covering both commands,
+See `tests/report/stats_json.rs` for isolated CLI regressions covering both commands,
 legacy fields, daily boundaries, tokenizer/version separation, stable ordering,
 missing/zero measurements, weighted and negative savings, and integers beyond
 64 bits.
