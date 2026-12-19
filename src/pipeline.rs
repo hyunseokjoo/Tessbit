@@ -1,5 +1,8 @@
 use std::{
+    fs::File,
     io::{self, Read},
+    mem::ManuallyDrop,
+    os::fd::FromRawFd,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -42,16 +45,9 @@ fn readable(timeout_ms: libc::c_int) -> io::Result<bool> {
     }
 }
 
-unsafe fn read_fd(fd: libc::c_int, ptr: *mut u8, len: usize) -> io::Result<usize> {
-    let len = len.min(libc::c_int::MAX as usize);
-    match unsafe { libc::read(fd, ptr.cast(), len) } {
-        -1 => Err(io::Error::last_os_error()),
-        read => Ok(read as usize),
-    }
-}
-
 fn read_stdin(buf: &mut [u8]) -> io::Result<usize> {
-    unsafe { read_fd(libc::STDIN_FILENO, buf.as_mut_ptr(), buf.len()) }
+    let mut stdin = ManuallyDrop::new(unsafe { File::from_raw_fd(libc::STDIN_FILENO) });
+    stdin.read(buf)
 }
 
 impl Read for StageInput {
@@ -137,28 +133,4 @@ fn children(parent: libc::pid_t) -> Vec<libc::pid_t> {
             (ppid == parent && state != "Z").then_some(pid)
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::read_fd;
-
-    #[test]
-    fn read_past_int_max_is_clamped_instead_of_einval() {
-        let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        let sent = b"abc";
-        assert_eq!(
-            unsafe { libc::write(fds[1], sent.as_ptr().cast(), sent.len()) },
-            sent.len() as isize
-        );
-        let mut buf = [0u8; 3];
-        let read = unsafe { read_fd(fds[0], buf.as_mut_ptr(), libc::c_int::MAX as usize + 1) };
-        unsafe {
-            libc::close(fds[0]);
-            libc::close(fds[1]);
-        }
-        assert_eq!(read.unwrap(), 3);
-        assert_eq!(&buf, sent);
-    }
 }
