@@ -129,7 +129,7 @@ impl Sandbox {
 
     fn recall(&self, output: &[u8]) -> Vec<u8> {
         let text = std::str::from_utf8(output).unwrap();
-        let (_, rest) = text.split_once("| tessbit recall ").unwrap();
+        let (_, rest) = text.split_once("tessbit recall ").unwrap();
         let reference = &rest[..17];
         let back = self.tessbit(&["recall", reference], b"");
         assert!(back.status.success(), "{back:?}");
@@ -171,7 +171,7 @@ fn markers(output: &[u8]) -> Vec<&str> {
 #[test]
 fn a_range_read_after_a_full_read_becomes_one_line_that_recalls_its_bytes() {
     let sandbox = Sandbox::new();
-    sandbox.write(&source(240));
+    sandbox.write(&source(180));
     let (original, first) = sandbox.run(Some("s1"), "cat F");
     assert_eq!(first, original);
     let (original, second) = sandbox.run(Some("s1"), "sed -n '50,120p' F");
@@ -366,7 +366,8 @@ fn output_larger_than_the_agent_shows_inline_is_neither_indexed_nor_referenced()
     let (original, range) = sandbox.run(Some("s1"), "sed -n '400,520p' F");
     assert_eq!(range, original);
     let (original, again) = sandbox.run(Some("s1"), "cat F");
-    assert_eq!(again, original);
+    assert!(markers(&again).is_empty());
+    assert_eq!(sandbox.recall(&again), original);
 }
 
 #[test]

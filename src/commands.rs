@@ -9,7 +9,7 @@ mod run;
 mod stats;
 mod summarize;
 
-pub use filter::{REPEAT, repeated};
+pub use filter::{CAP, REPEAT, capped, repeated};
 
 use crate::cli::{self, Command};
 use futures_executor::block_on;
@@ -81,7 +81,12 @@ pub fn run(command: Command) -> Result<u8> {
             pipeline,
             session,
             label,
-        } => filter::filter(mode, store, pipeline, session, label, &mut out)?,
+            cap,
+        } => {
+            let code = filter::filter(mode, store, pipeline, session, label, cap, &mut out)?;
+            out.flush()?;
+            return Ok(code);
+        }
         Command::HookClaude(store) => hook::claude(store, &mut out),
         Command::HookCodex(store) => hook::codex(store, &mut out),
         Command::Run {

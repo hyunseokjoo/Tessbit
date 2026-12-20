@@ -26,6 +26,7 @@ pub enum Command {
         pipeline: bool,
         session: Option<String>,
         label: Option<String>,
+        cap: bool,
     },
     Summarize(summarize::Kind, OsString),
     SummarizeStore {
@@ -178,7 +179,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
         [arg, flags @ ..] if arg == "filter" => {
-            let (mut mode, mut store, mut pipeline) = (None, false, false);
+            let (mut mode, mut store, mut pipeline, mut cap) = (None, false, false, false);
             let (mut session, mut label) = (None, None);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
@@ -186,6 +187,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                 match flag.to_str() {
                     Some("--store") if !store => store = true,
                     Some("--pipeline") if !pipeline => pipeline = true,
+                    Some("--cap") if !cap => cap = true,
                     Some("--mode") if mode.is_none() => {
                         mode = Some(Mode::parse(value()?).ok_or(())?)
                     }
@@ -194,7 +196,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                     _ => return Err(()),
                 }
             }
-            if store && session.is_some() || label.is_some() && session.is_none() {
+            if store && (session.is_some() || cap) || label.is_some() && session.is_none() {
                 return Err(());
             }
             Ok(Command::Filter {
@@ -203,6 +205,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
                 pipeline,
                 session,
                 label,
+                cap,
             })
         }
         _ => Err(()),

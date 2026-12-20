@@ -15,7 +15,7 @@ workspace database, token counting, and stats types.
 |------|----------------|-------------|
 | `main.rs` | Binary entry: parse arguments, print usage, map the result to an exit code | `main` |
 | `commands.rs` | Command dispatch and helpers several commands share: `workspace`, `home`, `policy`, `filter`, `stage_input`, `warn` | `commands::run(Command)` |
-| `commands/filter.rs` | `tessbit filter` (`--store`, `--pipeline`) | `filter::filter` |
+| `commands/filter.rs` | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`) and the 8,000-character cap the Claude hook shares | `filter::filter`, `filter::capped` |
 | `commands/summarize.rs` | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
 | `commands/run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
 | `commands/stats.rs` | `tessbit stats` (text or JSON via `report/`), `status`, `usage import` | `stats::stats` |

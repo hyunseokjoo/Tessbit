@@ -223,8 +223,15 @@ continue to use scope IDs.
 
 `tessbit init --agent claude|codex --store` makes the hook keep the original
 output of each summarized segment, and `tessbit run --store -- <program>` does the
-same for one command. Recall one with `tessbit recall <ref>` and delete it with
-`tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
+same for one command. With `--store`, a hook result still over 8,000 characters
+after the lossless modes is cut to its first and last lines plus every line naming an
+error, fatal, panicked or failed, with one `… N lines omitted, restore: tessbit recall
+<ref>` line per gap. It is cut only when the command exited 0, the original was
+stored, and, for a result the Claude hook replaces after the fact, Claude reported no
+stderr. To read the exit code, the hook runs a `filter`
+segment as `{ <command>; printf '\n\036tessbit-exit:%d\n' $?; } | tessbit filter
+… --cap`. The filter removes that line and exits with the code. Recall one with
+`tessbit recall <ref>` and delete it with `tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
 (directory 0700, file 0600), at most 256 per scope and 64 MiB compressed; older
 ones are deleted first. SQLite may keep deleted bytes in free pages or the WAL
 until they are reused.
