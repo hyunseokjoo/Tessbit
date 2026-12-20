@@ -74,11 +74,19 @@ pub(crate) fn quote(word: &str) -> String {
 }
 
 pub(crate) fn session(event: &Object) -> Option<String> {
-    let id = event.field::<String>("session_id")?;
-    (!id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-    .then_some(id)
+    let valid = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    let id = event.field::<String>("session_id").filter(|id| valid(id))?;
+    match event.0.get("agent_id") {
+        None => Some(id),
+        Some(_) => {
+            let agent = event.field::<String>("agent_id").filter(|a| valid(a))?;
+            Some(format!("{id}/{agent}"))
+        }
+    }
 }

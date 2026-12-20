@@ -11,7 +11,7 @@ const WINDOW: usize = 6;
 const MIN_LINES: usize = 12;
 const RECENT: i64 = 20;
 const KEEP_OUTPUTS: i64 = 1024;
-const MAX_LINES: usize = 10_000;
+const MAX_SHOWN: usize = 30_000;
 const SEEDS: usize = 8;
 const MAX_LABEL: usize = 120;
 
@@ -31,30 +31,59 @@ impl Workspace {
         external_id: &str,
         label: Option<&str>,
         output: &[u8],
+        accept: impl FnOnce(&[u8]) -> bool,
     ) -> Result<Option<Vec<u8>>> {
-        if agent.trim().is_empty() || external_id.trim().is_empty() {
-            return Ok(None);
-        }
-        let lines: Vec<&[u8]> = output.split_inclusive(|&b| b == b'\n').collect();
-        if lines.len() > MAX_LINES {
+        if agent.trim().is_empty() || external_id.trim().is_empty() || output.len() > MAX_SHOWN {
             return Ok(None);
         }
         let Some(mut conn) = self.existing().await? else {
             return Ok(None);
         };
+        let lines: Vec<&[u8]> = output.split_inclusive(|&b| b == b'\n').collect();
         let label = label.and_then(clean);
         let windows = windows(&lines);
         let sha256 = Sha256::digest(output).to_vec();
         let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         let session = self.session_id(&mut tx, agent, external_id).await?;
-        let earlier: Vec<(Option<String>, Vec<u8>, Vec<u8>)> = query_as(
+        let earlier: Vec<Earlier> = query_as::<_, (Option<String>, Vec<u8>, Vec<u8>)>(
             "SELECT command, sha256, windows FROM session_output
              WHERE session_id = ? ORDER BY id DESC LIMIT ?",
         )
         .bind(session)
         .bind(RECENT)
         .fetch_all(&mut *tx)
-        .await?;
+        .await?
+        .into_iter()
+        .map(|(label, sha256, windows)| {
+            let windows = windows
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|w| u64::from_le_bytes(*w))
+                .collect();
+            (label, sha256, windows)
+        })
+        .collect();
+        let spans = spans(&lines, &windows, &sha256, &earlier);
+        let replaced = !spans.is_empty()
+            && !lines
+                .iter()
+                .any(|l| l.starts_with(REPEAT_MARKER.as_bytes()))
+            && {
+                let candidate = render(&lines, &spans, &earlier, "orig_000000000000");
+                candidate.len() < output.len() && accept(&candidate)
+            };
+        let replaced = match replaced {
+            true => {
+                let reference = self.insert_original(&mut tx, output).await?;
+                Some(render(&lines, &spans, &earlier, &reference))
+            }
+            false => None,
+        };
+        let indexed = match replaced {
+            Some(_) => Vec::new(),
+            None => windows.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
         let id: i64 = query_scalar(
             "INSERT INTO session_output(session_id, command, sha256, windows)
              VALUES (?, ?, ?, ?) RETURNING id",
@@ -62,12 +91,7 @@ impl Workspace {
         .bind(session)
         .bind(label.as_deref())
         .bind(&sha256)
-        .bind(
-            windows
-                .iter()
-                .flat_map(|w| w.to_le_bytes())
-                .collect::<Vec<u8>>(),
-        )
+        .bind(indexed)
         .fetch_one(&mut *tx)
         .await?;
         query(
@@ -81,31 +105,6 @@ impl Workspace {
         .bind(RECENT)
         .execute(&mut *tx)
         .await?;
-        let earlier: Vec<Earlier> = earlier
-            .into_iter()
-            .map(|(label, sha256, windows)| {
-                let windows = windows
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|w| u64::from_le_bytes(*w))
-                    .collect();
-                (label, sha256, windows)
-            })
-            .collect();
-        let spans = spans(&lines, &windows, &sha256, &earlier);
-        let placeholder = "orig_000000000000";
-        let replaced = if !spans.is_empty()
-            && !lines
-                .iter()
-                .any(|l| l.starts_with(REPEAT_MARKER.as_bytes()))
-            && render(&lines, &spans, &earlier, placeholder).len() < output.len()
-        {
-            let reference = self.insert_original(&mut tx, output).await?;
-            Some(render(&lines, &spans, &earlier, &reference))
-        } else {
-            None
-        };
         tx.commit().await?;
         Ok(replaced)
     }
@@ -139,8 +138,11 @@ fn windows(lines: &[&[u8]]) -> Vec<u64> {
 }
 
 fn spans(lines: &[&[u8]], windows: &[u64], sha256: &[u8], earlier: &[Earlier]) -> Vec<Span> {
-    if lines.iter().any(|l| !l.trim_ascii().is_empty())
-        && let Some(index) = earlier.iter().position(|e| e.1 == sha256)
+    if lines.len() >= MIN_LINES
+        && lines.iter().any(|l| !l.trim_ascii().is_empty())
+        && let Some(index) = earlier
+            .iter()
+            .position(|e| e.1 == sha256 && !e.2.is_empty())
     {
         return vec![Span {
             start: 0,

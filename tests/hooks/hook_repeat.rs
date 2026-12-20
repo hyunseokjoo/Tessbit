@@ -95,11 +95,24 @@ impl Sandbox {
     }
 
     fn post(&self, session: &str, command: &str, stdout: &str) -> Option<String> {
-        let event = json!({
+        self.post_as(session, None, command, stdout)
+    }
+
+    fn post_as(
+        &self,
+        session: &str,
+        agent: Option<&str>,
+        command: &str,
+        stdout: &str,
+    ) -> Option<String> {
+        let mut event = json!({
             "session_id": session, "hook_event_name": "PostToolUse", "tool_name": "Bash",
             "tool_input": {"command": command},
             "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}
         });
+        if let Some(agent) = agent {
+            event["agent_id"] = json!(agent);
+        }
         let out = self.tessbit(
             &["hook", "claude", "--store"],
             &serde_json::to_vec(&event).unwrap(),
@@ -319,5 +332,86 @@ fn the_index_keeps_only_window_hashes_and_command_labels() {
         sandbox
             .sql("SELECT reference FROM stored_original")
             .is_empty()
+    );
+}
+
+#[test]
+fn subagents_sharing_the_parent_session_id_do_not_see_each_others_output() {
+    let sandbox = Sandbox::new();
+    let text = source(40).concat();
+    assert_eq!(sandbox.post_as("p", None, "cat a; cat F", &text), None);
+    assert_eq!(
+        sandbox.post_as("p", Some("a1"), "cat a; cat F", &text),
+        None
+    );
+    assert_eq!(
+        sandbox.post_as("p", Some("a2"), "cat a; cat F", &text),
+        None
+    );
+    assert!(
+        sandbox
+            .post_as("p", Some("a1"), "cat a; cat F", &text)
+            .is_some()
+    );
+    assert!(sandbox.post("p", "cat a; cat F", &text).is_some());
+}
+
+#[test]
+fn output_larger_than_the_agent_shows_inline_is_neither_indexed_nor_referenced() {
+    let sandbox = Sandbox::new();
+    let lines = source(800);
+    assert!(lines.concat().len() > 30_000);
+    sandbox.write(&lines);
+    sandbox.run(Some("s1"), "cat F");
+    let (original, range) = sandbox.run(Some("s1"), "sed -n '400,520p' F");
+    assert_eq!(range, original);
+    let (original, again) = sandbox.run(Some("s1"), "cat F");
+    assert_eq!(again, original);
+}
+
+#[test]
+fn a_referenced_output_is_not_itself_a_source_for_later_references() {
+    let sandbox = Sandbox::new();
+    sandbox.write(&source(200));
+    sandbox.run(Some("s1"), "cat F");
+    let (_, second) = sandbox.run(Some("s1"), "sed -n '50,120p' F");
+    let (_, third) = sandbox.run(Some("s1"), "sed -n '50,120p' F");
+    for output in [&second, &third] {
+        let found = markers(output);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].starts_with("[= 71 lines shown earlier: cat F, lines 50-120 | "),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_short_identical_output_stays_original() {
+    let sandbox = Sandbox::new();
+    sandbox.write(&source(5));
+    sandbox.run(Some("s1"), "cat F");
+    let (original, again) = sandbox.run(Some("s1"), "cat F");
+    assert_eq!(again, original);
+}
+
+#[test]
+fn a_reference_that_breaks_a_smaller_mode_output_is_not_used() {
+    let sandbox = Sandbox::new();
+    let paths: Vec<String> = (0..300)
+        .map(|i| format!("./src/deep/dir/file_{i:03}.rs\n"))
+        .collect();
+    let filter = |args: &[&str], input: &[String]| {
+        let args = [&["filter", "--mode", "paths"], args].concat();
+        sandbox.tessbit(&args, input.concat().as_bytes()).stdout
+    };
+    filter(&["--session", "claude:s1"], &paths[100..141]);
+    let plain = filter(&[], &paths);
+    let session = filter(&["--session", "claude:s1"], &paths);
+    assert!(
+        session.len() <= plain.len(),
+        "{} > {}",
+        session.len(),
+        plain.len()
     );
 }

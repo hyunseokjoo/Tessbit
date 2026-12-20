@@ -18,11 +18,18 @@ pub fn repeated(
     let Some((agent, external)) = session.split_once(':') else {
         return Ok(None);
     };
-    let Ok(Some(replaced)) = block_on(ws.repeat(agent, external, label, input)) else {
+    let policy = super::policy(ws);
+    let shorter = |text: &[u8]| -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        policy.filter_with(mode, text, &mut out, tessbit::filter)?;
+        Ok(out)
+    };
+    let plain = shorter(input)?.len();
+    let accept = |text: &[u8]| shorter(text).is_ok_and(|out| out.len() < plain);
+    let Ok(Some(replaced)) = block_on(ws.repeat(agent, external, label, input, accept)) else {
         return Ok(None);
     };
-    let mut candidate = Vec::new();
-    super::filter(mode, &replaced[..], &mut candidate).map_err(io::Error::other)?;
+    let candidate = shorter(&replaced)?;
     let filtered = FilterEngine::new(&[&Summary(&candidate)]).filter(input, &mut *out)?;
     Ok(Some(filtered))
 }
