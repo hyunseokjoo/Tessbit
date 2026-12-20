@@ -58,6 +58,8 @@ const PIPEFAIL: &str = "set -o pipefail; ";
 
 const STATUS: &str = r"; printf '\n\036tessbit-exit:%d\n' $?; }";
 
+const RELAY: &str = "filter --stderr --pipeline; } 3>&1";
+
 const MAX_COMMAND: usize = 10_000;
 
 const LABEL: usize = 120;
@@ -127,7 +129,10 @@ pub(crate) fn rewrite(
                 continue;
             };
             let last = pipeline.last()?;
-            let cap = store && wrap.starts_with("filter ");
+            let timed = program(&pipeline[0].words).is_some_and(|(_, args)| {
+                pipeline[0].words[..pipeline[0].words.len() - 1 - args.len()].contains(&"time")
+            });
+            let cap = store && wrap.starts_with("filter ") && !timed;
             let mut filter = format!("{stem}{wrap} --pipeline");
             if let Some(id) = session.filter(|_| cap) {
                 match agent {
@@ -159,14 +164,19 @@ pub(crate) fn rewrite(
                     inserts.push((script.starts[index], PIPEFAIL.into()));
                     pipefail_set = true;
                 }
+                let relay = cap && agent == Agent::Claude;
                 if cap {
-                    inserts.push((pipeline[0].start, "{ ".into()));
+                    let open = if relay { "{ { { " } else { "{ " };
+                    inserts.push((pipeline[0].start, open.into()));
                 }
-                let merge = agent == Agent::Claude && !last.redirected;
-                inserts.push((
-                    last.end,
-                    format!("{}{status}{filter}", if merge { " 2>&1" } else { "" }),
-                ));
+                let mut end = String::new();
+                if agent == Agent::Claude && !last.redirected {
+                    end.push_str(" 2>&1");
+                }
+                if relay {
+                    end.push_str(&format!(" 1>&3 3>&-; }}{stem}{RELAY}"));
+                }
+                inserts.push((last.end, format!("{end}{status}{filter}")));
             }
         }
     }
@@ -555,6 +565,8 @@ mod tests {
         format!("{STEM}filter --mode {mode} --pipeline")
     }
 
+    const R: &str = " 1>&3 3>&-; } | /opt/tessbit filter --stderr --pipeline; } 3>&1";
+
     fn s(kind: &str) -> String {
         format!("{STEM}summarize --store {kind} --pipeline")
     }
@@ -822,7 +834,7 @@ mod tests {
         assert_eq!(
             stored("cd /r && git status && git diff", Agent::Claude).unwrap(),
             format!(
-                "set -o pipefail; cd /r && {{ git status 2>&1{STATUS}{} --cap && git diff 2>&1{}",
+                "set -o pipefail; cd /r && {{ {{ {{ git status 2>&1{R}{STATUS}{} --cap && git diff 2>&1{}",
                 f("git-status"),
                 s("diff")
             )
@@ -842,7 +854,7 @@ mod tests {
         assert_eq!(
             stored("cat a; ls -la", Agent::Claude).unwrap(),
             format!(
-                "cat a; set -o pipefail; {{ ls -la 2>&1{STATUS}{} --cap",
+                "cat a; set -o pipefail; {{ {{ {{ ls -la 2>&1{R}{STATUS}{} --cap",
                 f("ls-long")
             )
         );
@@ -870,7 +882,7 @@ mod tests {
         assert_eq!(
             session("sed -n '1,9p' F", Agent::Claude, true).unwrap(),
             format!(
-                r"set -o pipefail; {{ sed -n '1,9p' F 2>&1{STATUS}{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F' --cap",
+                r"set -o pipefail; {{ {{ {{ sed -n '1,9p' F 2>&1{R}{STATUS}{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F' --cap",
                 f("logs")
             )
         );
@@ -908,6 +920,17 @@ mod tests {
             session(&huge, Agent::Claude, true),
             rewrite(&huge, STEM, Agent::Claude, true, None)
         );
+    }
+
+    #[test]
+    fn timed_segments_are_not_grouped_for_the_cap() {
+        for command in ["time cat a", "A=1 time cat a", "time grep x a | head -3"] {
+            let stored = rewrite(command, STEM, Agent::Claude, true, None).unwrap();
+            assert!(
+                !stored.contains("--cap") && !stored.contains('{'),
+                "{stored}"
+            );
+        }
     }
 
     #[test]

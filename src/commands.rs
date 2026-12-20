@@ -88,6 +88,7 @@ pub fn run(command: Command) -> Result<u8> {
             return Ok(code);
         }
         Command::HookClaude(store) => hook::claude(store, &mut out),
+        Command::Relay => filter::relay(&mut out)?,
         Command::HookCodex(store) => hook::codex(store, &mut out),
         Command::Run {
             program,

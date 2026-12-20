@@ -1,7 +1,7 @@
 use super::{stage_input, warn, workspace};
 use crate::summarize::Summary;
 use futures_executor::block_on;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use tessbit::{FilterEngine, Filtered, Mode, Result, Workspace};
 
 pub const REPEAT: &str = "repeat";
@@ -12,6 +12,7 @@ const KEEP_CHARS: usize = 3_800;
 const PLACEHOLDER: &str = "orig_000000000000";
 const EXIT: &[u8] = b"\n\x1etessbit-exit:";
 const MAX_TRAILER: usize = EXIT.len() + 4;
+const STDERR: &[u8] = b"\x1etessbit-stderr\n";
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
 
 fn exit_status(bytes: &mut Vec<u8>) -> Option<u8> {
@@ -27,10 +28,33 @@ fn exit_status(bytes: &mut Vec<u8>) -> Option<u8> {
     Some(code)
 }
 
+fn unmark(bytes: &mut Vec<u8>) -> bool {
+    let Some(at) = bytes.windows(STDERR.len()).position(|w| w == STDERR) else {
+        return false;
+    };
+    bytes.drain(at..at + STDERR.len());
+    true
+}
+
+pub fn relay(out: &mut impl Write) -> Result<()> {
+    let mut input = io::BufReader::new(stage_input(true));
+    if !input.fill_buf()?.is_empty() {
+        out.write_all(STDERR)?;
+    }
+    io::copy(&mut input, out)?;
+    out.flush()?;
+    #[cfg(unix)]
+    if crate::pipeline::detached() {
+        crate::pipeline::drain_in_background();
+    }
+    Ok(())
+}
+
 struct Trailed<R> {
     inner: R,
     held: Vec<u8>,
     ended: bool,
+    marked: bool,
     status: Option<u8>,
 }
 
@@ -38,6 +62,9 @@ impl<R: Read> Read for Trailed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             let keep = if self.ended { 0 } else { MAX_TRAILER };
+            if !self.marked {
+                self.marked = unmark(&mut self.held);
+            }
             if self.held.len() > keep {
                 let n = (self.held.len() - keep).min(buf.len());
                 buf[..n].copy_from_slice(&self.held[..n]);
@@ -188,6 +215,7 @@ pub fn filter(
                     inner: input,
                     held: Vec::new(),
                     ended: false,
+                    marked: false,
                     status: None,
                 };
                 let filtered = super::filter(mode, &mut input, &mut *out)?;
@@ -199,6 +227,7 @@ pub fn filter(
         } else {
             let code = if cap { exit_status(&mut bytes) } else { None };
             status = code.unwrap_or(0);
+            let stderr = cap && unmark(&mut bytes);
             let ws = workspace().ok();
             let mut shown = Vec::new();
             let repeated = match (&ws, &session) {
@@ -211,8 +240,8 @@ pub fn filter(
                 Some(filtered) => (REPEAT, filtered),
                 None => (mode.name(), super::filter(mode, &bytes[..], &mut shown)?),
             };
-            let capped = match (code, &ws) {
-                (Some(0), Some(ws)) => capped(ws, &bytes, &shown, &mut *out)?,
+            let capped = match (code, stderr, &ws) {
+                (Some(0), false, Some(ws)) => capped(ws, &bytes, &shown, &mut *out)?,
                 _ => None,
             };
             match capped {
@@ -243,4 +272,31 @@ pub fn filter(
         warn(format_args!("tessbit: statistics unavailable: {err}"));
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_word_keeps_its_line_whatever_the_case() {
+        let filler = |side: &str| -> String {
+            (0..600)
+                .map(|i| format!("plain {side} line {i} of output\n"))
+                .collect()
+        };
+        let errors = [
+            "build ErRoR in step 4\n",
+            "FaTaL: disk is gone\n",
+            "thread 'x' PaNiCkEd at src/a.rs\n",
+            "test b ... fAiLeD\n",
+        ];
+        let text = format!("{}{}{}", filler("a"), errors.concat(), filler("b"));
+        let cut = cut(&text, PLACEHOLDER);
+        assert!(cut.len() < text.len() / 2);
+        for line in errors {
+            assert!(cut.contains(line), "{line}");
+        }
+        assert!(!cut.contains("plain a line 599 of") && !cut.contains("plain b line 0 of"));
+    }
 }

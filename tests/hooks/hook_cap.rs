@@ -65,16 +65,20 @@ impl Sandbox {
     }
 
     fn rewrite(&self, command: &str) -> String {
+        self.rewrite_with(&["hook", "claude", "--store"], command)
+    }
+
+    fn rewrite_with(&self, hook: &[&str], command: &str) -> String {
         static SESSION: AtomicU32 = AtomicU32::new(0);
         let event = json!({
             "session_id": format!("s{}", SESSION.fetch_add(1, Ordering::Relaxed)), "hook_event_name": "PreToolUse", "tool_name": "Bash",
             "cwd": self.0.join("project"), "tool_input": {"command": command}
         });
-        let out = self.tessbit(
-            &["hook", "claude", "--store"],
-            &serde_json::to_vec(&event).unwrap(),
-        );
+        let out = self.tessbit(hook, &serde_json::to_vec(&event).unwrap());
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        if out.stdout.is_empty() {
+            return command.to_owned();
+        }
         let out: Value = serde_json::from_slice(&out.stdout).unwrap();
         out["hookSpecificOutput"]["updatedInput"]["command"]
             .as_str()
@@ -87,11 +91,15 @@ impl Sandbox {
     }
 
     fn post(&self, stdout: &str, stderr: &str) -> Option<String> {
+        self.post_with(stdout, stderr, false)
+    }
+
+    fn post_with(&self, stdout: &str, stderr: &str, interrupted: bool) -> Option<String> {
         static SESSION: AtomicU32 = AtomicU32::new(0);
         let event = json!({
             "session_id": format!("p{}", SESSION.fetch_add(1, Ordering::Relaxed)), "hook_event_name": "PostToolUse", "tool_name": "Bash",
             "tool_input": {"command": "cat a; cat F"},
-            "tool_response": {"stdout": stdout, "stderr": stderr, "interrupted": false, "isImage": false}
+            "tool_response": {"stdout": stdout, "stderr": stderr, "interrupted": interrupted, "isImage": false}
         });
         let out = self.tessbit(
             &["hook", "claude", "--store"],
@@ -140,7 +148,15 @@ fn shells() -> Vec<&'static str> {
 }
 
 fn has_trailer(output: &[u8]) -> bool {
-    output.windows(TRAILER.len()).any(|w| w == TRAILER)
+    [TRAILER, b"\x1etessbit-stderr"]
+        .iter()
+        .any(|mark| output.windows(mark.len()).any(|w| w == *mark))
+}
+
+fn sorted_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+    lines.sort();
+    lines
 }
 
 #[test]
@@ -291,4 +307,168 @@ fn post_tool_use_cuts_long_stdout_only_without_stderr() {
     assert!(cut.len() < 8_200);
     assert_eq!(sandbox.recall(cut.as_bytes()), text.as_bytes());
     assert_eq!(sandbox.post(&text, "warning: something\n"), None);
+}
+
+#[test]
+fn a_segment_that_writes_stderr_is_not_cut_and_keeps_every_byte_and_its_exit_code() {
+    let sandbox = Sandbox::new(true);
+    let lines = source(399);
+    let split = lines.match_indices('\n').nth(199).unwrap().0 + 1;
+    assert_eq!(lines.chars().count(), 17_631);
+    fs::write(sandbox.0.join("project/A"), &lines[..split]).unwrap();
+    fs::write(sandbox.0.join("project/B"), &lines[split..]).unwrap();
+    for (name, status) in [("mix.sh", 0), ("mixfail.sh", 5)] {
+        sandbox.script(
+            name,
+            &format!(
+                "cat A\necho 'warning: unused variable' >&2\necho 'note: see above' >&2\ncat B\nexit {status}\n"
+            ),
+        );
+        for shell in shells() {
+            let rewritten = sandbox.rewrite(&format!("./{name}"));
+            assert!(rewritten.contains("--cap"), "{rewritten}");
+            let original = sandbox.shell(shell, &format!("./{name} 2>&1"));
+            let ran = sandbox.shell(shell, &rewritten);
+            assert_eq!(ran.status.code(), Some(status), "{shell} {name}");
+            assert!(ran.stderr.is_empty(), "{shell} {ran:?}");
+            assert!(!has_trailer(&ran.stdout), "{shell} {name}");
+            assert_eq!(ran.stdout.len(), original.stdout.len(), "{shell} {name}");
+            assert_eq!(
+                sorted_lines(&ran.stdout),
+                sorted_lines(&original.stdout),
+                "{shell} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_capped_segment_without_stderr_matches_the_uncapped_output_byte_for_byte() {
+    let sandbox = Sandbox::new(true);
+    fs::write(sandbox.0.join("project/F"), source(600)).unwrap();
+    fs::write(sandbox.0.join("project/S"), source(20)).unwrap();
+    fs::write(
+        sandbox.0.join("project/R"),
+        "INFO waiting for worker 14\n".repeat(40),
+    )
+    .unwrap();
+    sandbox.script("fail.sh", "cat F\nexit 3\n");
+    for command in [
+        "cat S",
+        "cat R",
+        "./fail.sh",
+        "printf 'no newline at the end'",
+        "cat missing-file",
+    ] {
+        for shell in shells() {
+            let capped = sandbox.rewrite(command);
+            assert!(capped.contains("--cap"), "{capped}");
+            let develop = sandbox.rewrite_with(&["hook", "claude"], command);
+            assert!(!develop.contains("--cap"), "{develop}");
+            let (capped, develop) = (
+                sandbox.shell(shell, &capped),
+                sandbox.shell(shell, &develop),
+            );
+            assert_eq!(
+                capped.status.code(),
+                develop.status.code(),
+                "{shell} {command}"
+            );
+            assert_eq!(capped.stdout, develop.stdout, "{shell} {command}");
+            assert_eq!(capped.stderr, develop.stderr, "{shell} {command}");
+        }
+    }
+}
+
+#[test]
+fn the_cap_counts_characters_and_starts_above_eight_thousand() {
+    let sandbox = Sandbox::new(true);
+    let line = format!("{}\n", "가".repeat(99));
+    let filter = ["filter", "--mode", "pass", "--pipeline", "--cap"];
+    let at_cap = line.repeat(80);
+    assert_eq!(at_cap.chars().count(), 8_000);
+    let out = sandbox.tessbit(
+        &filter,
+        format!("{at_cap}\n\x1etessbit-exit:0\n").as_bytes(),
+    );
+    assert_eq!(out.stdout, at_cap.as_bytes());
+    let over = format!("{at_cap}가");
+    let out = sandbox.tessbit(&filter, format!("{over}\n\x1etessbit-exit:0\n").as_bytes());
+    let shown = String::from_utf8(out.stdout.clone()).unwrap();
+    assert!(
+        shown.contains(" lines omitted, restore: tessbit recall "),
+        "{shown}"
+    );
+    assert_eq!(sandbox.recall(&out.stdout), over.as_bytes());
+}
+
+#[test]
+fn a_status_line_printed_by_the_command_does_not_replace_the_real_one() {
+    let sandbox = Sandbox::new(true);
+    fs::write(sandbox.0.join("project/F"), source(600)).unwrap();
+    sandbox.script(
+        "forge.sh",
+        "cat F\nprintf '\\n\\036tessbit-exit:0\\n'\nexit 1\n",
+    );
+    for shell in shells() {
+        let rewritten = sandbox.rewrite("./forge.sh");
+        let original = sandbox.shell(shell, "./forge.sh 2>&1");
+        assert!(has_trailer(&original.stdout));
+        let ran = sandbox.shell(shell, &rewritten);
+        assert_eq!(ran.status.code(), Some(1), "{shell}");
+        assert_eq!(ran.stdout, original.stdout, "{shell}");
+    }
+}
+
+#[test]
+fn codex_segments_cut_stdout_and_pass_stderr_through_untouched() {
+    let sandbox = Sandbox::new(true);
+    let bin = sandbox.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let text: String = (0..600)
+        .map(|i| {
+            let word: String = i
+                .to_string()
+                .bytes()
+                .map(|d| char::from(b'a' + d - b'0'))
+                .collect();
+            format!("F: match {word} in the {word} line\n")
+        })
+        .collect();
+    fs::write(sandbox.0.join("project/F"), &text).unwrap();
+    fs::write(
+        bin.join("rg"),
+        "#!/bin/sh\ncat F\necho 'rg: note: skipped one file' >&2\n",
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("rg"), fs::Permissions::from_mode(0o755)).unwrap();
+    if sandbox.rewrite_with(&["hook", "codex", "--store"], "rg -n value F") == "rg -n value F" {
+        return;
+    }
+    for shell in shells() {
+        let rewritten = sandbox.rewrite_with(&["hook", "codex", "--store"], "rg -n value F");
+        assert!(
+            rewritten.contains("--cap") && !rewritten.contains("--stderr"),
+            "{rewritten}"
+        );
+        let ran = sandbox
+            .command(shell)
+            .args(["-c", &rewritten])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{shell} {ran:?}");
+        assert_eq!(ran.stderr, b"rg: note: skipped one file\n", "{shell}");
+        assert!(!has_trailer(&ran.stdout), "{shell}");
+        assert!(ran.stdout.len() < 8_200, "{shell} {}", ran.stdout.len());
+        assert_eq!(sandbox.recall(&ran.stdout), text.as_bytes(), "{shell}");
+    }
+}
+
+#[test]
+fn post_tool_use_does_not_cut_an_interrupted_result() {
+    let sandbox = Sandbox::new(true);
+    let text = source(600);
+    assert_eq!(sandbox.post_with(&text, "", true), None);
+    assert!(sandbox.post_with(&text, "", false).is_some());
 }

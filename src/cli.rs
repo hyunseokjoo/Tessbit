@@ -43,6 +43,7 @@ pub enum Command {
     Forget(String),
     HookClaude(bool),
     HookCodex(bool),
+    Relay,
     Bit {
         name: String,
         enabled: bool,
@@ -178,6 +179,11 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
         )),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg] if arg == "--version" => Ok(Command::Version),
+        [arg, flag, pipeline]
+            if arg == "filter" && flag == "--stderr" && pipeline == "--pipeline" =>
+        {
+            Ok(Command::Relay)
+        }
         [arg, flags @ ..] if arg == "filter" => {
             let (mut mode, mut store, mut pipeline, mut cap) = (None, false, false, false);
             let (mut session, mut label) = (None, None);
