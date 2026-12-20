@@ -353,3 +353,320 @@ fn results_with_the_same_id_in_different_files_count_separately() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+const SYS: &str = "You are SECRET_SYSTEM.\n";
+const MEMORY: &str = "# Memory\nSECRET_MEMORY_RULES\n";
+const CHUNK0: &str = "<system-reminder>\nCodebase and user instructions are shown below.\n";
+const CHUNK1: &str = "/secret/CLAUDE.md (project instructions):\nSECRET_CLAUDE_MD\n";
+const MEMORY_FILE: &str =
+    "Contents of /secret/MEMORY.md (auto-memory):\nSECRET_MEMORY\n</system-reminder>";
+const HOOK: &str = "SessionStart:startup hook success: SECRET_HOOK\n\n";
+const SKILLS: &str = "The following skills are available for use with the Skill tool:\n\n- pstack:tdd: SECRET_SKILL_DESC\n- plain: SECRET_SKILL_DESC\n\n";
+const AGENTS: &str = "Available agent types for the Agent tool:\n- pstack:poteto-agent: SECRET_AGENT_DESC\n- general-purpose: SECRET_AGENT_DESC\n\n";
+const DEFERRED: &str = "The following deferred tools are now available via ToolSearch:\nmcp__srv__other\nmcp__idle__x\nWebFetch\n";
+const PROMPT: &str = "SECRET_PROMPT";
+const BASE: &str = "You are Codex, SECRET_BASE";
+const CSKILLS: &str = "<skills_instructions>\n- `r0` = `/secret/skills`\n- pstack:tdd: SECRET (file: r0/x/SKILL.md)\n- imagegen: SECRET (file: r0/y)\n</skills_instructions>";
+const CTOOLS: &str =
+    "<tools>\n- mcp__node_repl: SECRET\n- mcp__codex_apps__gmail: SECRET\n</tools>";
+const ROLE: &str = "<multi_agent_role>SECRET_ROLE</multi_agent_role>";
+const DEV: &str = "SECRET_DEV";
+const AGENTS_MD: &str = "# AGENTS.md instructions\nSECRET_AGENTS_MD";
+const ENV: &str = "<environment_context>SECRET_ENV</environment_context>";
+
+fn n(text: &str) -> u64 {
+    count_tokens(text).unwrap()
+}
+
+fn spread(prefix: u64, parts: &[(&'static str, u64)]) -> Vec<(&'static str, u64)> {
+    let total = parts.iter().map(|p| p.1).sum::<u64>();
+    let mut out = parts
+        .iter()
+        .map(|&(name, p)| (name, prefix * p / total))
+        .collect::<Vec<_>>();
+    let left = prefix - out.iter().map(|p| p.1).sum::<u64>();
+    let largest = parts.iter().map(|p| p.1).max().unwrap();
+    let i = parts.iter().position(|p| p.1 == largest).unwrap();
+    out[i].1 += left;
+    out
+}
+
+fn by_name<'a>(rows: &'a Value, name: &str) -> &'a Value {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap_or_else(|| panic!("{name} missing"))
+}
+
+fn listed(rows: &Value) -> Vec<(String, u64, u64, u64)> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap().to_owned(),
+                r["sessions"].as_u64().unwrap(),
+                r["median"].as_u64().unwrap(),
+                r["calls"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn rows4(rows: &[(&str, u64, u64, u64)]) -> Vec<(String, u64, u64, u64)> {
+    rows.iter()
+        .map(|&(name, a, b, c)| (name.to_owned(), a, b, c))
+        .collect()
+}
+
+fn check_components(
+    composition: &Value,
+    expected: &[(&'static str, u64)],
+    prefix: u64,
+    costs: &[(&str, f64)],
+    cost_total: f64,
+) {
+    let components = &composition["components"];
+    let mut sum = 0;
+    for row in components.as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        let want = expected
+            .iter()
+            .filter(|e| e.0 == name)
+            .map(|e| e.1)
+            .sum::<u64>();
+        assert_eq!(row["tokens"].as_u64().unwrap(), want, "{name}");
+        sum += want;
+    }
+    assert_eq!(sum, prefix);
+    for &(name, cost) in costs {
+        let got = by_name(components, name)["cost_percent"].as_f64().unwrap();
+        assert!((got - 100.0 * cost / cost_total).abs() < 1e-9, "{name}");
+    }
+}
+
+#[test]
+fn prefix_composition_matches_hand_computed_split_and_leaks_nothing() {
+    let root = std::env::temp_dir().join(format!("tessbit-audit-prefix-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let projects = root.join(".claude/projects/p");
+    let bash_tool = json!({"name": "Bash", "description": "SECRET_TOOL_DESC", "input_schema": {"type": "object"}});
+    let mcp_tool =
+        json!({"name": "mcp__srv__do", "description": "SECRET_MCP_DESC", "input_schema": {}});
+    let mcp_added = json!({"name": "mcp__srv__added", "description": "SECRET_ADDED_DESC"});
+    let at = "2099-01-01T00:00:00Z";
+    let uses = json!([
+        {"type": "tool_use", "id": "u1", "name": "Skill", "input": {"skill": "pstack:tdd"}},
+        {"type": "tool_use", "id": "u2", "name": "Agent", "input": {"subagent_type": "pstack:poteto-agent", "prompt": "SECRET_TASK"}},
+        {"type": "tool_use", "id": "u3", "name": "mcp__srv__do", "input": {}},
+        {"type": "tool_use", "id": "u4", "name": "Bash", "input": {"command": "ls /secret"}},
+    ]);
+    write(
+        &projects.join("main.jsonl"),
+        &[
+            json!({"type": "api-request-shape", "shapeHash": "S1", "shape": {
+                "system": [{"type": "text", "text": format!("{SYS}{MEMORY}")}],
+                "tools": [bash_tool, mcp_tool]}}),
+            json!({"type": "api-request-blob", "hash": "B1", "message": {"role": "user", "content": [
+                {"type": "text", "text": format!("{CHUNK0}\nContents of {CHUNK1}{MEMORY_FILE}")},
+                {"type": "text", "text": PROMPT}]}}),
+            json!({"type": "api-request-blob", "hash": "B2", "message": {"role": "system", "content": [
+                {"type": "text", "text": format!("{HOOK}{SKILLS}{AGENTS}{DEFERRED}")},
+                {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": mcp_added}}]}}),
+            json!({"type": "api-request", "shapeHash": "S1", "tail": ["B1", "B2"]}),
+            assistant("m1", at, [0, 1000, 1000, 0, 10, 0], uses),
+            json!({"type": "api-request-shape", "shapeHash": "S9", "shape": {"system": [{"type": "text", "text": "SECRET_LATER"}], "tools": []}}),
+            json!({"type": "api-request", "shapeHash": "S9", "tail": []}),
+            assistant(
+                "m2",
+                "2099-01-01T00:01:00Z",
+                [10, 100, 0, 1000, 5, 0],
+                json!([{"type": "tool_use", "id": "u5", "name": "Agent", "input": {}}]),
+            ),
+        ],
+    );
+    write(
+        &projects.join("main/subagents/agent-a.jsonl"),
+        &[
+            json!({"type": "api-request-shape", "shapeHash": "S2", "shape": {"system": [{"type": "text", "text": "SECRET_SUB"}], "tools": []}}),
+            json!({"type": "api-request", "shapeHash": "S2", "tail": ["missing"]}),
+            assistant("m3", at, [0, 500, 0, 0, 1, 0], json!([])),
+        ],
+    );
+    write(
+        &projects.join("bare.jsonl"),
+        &[assistant("m4", at, [0, 300, 0, 0, 0, 0], json!([]))],
+    );
+    let group = |name: &str, tools: &[&str]| {
+        json!({"type": "namespace", "name": name, "description": "SECRET_GROUP_DESC",
+               "tools": tools.iter().map(|t| json!({"name": t, "description": "SECRET"})).collect::<Vec<_>>()})
+    };
+    let groups = [
+        group("functions", &["exec"]),
+        group("collaboration", &["spawn_agent"]),
+        group("mcp__node_repl", &["js", "js_reset"]),
+    ];
+    let message = |role: &str, texts: &[&str]| {
+        json!({"type": "response_item", "timestamp": at, "payload": {"type": "message", "role": role,
+               "content": texts.iter().map(|t| json!({"type": "input_text", "text": t})).collect::<Vec<_>>()}})
+    };
+    let call = |name: &str, namespace: Option<&str>, id: &str| {
+        json!({"type": "response_item", "timestamp": at, "payload": {"type": "function_call", "name": name,
+               "namespace": namespace, "call_id": id, "arguments": "SECRET_ARGS"}})
+    };
+    let usage = |id: &str, input: u64, cached: u64| {
+        json!({"type": "token_usage_record", "timestamp": at, "payload": {"response_id": id,
+            "usage": {"input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": 5}}})
+    };
+    write(
+        &root.join(".codex/sessions/2099/01/01/rollout.jsonl"),
+        &[
+            json!({"type": "session_meta", "timestamp": at, "payload": {"source": "exec", "base_instructions": {"text": BASE}}}),
+            json!({"type": "response_item", "timestamp": at, "payload": {"type": "additional_tools", "role": "developer", "tools": groups}}),
+            message("developer", &[BASE, CSKILLS, CTOOLS, ROLE, DEV]),
+            message("user", &[AGENTS_MD, ENV]),
+            message("user", &[PROMPT]),
+            json!({"type": "response_item", "timestamp": at, "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c1", "input": "SECRET_SCRIPT"}}),
+            call("spawn_agent", Some("collaboration"), "c2"),
+            usage("r1", 1000, 0),
+            message(
+                "developer",
+                &["<skills_instructions>\n- late:skill: SECRET"],
+            ),
+            message(
+                "user",
+                &["<skill>\n<name>pstack:tdd</name>\n<path>/secret</path>"],
+            ),
+            call("js", Some("mcp__node_repl"), "c3"),
+            usage("r2", 1200, 1000),
+        ],
+    );
+
+    let report: Value = serde_json::from_str(&audit(&root, None, &["--json"])).unwrap();
+    let claude = &report["providers"][0];
+    assert_eq!(claude["input_composition"][0]["tokens"], 2800);
+    let composition = &claude["prefix_composition"];
+    assert_eq!(composition["sessions"], 3);
+    assert_eq!(composition["unattributed_sessions"], 1);
+    let bash_def = n(&json!({"name": "Bash", "description": "SECRET_TOOL_DESC", "input_schema": {"type": "object"}}).to_string());
+    let mcp_defs =
+        n(
+            &json!({"name": "mcp__srv__do", "description": "SECRET_MCP_DESC", "input_schema": {}})
+                .to_string(),
+        ) + n(&json!({"name": "mcp__srv__added", "description": "SECRET_ADDED_DESC"}).to_string());
+    let main = [
+        ("system", n(SYS)),
+        ("builtin_tools", bash_def),
+        ("mcp_tools", mcp_defs),
+        ("deferred_tools", n(DEFERRED)),
+        ("skills", n(SKILLS)),
+        ("agents", n(AGENTS)),
+        ("session_start_hooks", n(HOOK)),
+        (
+            "instruction_files",
+            n(&format!("{CHUNK0}\nContents of {CHUNK1}")),
+        ),
+        ("memory", n(MEMORY) + n(MEMORY_FILE)),
+        ("first_user_message", n(PROMPT)),
+    ];
+    let total = main.iter().map(|p| p.1).sum::<u64>() as f64;
+    let mut expected = spread(2000, &main);
+    expected.extend([("system", 500), ("unattributed", 300)]);
+    let skills_cost = 2100.0 * n(SKILLS) as f64 / total;
+    let system_cost = 2100.0 * n(SYS) as f64 / total + 625.0;
+    check_components(
+        composition,
+        &expected,
+        2800,
+        &[
+            ("skills", skills_cost),
+            ("system", system_cost),
+            ("unattributed", 375.0),
+        ],
+        3315.0,
+    );
+    let lists = &composition["listed_vs_used"];
+    assert_eq!(
+        listed(&lists["mcp_servers"]),
+        rows4(&[("srv", 1, 2, 1), ("idle", 1, 1, 0)])
+    );
+    assert_eq!(
+        listed(&lists["skills"]),
+        rows4(&[("pstack", 1, 1, 1), ("(none)", 1, 1, 0)])
+    );
+    assert_eq!(
+        listed(&lists["agents"]),
+        rows4(&[("(none)", 1, 1, 1), ("pstack", 1, 1, 1)])
+    );
+    assert_eq!(
+        listed(&lists["builtin_tools"]),
+        rows4(&[
+            ("Bash", 1, bash_def, 1),
+            ("Agent", 0, 0, 2),
+            ("Skill", 0, 0, 1)
+        ])
+    );
+
+    let codex = &report["providers"][1];
+    assert_eq!(codex["input_composition"][0]["tokens"], 2000);
+    let composition = &codex["prefix_composition"];
+    assert_eq!(
+        (
+            &composition["sessions"],
+            &composition["unattributed_sessions"]
+        ),
+        (&json!(1), &json!(0))
+    );
+    let [functions, collaboration, mcp] = groups.map(|g| n(&g.to_string()));
+    let parts = [
+        ("system", n(BASE)),
+        ("builtin_tools", functions),
+        ("multi_agent_tools", collaboration),
+        ("mcp_tools", mcp),
+        ("skills", n(CSKILLS)),
+        ("deferred_tools", n(CTOOLS)),
+        ("agents", n(ROLE)),
+        ("other", n(DEV)),
+        ("instruction_files", n(AGENTS_MD)),
+        ("environment", n(ENV)),
+        ("first_user_message", n(PROMPT)),
+    ];
+    let total = parts.iter().map(|p| p.1).sum::<u64>() as f64;
+    check_components(
+        composition,
+        &spread(2000, &parts),
+        2000,
+        &[("multi_agent_tools", 1100.0 * collaboration as f64 / total)],
+        1350.0,
+    );
+    let lists = &composition["listed_vs_used"];
+    assert_eq!(
+        listed(&lists["mcp_servers"]),
+        rows4(&[("node_repl", 1, 3, 1), ("codex_apps__gmail", 1, 1, 0)])
+    );
+    assert_eq!(
+        listed(&lists["skills"]),
+        rows4(&[("pstack", 1, 1, 1), ("(none)", 1, 1, 0)])
+    );
+    assert_eq!(listed(&lists["agents"]), rows4(&[]));
+    let mut builtin = listed(&lists["builtin_tools"]);
+    builtin.sort();
+    assert_eq!(
+        builtin,
+        rows4(&[
+            ("collaboration", 1, collaboration, 1),
+            ("functions", 1, functions, 1)
+        ])
+    );
+
+    let text = audit(&root, None, &[]);
+    assert!(text.contains("Fixed prefix composition (estimated"));
+    assert!(text.contains("3 sessions, 1 without a request record (unattributed)"));
+    for output in [text, report.to_string()] {
+        for secret in ["SECRET", "/secret", "late", "r0", root.to_str().unwrap()] {
+            assert!(!output.contains(secret), "{secret} leaked");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}

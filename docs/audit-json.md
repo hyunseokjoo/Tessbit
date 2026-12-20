@@ -26,6 +26,7 @@ transcript text, command argument, path or prompt appears in it.
 | `tool_results` | Table 3. |
 | `context` | Table 4. |
 | `cache_writes` | Table 5. |
+| `prefix_composition` | Table 6. |
 
 ### 1. `cost`
 
@@ -74,3 +75,74 @@ Rows `session_start`, `subagent_start`, `idle_5m`, `idle_1h`, `other`, each with
 `subagents/` for Claude, or carry a `subagent` source for Codex), `idle_1h` when
 more than an hour passed since the previous call, `idle_5m` when more than five
 minutes passed, and `other` otherwise.
+
+### 6. `prefix_composition`
+
+Splits table 2's `fixed_prefix` into the parts of each session's first request.
+The split is an estimate: each part is counted with the o200k tokenizer, not
+the model's.
+
+- Claude: the first `api-request` row, the `api-request-shape` row its
+  `shapeHash` names (system blocks and tool definitions) and the
+  `api-request-blob` rows its `tail` names (the first user and system
+  messages, including `tool_addition` definitions).
+- Codex: rows before the first `token_usage_record`: `session_meta`
+  `base_instructions`, `additional_tools` groups, and developer and user
+  messages.
+
+Each session's `fixed_prefix` (as in table 2) is divided in proportion to its
+parts' o200k counts; the remainder of integer division goes to the largest
+part, so `components` tokens sum exactly to `fixed_prefix`. A session with no
+request record, or whose request names a shape that is not in the file, counts
+under `unattributed`.
+
+| Field | Meaning |
+| --- | --- |
+| `sessions` | Files with at least one call in the window. |
+| `unattributed_sessions` | Of those, sessions without a request record. |
+| `estimated_scale_median` | Median over attributed sessions of the first call's context over the summed o200k counts of its parts. Claude is about 1.5, Codex about 0.95. |
+| `components` | One row per part, in fixed order, with `tokens`, `prefix_percent` (of `fixed_prefix`), `input_percent` (of `input_tokens`) and `cost_percent` (of table 1's weighted total). |
+| `listed_vs_used` | Four lists, below. |
+
+`components` names:
+
+| Name | Claude | Codex |
+| --- | --- | --- |
+| `system` | System blocks, minus the sections below | `base_instructions` and the `You are Codex` message |
+| `builtin_tools` | Tool definitions not named `mcp__…` | `additional_tools` groups other than `collaboration` and `mcp__…` |
+| `mcp_tools` | Tool definitions named `mcp__…` | `mcp__…` groups |
+| `multi_agent_tools` | – | The `collaboration` group |
+| `deferred_tools` | "The following deferred tools…" and "The following tools just became available…" | `<tools>` |
+| `mcp_instructions` | "# MCP Server Instructions" and "The following MCP servers…" | – |
+| `skills` | "The following skills are available…" | `<skills_instructions>` |
+| `agents` | "Available agent types…" | `<multi_agent…>`, `<collaboration…>` |
+| `session_start_hooks` | Sections that start with `SessionStart` or `SubagentStart` | – |
+| `instruction_files` | The reminder with `Contents of` files other than `MEMORY.md` | `# AGENTS.md` |
+| `memory` | "# Memory" in the system prompt, and `MEMORY.md` contents | – |
+| `environment` | "# Environment", IDE context, the session context reminder | `<environment_context>`, `<permissions…>` |
+| `first_user_message` | User text that is not a system reminder, and tool results | User text that does not start with `<` |
+| `other` | Everything else | Other developer and user messages |
+| `unattributed` | Prefix of sessions without a request record | Same |
+
+`cost_percent` fills each call's prefix from cache reads first, then one-hour
+writes, five-minute writes and uncached input, and weights the result as in
+table 1.
+
+`listed_vs_used` has `mcp_servers`, `skills`, `agents` and `builtin_tools`.
+Each row has `name`, `sessions` (sessions whose first request lists it),
+`median` (median over those sessions) and `calls` (calls in the window).
+Rows are ordered by total listed amount, then calls. Names are limited to ASCII
+letters, digits and `_.:-`, up to 100 characters; anything else is left out.
+
+- `mcp_servers`: `name` is the server (`mcp__<server>__…` in Claude,
+  `mcp__<server>` group or namespace in Codex). `median` is tool names listed
+  for it. `calls` is tool calls to it.
+- `skills`, `agents`: `name` is the namespace before `:`, or `(none)`. `median`
+  is listed entries. `calls` is `Skill` or `Agent` calls (Claude; `Agent` with
+  no `subagent_type` counts as `general-purpose`) and `<skill>` user messages
+  (Codex).
+- `builtin_tools`: `name` is the tool (Claude) or group (Codex). `median` is
+  the o200k count of its definition. `calls` is calls to it.
+
+Skill and agent descriptions, prompts, paths and message text are never
+printed.

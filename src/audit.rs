@@ -1,3 +1,5 @@
+mod prefix;
+
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -64,6 +66,7 @@ struct Provider {
     tool_results: Vec<Tool>,
     context: Context,
     cache_writes: Vec<Share>,
+    prefix_composition: prefix::PrefixComposition,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -121,6 +124,7 @@ struct Tally {
     contexts: Vec<u64>,
     writes: [u64; 5],
     tools: BTreeMap<String, [u64; 3]>,
+    composition: prefix::Composition,
 }
 
 struct Session<'a> {
@@ -133,6 +137,9 @@ struct Session<'a> {
     labels: HashMap<String, String>,
     seen_results: HashSet<String>,
     results: Vec<(usize, u32, String, u64)>,
+    head: prefix::Head,
+    prefix: u64,
+    prefix_cost: f64,
 }
 
 impl<'a> Session<'a> {
@@ -147,7 +154,14 @@ impl<'a> Session<'a> {
             labels: HashMap::new(),
             seen_results: HashSet::new(),
             results: Vec::new(),
+            head: prefix::Head::default(),
+            prefix: 0,
+            prefix_cost: 0.0,
         }
+    }
+
+    fn recent(&self, at: Option<i64>) -> bool {
+        at.is_some_and(|at| at >= self.tally.since)
     }
 
     fn call(&mut self, id: &str, usage: [u64; 5], at: Option<i64>) {
@@ -172,7 +186,15 @@ impl<'a> Session<'a> {
         };
         let tally = &mut *self.tally;
         tally.usage.iter_mut().zip(usage).for_each(|(t, n)| *t += n);
-        tally.prefix += first.min(context);
+        let prefix = first.min(context);
+        tally.prefix += prefix;
+        self.prefix += prefix;
+        let mut left = prefix;
+        for kind in [3, 2, 1, 0] {
+            let filled = left.min(usage[kind]);
+            self.prefix_cost += filled as f64 * WEIGHTS[kind];
+            left -= filled;
+        }
         tally.contexts.push(context);
         tally.writes[reason] += usage[1] + usage[2];
         self.calls.push(self.segment);
@@ -201,6 +223,13 @@ impl<'a> Session<'a> {
     }
 
     fn finish(self) {
+        if let Some(first) = self.first
+            && !self.calls.is_empty()
+        {
+            self.tally
+                .composition
+                .add(self.head, first, self.prefix, self.prefix_cost);
+        }
         for (at, segment, label, tokens) in self.results {
             let later = self.calls[at..]
                 .iter()
@@ -254,6 +283,7 @@ impl Tally {
         let n = contexts.len();
         let at = |i: usize| contexts.get(i).copied().unwrap_or(0);
         let writes = self.writes.iter().sum();
+        let composition = std::mem::take(&mut self.composition);
         Provider {
             provider,
             files,
@@ -303,6 +333,7 @@ impl Tally {
                 .zip(self.writes)
                 .map(|(&name, tokens)| share(name, tokens, writes))
                 .collect(),
+            prefix_composition: composition.report(input, self.prefix, cost_total),
         }
     }
 }
@@ -481,6 +512,7 @@ fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
     let subagent = path.parent().and_then(Path::file_name) == Some("subagents".as_ref());
     let mut session = Session::new(tally, subagent);
     for row in rows(path, unparsed) {
+        session.head.claude(&row);
         let at = seconds(row["timestamp"].as_str());
         let message = &row["message"];
         match row["type"].as_str() {
@@ -496,6 +528,9 @@ fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
                             _ => name.to_owned(),
                         };
                         session.label(block["id"].as_str(), label);
+                        if session.recent(at) {
+                            session.tally.composition.claude_call(block);
+                        }
                     }
                 }
                 let usage = &message["usage"];
@@ -534,6 +569,7 @@ fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
 fn codex(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
     let mut session = Session::new(tally, false);
     for row in rows(path, unparsed) {
+        session.head.codex(&row);
         let at = seconds(row["timestamp"].as_str());
         let payload = &row["payload"];
         match row["type"].as_str() {
@@ -556,7 +592,22 @@ fn codex(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
             Some("response_item") => match payload["type"].as_str() {
                 Some("function_call" | "custom_tool_call") => {
                     let name = payload["name"].as_str().unwrap_or("unknown");
-                    session.label(payload["call_id"].as_str(), name.to_owned())
+                    let id = payload["call_id"].as_str();
+                    session.label(id, name.to_owned());
+                    if session.recent(at) {
+                        let group = payload["namespace"]
+                            .as_str()
+                            .unwrap_or_else(|| session.head.group(name));
+                        session.tally.composition.codex_call(id, group);
+                    }
+                }
+                Some("message") if payload["role"] == "user" && session.recent(at) => {
+                    for block in blocks(&payload["content"]) {
+                        session
+                            .tally
+                            .composition
+                            .codex_skill(block["text"].as_str().unwrap_or(""));
+                    }
                 }
                 Some("function_call_output" | "custom_tool_call_output") => {
                     session.result(payload["call_id"].as_str(), &text(&payload["output"]))
@@ -713,6 +764,7 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
         for s in &p.cache_writes {
             writeln!(out, "{:<24} {:>15} {:>7.1}%", s.name, s.tokens, s.percent)?;
         }
+        prefix::render(out, &p.prefix_composition)?;
         writeln!(out)?;
     }
     Ok(())
