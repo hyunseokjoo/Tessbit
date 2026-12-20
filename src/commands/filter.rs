@@ -1,7 +1,7 @@
 use super::{stage_input, warn, workspace};
 use crate::summarize::Summary;
 use futures_executor::block_on;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 use tessbit::{FilterEngine, Filtered, Mode, Result, Workspace};
 
 pub const REPEAT: &str = "repeat";
@@ -11,11 +11,11 @@ const MAX_CHARS: usize = 8_000;
 const KEEP_CHARS: usize = 3_800;
 const PLACEHOLDER: &str = "orig_000000000000";
 const EXIT: &[u8] = b"\n\x1etessbit-exit:";
-const MAX_TRAILER: usize = EXIT.len() + 4;
+const MAX_TRAILER: usize = STDERR.len() + EXIT.len() + 4;
 const STDERR: &[u8] = b"\x1etessbit-stderr\n";
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
 
-fn exit_status(bytes: &mut Vec<u8>) -> Option<u8> {
+fn exit_status(bytes: &mut Vec<u8>) -> Option<(u8, bool)> {
     let at = bytes.windows(EXIT.len()).rposition(|w| w == EXIT)?;
     let rest = &bytes[at + EXIT.len()..];
     let end = rest.iter().position(|&b| b == b'\n')?;
@@ -25,23 +25,19 @@ fn exit_status(bytes: &mut Vec<u8>) -> Option<u8> {
     }
     let code = std::str::from_utf8(digits).ok()?.parse().ok()?;
     bytes.drain(at..at + EXIT.len() + end + 1);
-    Some(code)
-}
-
-fn unmark(bytes: &mut Vec<u8>) -> bool {
-    let Some(at) = bytes.windows(STDERR.len()).position(|w| w == STDERR) else {
-        return false;
-    };
-    bytes.drain(at..at + STDERR.len());
-    true
+    let marked = bytes[..at].ends_with(STDERR);
+    if marked {
+        bytes.drain(at - STDERR.len()..at);
+    }
+    Some((code, marked))
 }
 
 pub fn relay(out: &mut impl Write) -> Result<()> {
-    let mut input = io::BufReader::new(stage_input(true));
-    if !input.fill_buf()?.is_empty() {
+    #[cfg(unix)]
+    crate::pipeline::nest();
+    if io::copy(&mut stage_input(true), out)? > 0 {
         out.write_all(STDERR)?;
     }
-    io::copy(&mut input, out)?;
     out.flush()?;
     #[cfg(unix)]
     if crate::pipeline::detached() {
@@ -54,7 +50,6 @@ struct Trailed<R> {
     inner: R,
     held: Vec<u8>,
     ended: bool,
-    marked: bool,
     status: Option<u8>,
 }
 
@@ -62,9 +57,6 @@ impl<R: Read> Read for Trailed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             let keep = if self.ended { 0 } else { MAX_TRAILER };
-            if !self.marked {
-                self.marked = unmark(&mut self.held);
-            }
             if self.held.len() > keep {
                 let n = (self.held.len() - keep).min(buf.len());
                 buf[..n].copy_from_slice(&self.held[..n]);
@@ -77,7 +69,7 @@ impl<R: Read> Read for Trailed<R> {
             let mut chunk = [0; 64 * 1024];
             match self.inner.read(&mut chunk) {
                 Ok(0) => {
-                    self.status = exit_status(&mut self.held);
+                    self.status = exit_status(&mut self.held).map(|(code, _)| code);
                     self.ended = true;
                 }
                 Ok(n) => self.held.extend_from_slice(&chunk[..n]),
@@ -88,41 +80,83 @@ impl<R: Read> Read for Trailed<R> {
     }
 }
 
+#[derive(Default)]
+struct Gap {
+    lines: usize,
+    chars: usize,
+    partial: bool,
+}
+
+impl Gap {
+    fn close(&mut self, out: &mut String, reference: &str) {
+        if self.lines == 0 {
+            return;
+        }
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        let size = match self.partial {
+            true => format!("{} chars", self.chars),
+            false => format!("{} lines", self.lines),
+        };
+        out.push_str(&format!(
+            "… {size} omitted, restore: tessbit recall {reference}\n"
+        ));
+        *self = Self::default();
+    }
+}
+
 fn cut(text: &str, reference: &str) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let edge = |lines: &mut dyn Iterator<Item = &&str>| {
         let mut budget = KEEP_CHARS;
-        lines
+        let whole = lines
             .take_while(|line| {
                 let n = line.chars().count();
                 let fits = n <= budget;
-                budget = budget.saturating_sub(n);
+                if fits {
+                    budget -= n;
+                }
                 fits
             })
-            .count()
+            .count();
+        (whole, budget)
     };
-    let head = edge(&mut lines.iter());
-    let tail = lines.len() - edge(&mut lines[head..].iter().rev());
+    let (head, head_left) = edge(&mut lines.iter());
+    let (back, tail_left) = edge(&mut lines[head..].iter().rev());
+    let tail = lines.len() - back;
     let mut out = String::new();
-    let mut omitted = 0;
-    let marker = |out: &mut String, omitted: &mut usize| {
-        if *omitted > 0 {
-            out.push_str(&format!(
-                "… {omitted} lines omitted, restore: tessbit recall {reference}\n"
-            ));
-            *omitted = 0;
-        }
-    };
+    let mut gap = Gap::default();
     for (at, line) in lines.iter().enumerate() {
+        let n = line.chars().count();
+        let long = n > KEEP_CHARS;
+        let start = if long && at == head { head_left } else { 0 };
+        let end = if long && at + 1 == tail { tail_left } else { 0 };
         let lower = line.to_ascii_lowercase();
-        if at < head || at >= tail || ERRORS.iter().any(|word| lower.contains(word)) {
-            marker(&mut out, &mut omitted);
+        if at < head
+            || at >= tail
+            || start + end >= n
+            || ERRORS.iter().any(|word| lower.contains(word))
+        {
+            gap.close(&mut out, reference);
             out.push_str(line);
-        } else {
-            omitted += 1;
+            continue;
+        }
+        let byte = |chars: usize| {
+            line.char_indices()
+                .nth(chars)
+                .map_or(line.len(), |(i, _)| i)
+        };
+        out.push_str(&line[..byte(start)]);
+        gap.lines += 1;
+        gap.chars += n - start - end;
+        gap.partial |= start + end > 0;
+        if end > 0 {
+            gap.close(&mut out, reference);
+            out.push_str(&line[byte(n - end)..]);
         }
     }
-    marker(&mut out, &mut omitted);
+    gap.close(&mut out, reference);
     out
 }
 
@@ -215,7 +249,6 @@ pub fn filter(
                     inner: input,
                     held: Vec::new(),
                     ended: false,
-                    marked: false,
                     status: None,
                 };
                 let filtered = super::filter(mode, &mut input, &mut *out)?;
@@ -225,9 +258,10 @@ pub fn filter(
                 (mode.name(), super::filter(mode, input, &mut *out)?)
             }
         } else {
-            let code = if cap { exit_status(&mut bytes) } else { None };
-            status = code.unwrap_or(0);
-            let stderr = cap && unmark(&mut bytes);
+            let trailer = if cap { exit_status(&mut bytes) } else { None };
+            status = trailer.map_or(0, |(code, _)| code);
+            let clean =
+                trailer == Some((0, false)) && !bytes.windows(STDERR.len()).any(|w| w == STDERR);
             let ws = workspace().ok();
             let mut shown = Vec::new();
             let repeated = match (&ws, &session) {
@@ -240,8 +274,8 @@ pub fn filter(
                 Some(filtered) => (REPEAT, filtered),
                 None => (mode.name(), super::filter(mode, &bytes[..], &mut shown)?),
             };
-            let capped = match (code, stderr, &ws) {
-                (Some(0), false, Some(ws)) => capped(ws, &bytes, &shown, &mut *out)?,
+            let capped = match (clean, &ws) {
+                (true, Some(ws)) => capped(ws, &bytes, &shown, &mut *out)?,
                 _ => None,
             };
             match capped {

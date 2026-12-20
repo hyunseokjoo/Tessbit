@@ -442,9 +442,6 @@ fn codex_segments_cut_stdout_and_pass_stderr_through_untouched() {
     )
     .unwrap();
     fs::set_permissions(bin.join("rg"), fs::Permissions::from_mode(0o755)).unwrap();
-    if sandbox.rewrite_with(&["hook", "codex", "--store"], "rg -n value F") == "rg -n value F" {
-        return;
-    }
     for shell in shells() {
         let rewritten = sandbox.rewrite_with(&["hook", "codex", "--store"], "rg -n value F");
         assert!(
@@ -471,4 +468,141 @@ fn post_tool_use_does_not_cut_an_interrupted_result() {
     let text = source(600);
     assert_eq!(sandbox.post_with(&text, "", true), None);
     assert!(sandbox.post_with(&text, "", false).is_some());
+}
+
+#[test]
+fn a_failed_or_killed_relay_keeps_the_exit_code_and_every_stderr_byte() {
+    let sandbox = Sandbox::new(true);
+    let lines = source(400);
+    let split = lines.match_indices('\n').nth(199).unwrap().0 + 1;
+    fs::write(sandbox.0.join("project/A"), &lines[..split]).unwrap();
+    fs::write(sandbox.0.join("project/B"), &lines[split..]).unwrap();
+    sandbox.script("fails.sh", "exit 1\n");
+    sandbox.script("dies.sh", "kill -9 $$\n");
+    let relay = format!(
+        "{} filter --stderr --pipeline",
+        env!("CARGO_BIN_EXE_tessbit")
+    );
+    for (name, status) in [("ok.sh", 0), ("bad.sh", 5)] {
+        sandbox.script(
+            name,
+            &format!("cat A\necho 'warning: first' >&2\ncat B\nprintf 'last' >&2\nexit {status}\n"),
+        );
+        for fake in ["fails.sh", "dies.sh"] {
+            for shell in shells() {
+                let rewritten = sandbox.rewrite(&format!("./{name}"));
+                assert!(rewritten.contains(&relay), "{rewritten}");
+                let broken =
+                    rewritten.replace(&relay, &format!("./{fake} filter --stderr --pipeline"));
+                let original = sandbox.shell(shell, &format!("./{name} 2>&1"));
+                let ran = sandbox.shell(shell, &broken);
+                assert_eq!(ran.status.code(), Some(status), "{shell} {fake} {ran:?}");
+                assert!(!has_trailer(&ran.stdout), "{shell} {fake}");
+                assert_eq!(ran.stdout.len(), original.stdout.len(), "{shell} {fake}");
+                assert_eq!(
+                    sorted_lines(&ran.stdout),
+                    sorted_lines(&original.stdout),
+                    "{shell} {fake}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stderr_written_after_a_pause_still_reaches_the_output() {
+    let sandbox = Sandbox::new(true);
+    fs::write(sandbox.0.join("project/F"), source(300)).unwrap();
+    sandbox.script("slow.sh", "cat F\nsleep 0.4\necho 'warning: late' >&2\n");
+    for shell in shells() {
+        let ran = sandbox.shell(shell, &sandbox.rewrite("./slow.sh"));
+        assert_eq!(ran.status.code(), Some(0), "{shell} {ran:?}");
+        assert!(ran.stdout.ends_with(b"warning: late\n"), "{shell}");
+        assert_eq!(ran.stdout.len(), source(300).len() + 14, "{shell}");
+    }
+}
+
+#[test]
+fn a_stderr_mark_printed_by_the_command_is_kept() {
+    let sandbox = Sandbox::new(true);
+    fs::write(sandbox.0.join("project/F"), source(600)).unwrap();
+    sandbox.script(
+        "mark.sh",
+        "printf 'keep me\\n\\036tessbit-stderr\\nafter\\n'\ncat F\n",
+    );
+    for shell in shells() {
+        let original = sandbox.shell(shell, "./mark.sh");
+        let ran = sandbox.shell(shell, &sandbox.rewrite("./mark.sh"));
+        assert_eq!(ran.status.code(), Some(0), "{shell}");
+        assert_eq!(ran.stdout, original.stdout, "{shell}");
+    }
+}
+
+#[test]
+fn input_over_eight_mebibytes_keeps_its_exit_code_and_drops_both_marks() {
+    let sandbox = Sandbox::new(true);
+    let line = "x".repeat(99) + "\n";
+    let body = line.repeat(9 * 1024 * 1024 / 100);
+    let input = sandbox.0.join("big");
+    for (tail, status, shown) in [
+        (
+            "\x1etessbit-stderr\n\n\x1etessbit-exit:5\n",
+            5,
+            body.clone(),
+        ),
+        ("\n\x1etessbit-exit:0\n", 0, body.clone()),
+        (
+            "err\x1etessbit-stderr\n\n\x1etessbit-exit:0\n",
+            0,
+            format!("{body}err"),
+        ),
+    ] {
+        fs::write(&input, format!("{body}{tail}")).unwrap();
+        let out = sandbox
+            .command(env!("CARGO_BIN_EXE_tessbit"))
+            .args(["filter", "--mode", "pass", "--pipeline", "--cap"])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{tail:?}");
+        assert!(!has_trailer(&out.stdout), "{tail:?}");
+        assert!(
+            out.stdout == shown.as_bytes(),
+            "{tail:?} {}",
+            out.stdout.len()
+        );
+    }
+}
+
+#[test]
+fn a_single_line_over_the_cap_keeps_its_start_and_end() {
+    let sandbox = Sandbox::new(true);
+    let json: String = (0..2_000)
+        .map(|i| format!("{{\"id\":{i},\"v\":\"r{i}\"}},"))
+        .collect();
+    let json = format!("[{json}]");
+    fs::write(sandbox.0.join("project/J"), &json).unwrap();
+    let ran = sandbox.shell("/bin/bash", &sandbox.rewrite("cat J"));
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let shown = String::from_utf8(ran.stdout.clone()).unwrap();
+    let (head, rest) = shown.split_once('\n').unwrap();
+    let (marker, tail) = rest.split_once('\n').unwrap();
+    assert_eq!(head, &json[..3_800]);
+    assert_eq!(tail, &json[json.len() - 3_800..]);
+    let omitted = json.len() - 7_600;
+    assert!(
+        marker.starts_with(&format!(
+            "… {omitted} chars omitted, restore: tessbit recall "
+        )),
+        "{marker}"
+    );
+    assert_eq!(sandbox.recall(&ran.stdout), json.as_bytes());
+    let error = format!("{json} error: kept\n");
+    fs::write(
+        sandbox.0.join("project/J"),
+        format!("{}{error}{}", source(300), source(300)),
+    )
+    .unwrap();
+    let ran = sandbox.shell("/bin/bash", &sandbox.rewrite("cat J"));
+    assert!(String::from_utf8(ran.stdout).unwrap().contains(&error));
 }
