@@ -129,7 +129,7 @@ fn hook_recall_restores_the_exact_original_of_a_summarized_segment() {
     assert!(sandbox.tessbit(&["init"], b"").status.success());
     let command = sandbox.rewrite(&["hook", "claude", "--store"], "git status && git diff");
     assert!(
-        command.contains(" filter --mode git-status --pipeline && git diff 2>&1 | ")
+        command.contains(" filter --mode git-status --pipeline --session claude:synthetic --label 'git status' && git diff 2>&1 | ")
             && command.ends_with(" summarize --store diff --pipeline"),
         "{command}"
     );

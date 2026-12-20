@@ -171,7 +171,7 @@ pub fn run(
 
 const PLACEHOLDER: &str = "tessbit recall orig_000000000000";
 
-struct Summary<'a>(&'a [u8]);
+pub(crate) struct Summary<'a>(pub(crate) &'a [u8]);
 
 impl Bit for Summary<'_> {
     fn filter(&self, _: &[u8], output: &mut dyn Write) -> io::Result<()> {

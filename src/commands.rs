@@ -9,6 +9,8 @@ mod run;
 mod stats;
 mod summarize;
 
+pub use filter::{REPEAT, repeated};
+
 use crate::cli::{self, Command};
 use futures_executor::block_on;
 use std::{
@@ -77,7 +79,9 @@ pub fn run(command: Command) -> Result<u8> {
             mode,
             store,
             pipeline,
-        } => filter::filter(mode, store, pipeline, &mut out)?,
+            session,
+            label,
+        } => filter::filter(mode, store, pipeline, session, label, &mut out)?,
         Command::HookClaude(store) => hook::claude(store, &mut out),
         Command::HookCodex(store) => hook::codex(store, &mut out),
         Command::Run {

@@ -1,3 +1,4 @@
+use super::shared::quote;
 use tessbit::Mode;
 
 const SHELL_BUILTINS: &[&str] = &[
@@ -57,6 +58,8 @@ const PIPEFAIL: &str = "set -o pipefail; ";
 
 const MAX_COMMAND: usize = 10_000;
 
+const LABEL: usize = 120;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Agent {
     Claude,
@@ -77,7 +80,13 @@ pub(crate) fn recalls(command: &str) -> bool {
     })
 }
 
-pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent, store: bool) -> Option<String> {
+pub(crate) fn rewrite(
+    command: &str,
+    stem: &str,
+    agent: Agent,
+    store: bool,
+    session: Option<&str>,
+) -> Option<String> {
     let lower = command.to_ascii_lowercase();
     if command.contains(stem.trim_start())
         || (store && recalls(command))
@@ -116,7 +125,23 @@ pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent, store: bool) -> O
                 continue;
             };
             let last = pipeline.last()?;
-            let filter = format!("{stem}{wrap} --pipeline");
+            let mut filter = format!("{stem}{wrap} --pipeline");
+            if let Some(id) = session.filter(|_| store && wrap.starts_with("filter ")) {
+                match agent {
+                    Agent::Claude => {
+                        let label = &command[pipeline[0].start..last.end];
+                        let mut end = label.len().min(LABEL);
+                        while !label.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        filter.push_str(&format!(
+                            " --session claude:{id} --label {}",
+                            quote(&label[..end])
+                        ))
+                    }
+                    Agent::Codex => filter.push_str(&format!(" --session codex:{id}")),
+                }
+            }
             if pipeline.len() > 1 {
                 inserts.push((last.end, filter));
             } else if pipefail_ok {
@@ -144,7 +169,11 @@ pub(crate) fn rewrite(command: &str, stem: &str, agent: Agent, store: bool) -> O
         copied = *at;
     }
     out.push_str(command[copied..].trim_end());
-    (out.len() <= MAX_COMMAND).then_some(out)
+    match out.len() <= MAX_COMMAND {
+        true => Some(out),
+        false if session.is_some() => rewrite(command, stem, agent, store, None),
+        false => None,
+    }
 }
 
 fn pipeline_wrap(pipeline: &[Stage], single: bool, agent: Agent, store: bool) -> Option<String> {
@@ -502,11 +531,11 @@ mod tests {
     const STEM: &str = " | /opt/tessbit ";
 
     fn claude(command: &str) -> Option<String> {
-        rewrite(command, STEM, Agent::Claude, false)
+        rewrite(command, STEM, Agent::Claude, false, None)
     }
 
     fn codex(command: &str) -> Option<String> {
-        rewrite(command, STEM, Agent::Codex, false)
+        rewrite(command, STEM, Agent::Codex, false, None)
     }
 
     fn f(mode: &str) -> String {
@@ -776,7 +805,7 @@ mod tests {
 
     #[test]
     fn stored_summaries_replace_modes_only_when_storage_is_on() {
-        let stored = |command: &str, agent| rewrite(command, STEM, agent, true);
+        let stored = |command: &str, agent| rewrite(command, STEM, agent, true, None);
         assert_eq!(
             stored("cd /r && git status && git diff", Agent::Claude).unwrap(),
             format!(
@@ -819,13 +848,57 @@ mod tests {
     }
 
     #[test]
+    fn stored_filters_carry_the_session_and_the_pipeline_as_a_label() {
+        let session =
+            |command: &str, agent, store| rewrite(command, STEM, agent, store, Some("s1"));
+        assert_eq!(
+            session("sed -n '1,9p' F", Agent::Claude, true).unwrap(),
+            format!(
+                r"set -o pipefail; sed -n '1,9p' F 2>&1{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F'",
+                f("logs")
+            )
+        );
+        assert_eq!(
+            session("cd /r && grep -n x a | head -3", Agent::Claude, true).unwrap(),
+            format!(
+                "cd /r && grep -n x a | head -3{} --session claude:s1 --label 'grep -n x a | head -3'",
+                f("matches")
+            )
+        );
+        assert_eq!(
+            session("git diff", Agent::Claude, true).unwrap(),
+            format!("set -o pipefail; git diff 2>&1{}", s("diff"))
+        );
+        assert_eq!(session("cat F", Agent::Claude, false), claude("cat F"));
+        assert_eq!(
+            session("cargo test", Agent::Codex, true).unwrap(),
+            format!("set -o pipefail; cargo test{}", s("cargo-test"))
+        );
+        assert_eq!(
+            session("rg -n x src", Agent::Codex, true).unwrap(),
+            format!(
+                "set -o pipefail; rg -n x src{} --session codex:s1",
+                f("matches")
+            )
+        );
+        let long = format!("cat {}", "a".repeat(200));
+        let label = session(&long, Agent::Claude, true).unwrap();
+        assert!(
+            label.ends_with(&format!(" --label '{}'", &long[..120])),
+            "{label}"
+        );
+        let huge = format!("cat {}", "a".repeat(MAX_COMMAND - 80));
+        assert_eq!(session(&huge, Agent::Claude, true), claude(&huge));
+    }
+
+    #[test]
     fn recall_is_left_alone_only_when_storage_is_on() {
         for command in [
             "tessbit recall orig_20df74c78bf3",
             "cd /r && /usr/local/bin/tessbit recall orig_20df74c78bf3 | head -40",
         ] {
             assert_eq!(
-                rewrite(command, STEM, Agent::Claude, true),
+                rewrite(command, STEM, Agent::Claude, true, None),
                 None,
                 "{command:?}"
             );
@@ -833,7 +906,7 @@ mod tests {
         assert!(claude("tessbit recall orig_20df74c78bf3").is_some());
         for command in ["rg -n tessbit recall src", "mytessbit recall orig_x"] {
             assert_eq!(
-                rewrite(command, STEM, Agent::Claude, true),
+                rewrite(command, STEM, Agent::Claude, true, None),
                 claude(command),
                 "{command:?}"
             );

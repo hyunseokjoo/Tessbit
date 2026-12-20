@@ -58,15 +58,35 @@ pub(crate) fn bash_event(bytes: &[u8], name: &str) -> Option<Object> {
 }
 
 pub(crate) fn shell_path(exe: &Path) -> Option<String> {
-    let exe = exe.to_str()?;
-    Some(
-        if exe
+    Some(quote(exe.to_str()?))
+}
+
+pub(crate) fn quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_./+-@%:,".contains(c))
-        {
-            exe.to_owned()
-        } else {
-            format!("'{}'", exe.replace('\'', r"'\''"))
-        },
-    )
+    {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+pub(crate) fn session(event: &Object) -> Option<String> {
+    let valid = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    let id = event.field::<String>("session_id").filter(|id| valid(id))?;
+    match event.0.get("agent_id") {
+        None => Some(id),
+        Some(_) => {
+            let agent = event.field::<String>("agent_id").filter(|a| valid(a))?;
+            Some(format!("{id}/{agent}"))
+        }
+    }
 }
