@@ -15,6 +15,7 @@ struct BashOutput {
     fields: BTreeMap<String, Box<RawValue>>,
     session: Option<String>,
     command: Option<String>,
+    cap: bool,
 }
 
 fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
@@ -73,8 +74,8 @@ impl BashOutput {
         }
         let response: Object = event.field("tool_response")?;
         let stdout = response.field::<String>("stdout")?;
-        response.field::<String>("stderr")?;
-        response.field::<bool>("interrupted")?;
+        let stderr = response.field::<String>("stderr")?;
+        let interrupted = response.field::<bool>("interrupted")?;
         if response.field::<bool>("isImage")? || stdout.contains('\0') {
             return None;
         }
@@ -83,6 +84,7 @@ impl BashOutput {
             fields: response.0,
             session: session(&event).filter(|_| store),
             command,
+            cap: store && stderr.is_empty() && !interrupted,
         })
     }
 
@@ -143,35 +145,52 @@ pub fn run(
     let Some(response) = BashOutput::parse(&bytes, &stem, store) else {
         return Ok(());
     };
-    let mut filtered = Vec::new();
+    let mut shown = Vec::new();
     let session = response.session.as_ref().map(|id| format!("claude:{id}"));
-    if let Some(session) = session
-        && let Some(measured) = crate::commands::repeated(
+    let repeated = match session {
+        Some(session) => crate::commands::repeated(
             workspace,
             Mode::Logs,
             &session,
             response.command.as_deref(),
             response.stdout.as_bytes(),
-            &mut filtered,
-        )?
-    {
-        if response.write_replacement(filtered, output)?
-            && let Err(err) = block_on(workspace.record_as(crate::commands::REPEAT, measured))
-        {
+            &mut shown,
+        )?,
+        None => None,
+    };
+    let (name, measured) = match repeated {
+        Some(measured) => (crate::commands::REPEAT, measured),
+        None => (
+            Mode::Logs.name(),
+            crate::commands::policy(workspace).filter_with(
+                Mode::Logs,
+                response.stdout.as_bytes(),
+                &mut shown,
+                tessbit::filter,
+            )?,
+        ),
+    };
+    let mut capped = Vec::new();
+    let (name, measured, shown) = match response.cap {
+        true => match crate::commands::capped(
+            workspace,
+            response.stdout.as_bytes(),
+            &shown,
+            &mut capped,
+        )? {
+            Some(measured) => (crate::commands::CAP, measured, capped),
+            None => (name, measured, shown),
+        },
+        false => (name, measured, shown),
+    };
+    if response.write_replacement(shown, output)? {
+        let recorded = match Mode::parse(name) {
+            Some(mode) => block_on(workspace.record_reduction(mode, measured)),
+            None => block_on(workspace.record_as(name, measured)),
+        };
+        if let Err(err) = recorded {
             eprintln!("tessbit: statistics unavailable: {err}");
         }
-        return Ok(());
-    }
-    let measured = crate::commands::policy(workspace).filter_with(
-        Mode::Logs,
-        response.stdout.as_bytes(),
-        &mut filtered,
-        tessbit::filter,
-    )?;
-    if response.write_replacement(filtered, output)?
-        && let Err(err) = block_on(workspace.record_reduction(Mode::Logs, measured))
-    {
-        eprintln!("tessbit: statistics unavailable: {err}");
     }
     Ok(())
 }

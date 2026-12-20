@@ -56,6 +56,10 @@ const RESERVED: &[&str] = &[
 
 const PIPEFAIL: &str = "set -o pipefail; ";
 
+const STATUS: &str = r"; printf '\n\036tessbit-exit:%d\n' $?; }";
+
+const RELAY: &str = "filter --stderr --pipeline; } 3>&1";
+
 const MAX_COMMAND: usize = 10_000;
 
 const LABEL: usize = 120;
@@ -125,8 +129,12 @@ pub(crate) fn rewrite(
                 continue;
             };
             let last = pipeline.last()?;
+            let timed = program(&pipeline[0].words).is_some_and(|(_, args)| {
+                pipeline[0].words[..pipeline[0].words.len() - 1 - args.len()].contains(&"time")
+            });
+            let cap = store && wrap.starts_with("filter ") && !timed;
             let mut filter = format!("{stem}{wrap} --pipeline");
-            if let Some(id) = session.filter(|_| store && wrap.starts_with("filter ")) {
+            if let Some(id) = session.filter(|_| cap) {
                 match agent {
                     Agent::Claude => {
                         let label = &command[pipeline[0].start..last.end];
@@ -142,18 +150,33 @@ pub(crate) fn rewrite(
                     Agent::Codex => filter.push_str(&format!(" --session codex:{id}")),
                 }
             }
+            if cap {
+                filter.push_str(" --cap");
+            }
+            let status = if cap { STATUS } else { "" };
             if pipeline.len() > 1 {
-                inserts.push((last.end, filter));
+                if cap {
+                    inserts.push((pipeline[0].start, "{ ".into()));
+                }
+                inserts.push((last.end, format!("{status}{filter}")));
             } else if pipefail_ok {
                 if !pipefail_set {
                     inserts.push((script.starts[index], PIPEFAIL.into()));
                     pipefail_set = true;
                 }
-                let merge = agent == Agent::Claude && !last.redirected;
-                inserts.push((
-                    last.end,
-                    format!("{}{filter}", if merge { " 2>&1" } else { "" }),
-                ));
+                let relay = cap && agent == Agent::Claude;
+                if cap {
+                    let open = if relay { "{ { { " } else { "{ " };
+                    inserts.push((pipeline[0].start, open.into()));
+                }
+                let mut end = String::new();
+                if agent == Agent::Claude && !last.redirected {
+                    end.push_str(" 2>&1");
+                }
+                if relay {
+                    end.push_str(&format!(" 1>&3 3>&-; }}{stem}{RELAY}"));
+                }
+                inserts.push((last.end, format!("{end}{status}{filter}")));
             }
         }
     }
@@ -542,6 +565,8 @@ mod tests {
         format!("{STEM}filter --mode {mode} --pipeline")
     }
 
+    const R: &str = " 1>&3 3>&-; } | /opt/tessbit filter --stderr --pipeline; } 3>&1";
+
     fn s(kind: &str) -> String {
         format!("{STEM}summarize --store {kind} --pipeline")
     }
@@ -809,7 +834,7 @@ mod tests {
         assert_eq!(
             stored("cd /r && git status && git diff", Agent::Claude).unwrap(),
             format!(
-                "set -o pipefail; cd /r && git status 2>&1{} && git diff 2>&1{}",
+                "set -o pipefail; cd /r && {{ {{ {{ git status 2>&1{R}{STATUS}{} --cap && git diff 2>&1{}",
                 f("git-status"),
                 s("diff")
             )
@@ -827,8 +852,11 @@ mod tests {
             format!("cat a; set -o pipefail; git log -5 2>&1{}", s("git-log"))
         );
         assert_eq!(
-            stored("cat a; ls -la", Agent::Claude),
-            claude("cat a; ls -la")
+            stored("cat a; ls -la", Agent::Claude).unwrap(),
+            format!(
+                "cat a; set -o pipefail; {{ {{ {{ ls -la 2>&1{R}{STATUS}{} --cap",
+                f("ls-long")
+            )
         );
         assert_eq!(stored("git log --oneline; cat a", Agent::Claude), None);
         assert_eq!(stored("git diff --stat; cat a", Agent::Claude), None);
@@ -854,14 +882,14 @@ mod tests {
         assert_eq!(
             session("sed -n '1,9p' F", Agent::Claude, true).unwrap(),
             format!(
-                r"set -o pipefail; sed -n '1,9p' F 2>&1{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F'",
+                r"set -o pipefail; {{ {{ {{ sed -n '1,9p' F 2>&1{R}{STATUS}{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F' --cap",
                 f("logs")
             )
         );
         assert_eq!(
             session("cd /r && grep -n x a | head -3", Agent::Claude, true).unwrap(),
             format!(
-                "cd /r && grep -n x a | head -3{} --session claude:s1 --label 'grep -n x a | head -3'",
+                "cd /r && {{ grep -n x a | head -3{STATUS}{} --session claude:s1 --label 'grep -n x a | head -3' --cap",
                 f("matches")
             )
         );
@@ -877,18 +905,32 @@ mod tests {
         assert_eq!(
             session("rg -n x src", Agent::Codex, true).unwrap(),
             format!(
-                "set -o pipefail; rg -n x src{} --session codex:s1",
+                "set -o pipefail; {{ rg -n x src{STATUS}{} --session codex:s1 --cap",
                 f("matches")
             )
         );
         let long = format!("cat {}", "a".repeat(200));
         let label = session(&long, Agent::Claude, true).unwrap();
         assert!(
-            label.ends_with(&format!(" --label '{}'", &long[..120])),
+            label.ends_with(&format!(" --label '{}' --cap", &long[..120])),
             "{label}"
         );
         let huge = format!("cat {}", "a".repeat(MAX_COMMAND - 80));
-        assert_eq!(session(&huge, Agent::Claude, true), claude(&huge));
+        assert_eq!(
+            session(&huge, Agent::Claude, true),
+            rewrite(&huge, STEM, Agent::Claude, true, None)
+        );
+    }
+
+    #[test]
+    fn timed_segments_are_not_grouped_for_the_cap() {
+        for command in ["time cat a", "A=1 time cat a", "time grep x a | head -3"] {
+            let stored = rewrite(command, STEM, Agent::Claude, true, None).unwrap();
+            assert!(
+                !stored.contains("--cap") && !stored.contains('{'),
+                "{stored}"
+            );
+        }
     }
 
     #[test]
@@ -905,9 +947,8 @@ mod tests {
         }
         assert!(claude("tessbit recall orig_20df74c78bf3").is_some());
         for command in ["rg -n tessbit recall src", "mytessbit recall orig_x"] {
-            assert_eq!(
-                rewrite(command, STEM, Agent::Claude, true, None),
-                claude(command),
+            assert!(
+                rewrite(command, STEM, Agent::Claude, true, None).is_some(),
                 "{command:?}"
             );
             assert!(claude(command).is_some(), "{command:?}");
