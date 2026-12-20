@@ -1,0 +1,221 @@
+use super::Workspace;
+use crate::Result;
+use sha2::{Digest, Sha256};
+use sqlx_core::{
+    connection::Connection, query::query, query_as::query_as, query_scalar::query_scalar,
+};
+use std::collections::HashMap;
+
+pub const REPEAT_MARKER: &str = "[= ";
+const WINDOW: usize = 6;
+const MIN_LINES: usize = 12;
+const RECENT: i64 = 20;
+const KEEP_OUTPUTS: i64 = 1024;
+const MAX_LINES: usize = 10_000;
+const SEEDS: usize = 8;
+const MAX_LABEL: usize = 120;
+
+type Earlier = (Option<String>, Vec<u8>, Vec<u64>);
+
+struct Span {
+    start: usize,
+    end: usize,
+    earlier: usize,
+    from: usize,
+}
+
+impl Workspace {
+    pub async fn repeat(
+        &self,
+        agent: &str,
+        external_id: &str,
+        label: Option<&str>,
+        output: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        if agent.trim().is_empty() || external_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let lines: Vec<&[u8]> = output.split_inclusive(|&b| b == b'\n').collect();
+        if lines.len() > MAX_LINES {
+            return Ok(None);
+        }
+        let Some(mut conn) = self.existing().await? else {
+            return Ok(None);
+        };
+        let label = label.and_then(clean);
+        let windows = windows(&lines);
+        let sha256 = Sha256::digest(output).to_vec();
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        let session = self.session_id(&mut tx, agent, external_id).await?;
+        let earlier: Vec<(Option<String>, Vec<u8>, Vec<u8>)> = query_as(
+            "SELECT command, sha256, windows FROM session_output
+             WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+        )
+        .bind(session)
+        .bind(RECENT)
+        .fetch_all(&mut *tx)
+        .await?;
+        let id: i64 = query_scalar(
+            "INSERT INTO session_output(session_id, command, sha256, windows)
+             VALUES (?, ?, ?, ?) RETURNING id",
+        )
+        .bind(session)
+        .bind(label.as_deref())
+        .bind(&sha256)
+        .bind(
+            windows
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        query(
+            "DELETE FROM session_output WHERE id <= ?1 - ?3 OR id IN (
+                 SELECT id FROM session_output WHERE session_id = ?2
+                 ORDER BY id DESC LIMIT -1 OFFSET ?4)",
+        )
+        .bind(id)
+        .bind(session)
+        .bind(KEEP_OUTPUTS)
+        .bind(RECENT)
+        .execute(&mut *tx)
+        .await?;
+        let earlier: Vec<Earlier> = earlier
+            .into_iter()
+            .map(|(label, sha256, windows)| {
+                let windows = windows
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|w| u64::from_le_bytes(*w))
+                    .collect();
+                (label, sha256, windows)
+            })
+            .collect();
+        let spans = spans(&lines, &windows, &sha256, &earlier);
+        let placeholder = "orig_000000000000";
+        let replaced = if !spans.is_empty()
+            && !lines
+                .iter()
+                .any(|l| l.starts_with(REPEAT_MARKER.as_bytes()))
+            && render(&lines, &spans, &earlier, placeholder).len() < output.len()
+        {
+            let reference = self.insert_original(&mut tx, output).await?;
+            Some(render(&lines, &spans, &earlier, &reference))
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(replaced)
+    }
+}
+
+fn clean(label: &str) -> Option<String> {
+    let label = label.trim().lines().next()?.trim();
+    if label.is_empty() || label.contains(char::is_control) {
+        return None;
+    }
+    let mut end = label.len().min(MAX_LABEL);
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(match end < label.len() {
+        true => format!("{}…", &label[..end]),
+        false => label.to_owned(),
+    })
+}
+
+fn digest(bytes: &[u8]) -> [u8; 8] {
+    Sha256::digest(bytes)[..8].try_into().unwrap()
+}
+
+fn windows(lines: &[&[u8]]) -> Vec<u64> {
+    let digests: Vec<[u8; 8]> = lines.iter().map(|line| digest(line)).collect();
+    digests
+        .windows(WINDOW)
+        .map(|window| u64::from_le_bytes(digest(window.as_flattened())))
+        .collect()
+}
+
+fn spans(lines: &[&[u8]], windows: &[u64], sha256: &[u8], earlier: &[Earlier]) -> Vec<Span> {
+    if lines.iter().any(|l| !l.trim_ascii().is_empty())
+        && let Some(index) = earlier.iter().position(|e| e.1 == sha256)
+    {
+        return vec![Span {
+            start: 0,
+            end: lines.len(),
+            earlier: index,
+            from: 0,
+        }];
+    }
+    let mut seeds: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
+    for (index, (_, _, old)) in earlier.iter().enumerate() {
+        for (at, &window) in old.iter().enumerate() {
+            seeds.entry(window).or_default().push((index, at));
+        }
+    }
+    let blank = |at: usize| {
+        lines[at..at + WINDOW]
+            .iter()
+            .all(|l| l.trim_ascii().is_empty())
+    };
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < windows.len() {
+        let best = seeds
+            .get(&windows[at])
+            .filter(|_| !blank(at))
+            .into_iter()
+            .flatten()
+            .take(SEEDS)
+            .map(|&(index, from)| {
+                let old = &earlier[index].2;
+                let run = windows[at..]
+                    .iter()
+                    .zip(&old[from..])
+                    .take_while(|(new, old)| new == old)
+                    .count();
+                (run, index, from)
+            })
+            .max_by_key(|&(run, ..)| run);
+        match best {
+            Some((run, earlier, from)) if run + WINDOW > MIN_LINES => {
+                let end = at + run + WINDOW - 1;
+                spans.push(Span {
+                    start: at,
+                    end,
+                    earlier,
+                    from,
+                });
+                at = end;
+            }
+            _ => at += 1,
+        }
+    }
+    spans
+}
+
+fn render(lines: &[&[u8]], spans: &[Span], earlier: &[Earlier], reference: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for span in spans {
+        out.extend(lines[at..span.start].concat());
+        let count = span.end - span.start;
+        let source = match &earlier[span.earlier].0 {
+            Some(label) => format!(": {label}"),
+            None => String::new(),
+        };
+        out.extend(
+            format!(
+                "{REPEAT_MARKER}{count} lines shown earlier{source}, lines {}-{} | tessbit recall {reference}]\n",
+                span.from + 1,
+                span.from + count
+            )
+            .into_bytes(),
+        );
+        at = span.end;
+    }
+    out.extend(lines[at..].concat());
+    out
+}

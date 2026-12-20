@@ -1,5 +1,5 @@
 use super::segments::{self, Agent};
-use super::shared::{Object, bash_event, read};
+use super::shared::{Object, bash_event, read, session};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
@@ -24,6 +24,7 @@ fn wrap(bytes: &[u8], stem: &str, store: bool, login_shell: Option<&str>) -> Opt
         stem,
         Agent::Codex,
         store,
+        session(&event).as_deref(),
     )?;
     input.0.insert(
         "command".into(),

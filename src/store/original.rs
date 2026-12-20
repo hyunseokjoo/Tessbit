@@ -2,6 +2,7 @@ use super::Workspace;
 use crate::Result;
 use sha2::{Digest, Sha256};
 use sqlx_core::{connection::Connection, query::query, query_scalar::query_scalar};
+use sqlx_sqlite::SqliteConnection;
 
 pub(super) const SHORT_REFERENCE: usize = 17;
 const KEEP_ORIGINALS: i64 = 256;
@@ -13,10 +14,20 @@ impl Workspace {
             .existing()
             .await?
             .ok_or("run tessbit init before storing an original")?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        let reference = self.insert_original(&mut tx, original).await?;
+        tx.commit().await?;
+        Ok(reference)
+    }
+
+    pub(super) async fn insert_original(
+        &self,
+        tx: &mut SqliteConnection,
+        original: &[u8],
+    ) -> Result<String> {
         let original_bytes = i64::try_from(original.len())?;
         let compressed = zstd::stream::encode_all(original, 0)?;
         let digest = Sha256::digest(original).to_vec();
-        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         let reference = loop {
             let full: String = query_scalar(
                 "INSERT INTO stored_original(reference, scope_id, zstd_bytes, original_bytes, sha256)
@@ -61,7 +72,6 @@ impl Workspace {
         .bind(KEEP_COMPRESSED_BYTES)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
         Ok(reference)
     }
 }

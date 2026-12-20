@@ -8,6 +8,8 @@ mod hook_claude;
 mod hook_codex;
 #[path = "hooks/hook_recall.rs"]
 mod hook_recall;
+#[path = "hooks/hook_repeat.rs"]
+mod hook_repeat;
 #[path = "hooks/hook_segments.rs"]
 mod hook_segments;
 #[path = "hooks/hook_uninit.rs"]

@@ -1,5 +1,5 @@
 use super::segments::{self, Agent};
-use super::shared::{Object, bash_event, read};
+use super::shared::{Object, bash_event, read, session};
 use futures_executor::block_on;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -13,6 +13,8 @@ use tessbit::{Mode, Workspace};
 struct BashOutput {
     stdout: String,
     fields: BTreeMap<String, Box<RawValue>>,
+    session: Option<String>,
+    command: Option<String>,
 }
 
 fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
@@ -24,7 +26,13 @@ fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
     if !foreground {
         return None;
     }
-    let command = segments::rewrite(&command, stem, Agent::Claude, store)?;
+    let command = segments::rewrite(
+        &command,
+        stem,
+        Agent::Claude,
+        store,
+        session(&event).as_deref(),
+    )?;
     input.0.insert(
         "command".into(),
         serde_json::value::to_raw_value(&command).ok()?,
@@ -55,13 +63,12 @@ fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
 impl BashOutput {
     fn parse(bytes: &[u8], stem: &str, store: bool) -> Option<Self> {
         let event = bash_event(bytes, "PostToolUse")?;
-        if event
+        let command = event
             .field::<Object>("tool_input")
-            .and_then(|input| input.field::<String>("command"))
-            .is_some_and(|command| {
-                command.contains(stem.trim_start()) || (store && segments::recalls(&command))
-            })
-        {
+            .and_then(|input| input.field::<String>("command"));
+        if command.as_ref().is_some_and(|command| {
+            command.contains(stem.trim_start()) || (store && segments::recalls(command))
+        }) {
             return None;
         }
         let response: Object = event.field("tool_response")?;
@@ -74,6 +81,8 @@ impl BashOutput {
         Some(Self {
             stdout,
             fields: response.0,
+            session: session(&event).filter(|_| store),
+            command,
         })
     }
 
@@ -135,6 +144,24 @@ pub fn run(
         return Ok(());
     };
     let mut filtered = Vec::new();
+    let session = response.session.as_ref().map(|id| format!("claude:{id}"));
+    if let Some(session) = session
+        && let Some(measured) = crate::commands::repeated(
+            workspace,
+            Mode::Logs,
+            &session,
+            response.command.as_deref(),
+            response.stdout.as_bytes(),
+            &mut filtered,
+        )?
+    {
+        if response.write_replacement(filtered, output)?
+            && let Err(err) = block_on(workspace.record_as(crate::commands::REPEAT, measured))
+        {
+            eprintln!("tessbit: statistics unavailable: {err}");
+        }
+        return Ok(());
+    }
     let measured = crate::commands::policy(workspace).filter_with(
         Mode::Logs,
         response.stdout.as_bytes(),

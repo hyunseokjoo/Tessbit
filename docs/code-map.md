@@ -49,7 +49,7 @@ workspace database, token counting, and stats types.
 | `gateway/sse.rs` | Watches relayed SSE for first output text | `FirstText::feed` |
 | `gateway/tls_tests.rs` | TLS tests for `transport.rs` (test-only) | — |
 | `store.rs` | `Workspace`: SQLite path, migrations, scope/project ids | `Workspace::new`, `init` |
-| `store/*.rs` | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `recall` (`recall`), `sessions` | `impl Workspace` methods |
+| `store/*.rs` | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `recall` (`recall`), `repeat` (`filter --session`), `sessions` | `impl Workspace` methods |
 | `store/NNN_*.sql` | Schema migrations, applied in number order | — |
 | `tokens.rs` | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
 | `tokens/vocabulary.rs` | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |

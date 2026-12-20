@@ -3,6 +3,7 @@ mod gateway;
 mod memory;
 mod original;
 mod recall;
+mod repeat;
 mod sessions;
 mod usage;
 use crate::Result;
@@ -40,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/014_memory_pin.sql"),
     include_str!("store/015_memory_delivery.sql"),
     include_str!("store/016_scope_initialized.sql"),
+    include_str!("store/017_session_repeat.sql"),
 ];
 
 pub struct Workspace {
