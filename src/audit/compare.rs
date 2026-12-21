@@ -795,6 +795,7 @@ mod tests {
         assert!(last.contains("-2.7%") && last.contains("27%"), "{text}");
     }
 
+    #[derive(Default)]
     struct Case {
         before: Vec<u32>,
         after: Vec<u32>,
@@ -860,16 +861,6 @@ mod tests {
 
     const SPREAD: [u32; 15] = [1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48, 64, 85, 110];
 
-    fn spread(keep: usize) -> Vec<u32> {
-        let mut lengths = [&SPREAD[..keep], &SPREAD[..keep]].concat();
-        lengths.extend(SPREAD.iter().take(30 - lengths.len()));
-        lengths
-    }
-
-    fn mean(lengths: &[u32]) -> f64 {
-        lengths.iter().map(|&n| f64::from(n)).sum::<f64>() / lengths.len() as f64
-    }
-
     #[test]
     fn the_goal_is_met_only_when_the_sides_are_comparable() {
         let (cheaper, text) = verdict(
@@ -878,8 +869,8 @@ mod tests {
                 before: vec![20; 10],
                 after: vec![20; 10],
                 after_cost: 70,
-                spanning: vec![],
                 open: true,
+                ..Case::default()
             },
         );
         assert_eq!(cheaper["after"]["sessions"], 10);
@@ -899,8 +890,7 @@ mod tests {
                 before: vec![20; 10],
                 after: vec![20; 3],
                 after_cost: 70,
-                spanning: vec![],
-                open: false,
+                ..Case::default()
             },
         );
         assert_eq!(few["goal"]["verdict"], "held");
@@ -909,7 +899,9 @@ mod tests {
 
     #[test]
     fn scattered_session_lengths_decide_the_goal_by_effect() {
-        let (before, after) = (spread(15), spread(13));
+        let before = SPREAD.repeat(2);
+        let after = [&SPREAD[..13], &SPREAD[..13], &SPREAD[..4]].concat();
+        let mean = |l: &[u32]| f64::from(l.iter().sum::<u32>()) / l.len() as f64;
         assert!((mean(&after) / mean(&before) - 1.0).abs() > 0.05);
         let decide = |name: &str, after_cost: u64| {
             let (claude, text) = verdict(
@@ -918,8 +910,7 @@ mod tests {
                     before: before.clone(),
                     after: after.clone(),
                     after_cost,
-                    spanning: vec![],
-                    open: false,
+                    ..Case::default()
                 },
             );
             assert_eq!(claude["notes"], json!([]), "{text}");
@@ -938,7 +929,7 @@ mod tests {
                 after: vec![20; 30],
                 after_cost: 100,
                 spanning: vec![400; 5],
-                open: false,
+                ..Case::default()
             },
         );
         assert_eq!(claude["goal"]["verdict"], "not_met", "{text}");
