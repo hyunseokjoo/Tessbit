@@ -27,6 +27,9 @@ transcript text, command argument, path or prompt appears in it.
 | `context` | Table 4. |
 | `cache_writes` | Table 5. |
 | `prefix_composition` | Table 6. |
+| `sessions` | Table 7. |
+| `long_context` | Table 8. |
+| `cache_rewrites` | Table 9. |
 
 ### 1. `cost`
 
@@ -161,3 +164,72 @@ once.
 
 Skill and agent descriptions, prompts, paths and message text are never
 printed.
+
+### 7. `sessions`
+
+Eight rows: `kind` `main` or `subagent` (as in table 5), each with `calls`
+`1-20`, `21-100`, `101-300` and `over_300`, the number of calls a file has in
+the window. Fields: `sessions` (files in that bucket), `input_percent` (their
+context over `input_tokens`) and `beyond_100k_percent` (their context above
+100000 per call over `input_tokens`; the rows sum to table 4's 100000 row).
+
+### 8. `long_context`
+
+`compactions` counts compaction rows in the window: `auto`, `manual` and
+`unknown` by Claude's `compactMetadata.trigger`; Codex `compacted` rows have no
+trigger and count as `unknown`. `pre_tokens_median` is the median of
+`compactMetadata.preTokens` (Claude) or `latest_token_usage_record` input
+tokens (Codex), falling back to the previous call's context.
+`post_tokens_median` is the median of `compactMetadata.postTokens`, falling
+back to the next call's context (always the case for Codex). Both are `null`
+without compactions.
+
+`over_100k` covers calls whose context exceeds 100000: `calls`,
+`context_tokens` (their summed context) and `estimated_composition`, rows with
+`tokens` and `percent` of `context_tokens`. The rows are estimates and overlap:
+
+| Name | Per call |
+| --- | --- |
+| `fixed_prefix` | As in table 2. |
+| `prior_output` | Output tokens of earlier calls in the same file since the last compaction, including thinking. |
+| `tool_results` | o200k count of tool results seen since the last compaction, as in table 2. |
+| `tool_results_10_calls_old` | Of those, results that at least 10 earlier calls already re-read. |
+| `tool_results_30_calls_old` | Same, at least 30. |
+| `main_exploratory_results` | Of `tool_results`, results in main sessions from `Read`, `Grep`, `Glob`, `WebFetch` and Bash `cat`, `sed`, `head`, `tail`, `grep`, `rg`, `ls`, `find`, `git diff`, `git show`, `git log`. Codex tool names carry no command and count as 0. |
+| `other` | Context minus `fixed_prefix`, `prior_output` and `tool_results`, floored at zero. |
+
+Each row is capped at the call's context.
+
+`estimated_compaction_upper_bound` has one row per `threshold` 150000, 200000
+and 250000. For every run of calls between compactions, a compaction is
+assumed whenever the context, minus what earlier assumed compactions removed,
+exceeds the threshold; the context then drops to `post_tokens_median`, and
+later calls grow by the same amounts as observed. Fields: `compactions`
+(assumed), `input_percent` (context removed over `input_tokens`) and
+`cost_percent` (removed tokens at the cache read weight, minus each assumed
+compaction's own cost: its context read, 5000 output tokens, and
+`post_tokens_median` written at the provider's average write weight, or the
+input weight when it has no writes, over table 1's weighted total). Rows are 0
+without observed compactions or when `post_tokens_median` is not below the
+threshold. Rereads after a compaction and the loss from summarising are not
+counted, so both values are upper bounds.
+
+### 9. `cache_rewrites`
+
+Calls, other than a file's first, with context of at least 20000 and cache
+writes of at least half of it. Fourteen rows: `kind` `main` or `subagent`,
+each with the first matching `cause` against the previous call in the same
+file:
+
+| Cause | When |
+| --- | --- |
+| `after_compact` | A compaction lies between the two calls. |
+| `idle_over_1h` | More than an hour passed. |
+| `model_changed` | `message.model` (Claude) or `model` (Codex) differs. |
+| `definitions_changed` | The latest `api-request` `shapeHash` (system and tools) differs (Claude). |
+| `idle_over_5m_with_5m_ttl` | More than five minutes passed and the call wrote no one-hour cache. |
+| `idle_5m_to_1h_with_1h_ttl` | More than five minutes passed and it did. |
+| `no_visible_cause` | Anything else. |
+
+Fields: `calls`, `tokens` (cache writes) and `cost_percent` (writes weighted
+as in table 1, over its weighted total).

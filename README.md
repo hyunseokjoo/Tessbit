@@ -290,7 +290,9 @@ lifetime by tool (Bash by command name), context size per call, cache write
 reasons, and an estimated split of the fixed prefix (system prompt, tool
 definitions, skill and agent listings, MCP instructions, hook output and so on)
 with listed-versus-used counts for MCP servers, skill and agent namespaces and
-builtin tools. Only those configuration names are printed. Transcript text, command arguments, paths and prompts are never printed
+builtin tools, sessions by call count, compactions, an estimated split of
+context over 100k, an upper bound for compacting earlier, and cache rewrites by
+cause. Only those configuration names are printed. Transcript text, command arguments, paths and prompts are never printed
 or stored; transcripts are read in place and no network request is made. API
 calls are deduplicated by message or response ID. Lines, tool results and
 calls it cannot count are reported as skipped. The JSON form is described in

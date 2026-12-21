@@ -1,3 +1,4 @@
+mod longctx;
 mod prefix;
 
 use serde::Serialize;
@@ -67,6 +68,8 @@ struct Provider {
     context: Context,
     cache_writes: Vec<Share>,
     prefix_composition: prefix::PrefixComposition,
+    #[serde(flatten)]
+    long_context: longctx::Tables,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -125,6 +128,7 @@ struct Tally {
     writes: [u64; 5],
     tools: BTreeMap<String, [u64; 3]>,
     composition: prefix::Composition,
+    long: longctx::LongContext,
 }
 
 struct Session<'a> {
@@ -138,6 +142,7 @@ struct Session<'a> {
     seen_results: HashSet<String>,
     results: Vec<(usize, u32, String, u64)>,
     head: prefix::Head,
+    track: longctx::Track,
     prefix: u64,
     prefix_cost: f64,
 }
@@ -155,6 +160,7 @@ impl<'a> Session<'a> {
             seen_results: HashSet::new(),
             results: Vec::new(),
             head: prefix::Head::default(),
+            track: longctx::Track::default(),
             prefix: 0,
             prefix_cost: 0.0,
         }
@@ -164,7 +170,7 @@ impl<'a> Session<'a> {
         at.is_some_and(|at| at >= self.tally.since)
     }
 
-    fn call(&mut self, id: &str, usage: [u64; 5], at: Option<i64>) {
+    fn call(&mut self, id: &str, usage: [u64; 5], at: Option<i64>, model: Option<&str>) {
         if usage == [0; 5] || !self.tally.seen.insert(id.to_owned()) {
             return;
         }
@@ -175,6 +181,17 @@ impl<'a> Session<'a> {
         let context = usage[..4].iter().sum::<u64>();
         let first = *self.first.get_or_insert(context);
         let gap = self.last_at.replace(at).map(|then| at - then);
+        let prefix = first.min(context);
+        let call = longctx::Call {
+            context,
+            prefix,
+            usage,
+            gap,
+            model,
+            segment: self.segment,
+            recent: at >= self.tally.since,
+        };
+        self.track.call(&mut self.tally.long, call, self.subagent);
         if at < self.tally.since {
             return;
         }
@@ -186,7 +203,6 @@ impl<'a> Session<'a> {
         };
         let tally = &mut *self.tally;
         tally.usage.iter_mut().zip(usage).for_each(|(t, n)| *t += n);
-        let prefix = first.min(context);
         tally.prefix += prefix;
         self.prefix += prefix;
         let mut left = prefix;
@@ -222,7 +238,22 @@ impl<'a> Session<'a> {
             .push((self.calls.len(), self.segment, label, tokens));
     }
 
+    fn compact(
+        &mut self,
+        at: Option<i64>,
+        trigger: Option<&str>,
+        pre: Option<u64>,
+        post: Option<u64>,
+    ) {
+        self.segment += 1;
+        let recent = self.recent(at);
+        self.track
+            .compact(&mut self.tally.long, recent, trigger, pre, post);
+    }
+
     fn finish(self) {
+        self.track
+            .finish(&mut self.tally.long, &self.results, self.subagent);
         if let Some(first) = self.first
             && !self.calls.is_empty()
         {
@@ -284,6 +315,7 @@ impl Tally {
         let at = |i: usize| contexts.get(i).copied().unwrap_or(0);
         let writes = self.writes.iter().sum();
         let composition = std::mem::take(&mut self.composition);
+        let long = std::mem::take(&mut self.long);
         Provider {
             provider,
             files,
@@ -334,6 +366,7 @@ impl Tally {
                 .map(|(&name, tokens)| share(name, tokens, writes))
                 .collect(),
             prefix_composition: composition.report(input, self.prefix, cost_total),
+            long_context: long.report(input, cost_total, self.usage),
         }
     }
 }
@@ -516,7 +549,18 @@ fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
         let at = seconds(row["timestamp"].as_str());
         let message = &row["message"];
         match row["type"].as_str() {
-            Some("system") if row["subtype"] == "compact_boundary" => session.segment += 1,
+            Some("system") if row["subtype"] == "compact_boundary" => {
+                let meta = &row["compactMetadata"];
+                session.compact(
+                    at,
+                    meta["trigger"].as_str(),
+                    meta["preTokens"].as_u64(),
+                    meta["postTokens"].as_u64(),
+                );
+            }
+            Some("api-request") => {
+                session.track.shape = row["shapeHash"].as_str().map(str::to_owned)
+            }
             Some("assistant") => {
                 for block in blocks(&message["content"]) {
                     if block["type"] == "tool_use" {
@@ -550,7 +594,7 @@ fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
                         n("cache_read_input_tokens"),
                         n("output_tokens"),
                     ];
-                    session.call(id, usage, at);
+                    session.call(id, usage, at, message["model"].as_str());
                 }
             }
             Some("user") => {
@@ -583,7 +627,12 @@ fn codex(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
         let payload = &row["payload"];
         match row["type"].as_str() {
             Some("session_meta") => session.subagent = payload["source"].get("subagent").is_some(),
-            Some("compacted") => session.segment += 1,
+            Some("compacted") => session.compact(
+                at,
+                None,
+                payload["latest_token_usage_record"]["usage"]["input_tokens"].as_u64(),
+                None,
+            ),
             Some("token_usage_record") => {
                 if let Some(id) = payload["response_id"].as_str() {
                     let n = |key: &str| payload["usage"][key].as_u64().unwrap_or(0);
@@ -595,7 +644,7 @@ fn codex(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
                         read,
                         n("output_tokens"),
                     ];
-                    session.call(id, usage, at);
+                    session.call(id, usage, at, payload["model"].as_str());
                 }
             }
             Some("response_item") => match payload["type"].as_str() {
@@ -781,6 +830,7 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
             writeln!(out, "{:<24} {:>15} {:>7.1}%", s.name, s.tokens, s.percent)?;
         }
         prefix::render(out, &p.prefix_composition)?;
+        longctx::render(out, &p.long_context)?;
         writeln!(out)?;
     }
     Ok(())
@@ -844,9 +894,9 @@ mod tests {
             ..Tally::default()
         };
         let mut session = Session::new(&mut tally, false);
-        session.call("a", [0, 50, 0, 0, 1], Some(999));
-        session.call("b", [0, 10, 0, 90, 1], Some(1000));
-        session.call("c", [0, 20, 0, 100, 1], Some(1400));
+        session.call("a", [0, 50, 0, 0, 1], Some(999), None);
+        session.call("b", [0, 10, 0, 90, 1], Some(1000), None);
+        session.call("c", [0, 20, 0, 100, 1], Some(1400), None);
         session.finish();
         assert_eq!(tally.contexts, [100, 120]);
         assert_eq!(tally.prefix, 100);
