@@ -70,10 +70,8 @@ fn two_file_commit_keeps_id_message_hunks_and_changes() {
         out,
         "Author: Sam <sam@example.org>\nDate:   Mon Jan 5 10:00:00 2026 +0000\n\
          3a1f9c2 Fix panel layout\n    Keep the header row when the list is empty.\n\
-         index 9ac712a..bf544b2 100644\n--- a/src/panel.rs\n+++ b/src/panel.rs\n\
-         @@ -10,13 +10,13 @@ fn panel() {\n=6\n-old row\n+new row\n=6\n\
-         index 9ac712a..bf544b2 100644\n--- a/src/list.rs\n+++ b/src/list.rs\n\
-         @@ -1 +1 @@\n-empty()\n+header()\n[16 omitted | cat -- full.log]\n"
+         src/panel.rs\n@@ -10,13 +10,13 @@ fn panel() {\n-old row\n+new row\n\
+         src/list.rs\n@@ -1 +1 @@\n-empty()\n+header()\n[24 omitted | cat -- full.log]\n"
     );
     let (before, after) = (
         tessbit::count_tokens(&input).unwrap(),

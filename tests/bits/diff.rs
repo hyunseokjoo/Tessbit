@@ -60,7 +60,7 @@ fn diff_two_hunks_keep_full_headers_and_count_context_separately() {
     let output = summary(&input);
     assert!(output.contains("@@ -4,3 +4,3 @@ fn setup() {\n"));
     assert!(output.contains("@@ -82,2 +82,2 @@ fn close() {\n"));
-    assert_eq!(output.matches("=1\n").count(), 3);
+    assert_eq!(output.matches("=1\n").count(), 0);
     assert_eq!(changes(&output), changes(&input));
 }
 
@@ -76,17 +76,12 @@ fn diff_corpus_93_preserves_both_complete_hunks_and_all_changes() {
     );
     let output = summary(input);
     assert_eq!(input.len(), 384);
-    for required in [
-        "--- a/src/panel.rs\n+++ b/src/panel.rs\n",
-        "index 9ac712a..bf544b2 100644\n",
-        "@@ -4,7 +4,7 @@ fn setup() {\n",
-        "@@ -82,7 +82,7 @@ fn close() {\n",
-    ] {
-        assert!(output.contains(required), "{required:?}");
-    }
-    assert_eq!(changes(&output), changes(input));
-    assert_eq!(output.matches("=3\n").count(), 4);
-    assert_eq!(tessbit::diff_summary(input).unwrap().1, 12);
+    assert_eq!(
+        output,
+        "src/panel.rs\n@@ -4,7 +4,7 @@ fn setup() {\n-    retries(2);\n+    retries(3);\n\
+         @@ -82,7 +82,7 @@ fn close() {\n-    timeout(90);\n+    timeout(120);\n"
+    );
+    assert_eq!(tessbit::diff_summary(input).unwrap().1, 16);
     assert!(count_tokens(&output).unwrap() <= count_tokens(input).unwrap());
     assert_eq!(
         compact(input),
@@ -139,7 +134,7 @@ fn diff_plain_unified_input_keeps_both_path_headers() {
     let output = summary(input);
     assert_eq!(
         output,
-        "--- src/panel.rs\n+++ src/panel.rs\n@@ -1,3 +1,3 @@ section\n=1\n-old\n+new\n=1\n"
+        "--- src/panel.rs\n+++ src/panel.rs\n@@ -1,3 +1,3 @@ section\n-old\n+new\n"
     );
 }
 
@@ -431,8 +426,7 @@ fn summarize_diff_keeps_the_original_and_prints_a_recovery_line() {
     assert_eq!(original, input.as_bytes());
     assert_eq!(
         out,
-        "index 9ac712a..bf544b2 100644\n--- a/src/panel.rs\n+++ b/src/panel.rs\n\
-         @@ -1,9 +1,9 @@\n=8\n-old\n+new\n[8 omitted | cat -- full.log]\n"
+        "src/panel.rs\n@@ -1,9 +1,9 @@\n-old\n+new\n[12 omitted | cat -- full.log]\n"
     );
 }
 
@@ -460,7 +454,54 @@ fn summary_keeps_ends_of_long_added_runs_and_every_removed_line() {
     );
     assert!(out.contains(&format!("{removed}{short}")), "{out}");
     assert!(
-        out.contains("--- a/src/edit.rs\n+++ b/src/edit.rs\n@@ -1,13 +1,10 @@ fn edit() {\n=1\n")
+        out.starts_with("new src/new.rs\n@@ -0,0 +1,30 @@\n"),
+        "{out}"
     );
-    assert_eq!(omitted, 22 + 1);
+    assert!(out.contains("\nsrc/edit.rs\n@@ -1,13 +1,10 @@ fn edit() {\n-old 1\n"));
+    assert_eq!(omitted, 22 + 1 + 5 + 4);
+}
+
+#[test]
+fn summary_names_each_file_kind_and_keeps_context_between_changes() {
+    let created = "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\nindex 0000000..1c01bdf\n\
+                   --- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+fresh\n";
+    let script = "diff --git a/run.sh b/run.sh\nnew file mode 100755\nindex 0000000..1c01bdf\n\
+                  --- /dev/null\n+++ b/run.sh\n@@ -0,0 +1 @@\n+echo\n";
+    let deleted = "diff --git a/src/old.rs b/src/old.rs\ndeleted file mode 100644\nindex 1c01bdf..0000000\n\
+                   --- a/src/old.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-stale\n";
+    let rename =
+        "diff --git a/a.rs b/b.rs\nsimilarity index 100%\nrename from a.rs\nrename to b.rs\n";
+    let mode = "diff --git a/tool b/tool\nold mode 100644\nnew mode 100755\n";
+    let binary = "diff --git a/x.bin b/x.bin\nindex 9ac712a..bf544b2 100644\nBinary files a/x.bin and b/x.bin differ\n";
+    let edit = git_file(
+        "src/edit.rs",
+        "@@ -1,6 +1,6 @@\n lead\n-a\n+b\n middle one\n middle two\n-c\n+d\n tail\n",
+    );
+    let input = format!("{created}{script}{deleted}{rename}{mode}{binary}{edit}");
+    let (out, omitted) = tessbit::diff_summary(&input).unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "new src/new.rs\n@@ -0,0 +1 @@\n+fresh\n\
+             new file mode 100755\nnew run.sh\n@@ -0,0 +1 @@\n+echo\n\
+             deleted src/old.rs\n@@ -1 +0,0 @@\n-stale\n\
+             {rename}{mode}{binary}\
+             src/edit.rs\n@@ -1,6 +1,6 @@\n-a\n+b\n=2\n-c\n+d\n"
+        )
+    );
+    assert_eq!(omitted, 5 + 4 + 5 + 8);
+    assert_eq!(changes(&out), changes(&input));
+}
+
+#[test]
+fn summary_keeps_git_headers_for_paths_that_read_like_body_lines() {
+    for name in ["-dash.rs", "+plus.rs", "=3", "…more"] {
+        let out = summary(&git_file(name, "@@ -1,2 +1,2 @@\n-old\n+new\n context\n"));
+        assert!(
+            out.starts_with(&format!(
+                "index 9ac712a..bf544b2 100644\n--- a/{name}\n+++ b/{name}\n"
+            )),
+            "{out}"
+        );
+    }
 }
