@@ -1,3 +1,4 @@
+mod compare;
 mod longctx;
 mod prefix;
 
@@ -120,6 +121,7 @@ struct Over {
 #[derive(Default)]
 struct Tally {
     since: i64,
+    sessions: u64,
     seen: HashSet<String>,
     skipped: Skipped,
     usage: [u64; 5],
@@ -252,6 +254,9 @@ impl<'a> Session<'a> {
     }
 
     fn finish(self) {
+        if !self.subagent && !self.calls.is_empty() {
+            self.tally.sessions += 1;
+        }
         self.track
             .finish(&mut self.tally.long, &self.results, self.subagent);
         if let Some(first) = self.first
@@ -708,12 +713,9 @@ fn collect(dir: &Path, since: SystemTime, out: &mut BTreeSet<PathBuf>) {
     }
 }
 
-fn scan(
-    provider: &'static str,
-    roots: &[PathBuf],
-    since: SystemTime,
-    read: fn(&Path, &mut Tally, &mut u64),
-) -> Provider {
+type Reader = fn(&Path, &mut Tally, &mut u64);
+
+fn paths(roots: &[PathBuf], since: SystemTime) -> BTreeSet<PathBuf> {
     let roots = roots
         .iter()
         .filter_map(|root| root.canonicalize().ok())
@@ -722,6 +724,11 @@ fn scan(
     for root in &roots {
         collect(root, since, &mut paths);
     }
+    paths
+}
+
+fn scan(provider: &'static str, roots: &[PathBuf], since: SystemTime, read: Reader) -> Provider {
+    let paths = paths(roots, since);
     let mut tally = Tally {
         since: since
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -740,6 +747,7 @@ pub fn run(
     home: &Path,
     claude_config: Option<PathBuf>,
     days: u64,
+    compare: Option<&str>,
     json: bool,
     out: &mut impl Write,
 ) -> Result<()> {
@@ -748,13 +756,20 @@ pub fn run(
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut claude_roots = vec![home.join(".claude/projects")];
     claude_roots.extend(claude_config.map(|dir| dir.join("projects")));
+    let sources: [(&'static str, Vec<PathBuf>, Reader); 2] = [
+        ("claude", claude_roots, claude),
+        ("codex", vec![home.join(".codex/sessions")], codex),
+    ];
+    if let Some(basis) = compare {
+        return compare::run(home, &sources, since, basis, days, json, out);
+    }
     let report = Report {
         schema_version: 1,
         days,
-        providers: vec![
-            scan("claude", &claude_roots, since, claude),
-            scan("codex", &[home.join(".codex/sessions")], since, codex),
-        ],
+        providers: sources
+            .iter()
+            .map(|(name, roots, read)| scan(name, roots, since, *read))
+            .collect(),
     };
     if json {
         serde_json::to_writer(&mut *out, &report)?;

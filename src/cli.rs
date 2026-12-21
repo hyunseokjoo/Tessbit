@@ -18,6 +18,7 @@ pub enum Command {
     Audit {
         days: u64,
         json: bool,
+        compare: Option<String>,
     },
     Gateway(SocketAddr),
     Filter {
@@ -113,11 +114,14 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Stats { daily, json, all })
         }
         [arg, flags @ ..] if arg == "audit" => {
-            let (mut days, mut json) = (None, false);
+            let (mut days, mut json, mut compare) = (None, false, None);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match flag.to_str() {
                     Some("--json") if !json => json = true,
+                    Some("--compare") if compare.is_none() => {
+                        compare = Some(flags.next().and_then(|v| v.to_str()).ok_or(())?.to_owned())
+                    }
                     Some("--days") if days.is_none() => {
                         days = Some(
                             flags
@@ -133,6 +137,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, ()> {
             Ok(Command::Audit {
                 days: days.unwrap_or(14),
                 json,
+                compare,
             })
         }
         [arg, sub] if arg == "usage" && sub == "import" => Ok(Command::ImportUsage),
@@ -251,16 +256,28 @@ mod tests {
             parse(&["audit"]),
             Ok(Command::Audit {
                 days: 14,
-                json: false
+                json: false,
+                compare: None
             })
         );
         assert_eq!(
             parse(&["audit", "--json", "--days", "3"]),
             Ok(Command::Audit {
                 days: 3,
-                json: true
+                json: true,
+                compare: None
             })
         );
+        assert_eq!(
+            parse(&["audit", "--compare", "4a836d2", "--json"]),
+            Ok(Command::Audit {
+                days: 14,
+                json: true,
+                compare: Some("4a836d2".into())
+            })
+        );
+        assert!(parse(&["audit", "--compare"]).is_err());
+        assert!(parse(&["audit", "--compare", "a", "--compare", "b"]).is_err());
         assert!(parse(&["audit", "--days", "0"]).is_err());
         assert!(parse(&["audit", "--days"]).is_err());
     }

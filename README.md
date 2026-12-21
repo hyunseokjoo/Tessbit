@@ -297,3 +297,31 @@ or stored; transcripts are read in place and no network request is made. API
 calls are deduplicated by message or response ID. Lines, tool results and
 calls it cannot count are reported as skipped. The JSON form is described in
 [docs/audit-json.md](docs/audit-json.md).
+
+### Before and after an install
+
+Tessbit appends one line to `~/.tessbit/installs.jsonl` when you run
+`init --agent`, `detach --agent` or `bit enable|disable`. A hook appends one
+when it runs from a binary built from a different commit than the last line, so
+a reinstall is recorded the first time the new binary runs. Each line holds the
+time, the version, the build commit, the Claude Code and Codex hooks (with
+`--store` or not) and, for a bit change, the scope. A hook writes nothing when
+`~/.tessbit` does not exist.
+
+`tessbit audit --compare <basis> [--days N] [--json]` compares the sessions
+before and after one point in that history. The basis is a commit prefix (four
+characters or more) or a version, which picks the first line with it, or a time:
+Unix seconds, an RFC 3339 time, or a `YYYY-MM-DD` date taken as UTC midnight.
+The before side runs from the previous line in the history to the basis. The
+after side runs from the basis to the next line. Before the first line, the
+state is `unknown`. Each session goes to the side its first timestamp falls on,
+since an agent loads its hooks when a session starts.
+
+For each side it prints the install state and the sample size (sessions, API
+calls, tool results). Then it prints tokens per API call and per session
+(input, cache read, cache write, output, and the weighted total from the cost
+share table), and tokens and lifetime per tool result for each command. It
+notes `small_sample` when a side has fewer than 10 sessions, and
+`work_mix_differs` when the shares of tool results by command differ by more
+than 25% (total variation distance). The last lines compare the change in
+weighted tokens per session with the goal of -10%.
