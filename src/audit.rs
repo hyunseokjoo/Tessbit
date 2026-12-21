@@ -554,6 +554,15 @@ fn claude(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
                 }
             }
             Some("user") => {
+                if session.recent(at)
+                    && let Some(text) = message["content"].as_str()
+                {
+                    session.tally.composition.claude_command(
+                        &mut session.head,
+                        row["uuid"].as_str(),
+                        text,
+                    );
+                }
                 for block in blocks(&message["content"]) {
                     if block["type"] == "tool_result" {
                         session.result(block["tool_use_id"].as_str(), &text(&block["content"]));
@@ -598,7 +607,14 @@ fn codex(path: &Path, tally: &mut Tally, unparsed: &mut u64) {
                         let group = payload["namespace"]
                             .as_str()
                             .unwrap_or_else(|| session.head.group(name));
-                        session.tally.composition.codex_call(id, group);
+                        let input = payload["input"]
+                            .as_str()
+                            .or(payload["arguments"].as_str())
+                            .unwrap_or("");
+                        session
+                            .tally
+                            .composition
+                            .codex_call(&session.head, id, group, input);
                     }
                 }
                 Some("message") if payload["role"] == "user" && session.recent(at) => {

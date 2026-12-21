@@ -2,7 +2,7 @@ use super::{blocks, percent, text};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{self, Write},
 };
 use tessbit::{check_token_spans, count_tokens};
@@ -121,6 +121,8 @@ pub struct Head {
     done: bool,
     base: Option<String>,
     namespaces: HashMap<String, String>,
+    skills: HashMap<String, String>,
+    commands: Vec<String>,
 }
 
 impl Head {
@@ -135,7 +137,12 @@ impl Head {
     fn section(&mut self, part: Part, text: &str) {
         self.add(part, text);
         match part {
-            Part::Skills => entries(text).for_each(|name| self.list(SKILLS, namespace(name), 1)),
+            Part::Skills => {
+                for name in entries(text) {
+                    self.list(SKILLS, namespace(name), 1);
+                    self.skills.insert(name.to_owned(), name.to_owned());
+                }
+            }
             Part::Agents => entries(text).for_each(|name| self.list(AGENTS, namespace(name), 1)),
             Part::DeferredTools => text
                 .lines()
@@ -276,7 +283,20 @@ impl Head {
             .map_or(fallback, |&(_, part)| part);
         self.add(part, text);
         if part == Part::Skills {
-            entries(text).for_each(|name| self.list(SKILLS, namespace(name), 1));
+            for line in text.lines().filter_map(|line| line.strip_prefix("- ")) {
+                let Some(name) = ident(line.split_once(": ").map_or(line, |(name, _)| name)) else {
+                    continue;
+                };
+                self.list(SKILLS, namespace(name), 1);
+                if let Some(dir) = line
+                    .rsplit_once("/SKILL.md)")
+                    .and_then(|(path, _)| path.rsplit('/').next())
+                {
+                    self.skills
+                        .entry(dir.to_owned())
+                        .or_insert_with(|| name.to_owned());
+                }
+            }
         } else if part == Part::DeferredTools {
             entries(text)
                 .filter_map(|name| name.strip_prefix("mcp__"))
@@ -336,7 +356,27 @@ impl Head {
     }
 
     pub fn group<'a>(&'a self, tool: &'a str) -> &'a str {
-        self.namespaces.get(tool).map_or(tool, String::as_str)
+        match self.namespaces.get(tool) {
+            Some(group) => group,
+            None if tool.starts_with("mcp__") => tool,
+            None => "functions",
+        }
+    }
+
+    fn server<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        let rest = name.strip_prefix("mcp__")?;
+        let listed = self
+            .listed
+            .keys()
+            .filter(|(list, server)| {
+                *list == MCP
+                    && rest
+                        .strip_prefix(server.as_str())
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with('_'))
+            })
+            .map(|(_, server)| server.as_str())
+            .max_by_key(|server| server.len());
+        listed.or_else(|| rest.split("__").next())
     }
 }
 
@@ -355,6 +395,11 @@ pub struct Composition {
 impl Composition {
     pub fn add(&mut self, head: Head, first: u64, prefix: u64, cost: f64) {
         self.sessions += 1;
+        for name in &head.commands {
+            if head.skills.contains_key(name) {
+                self.used(SKILLS, namespace(name));
+            }
+        }
         for (key, n) in head.listed {
             self.listed.entry(key).or_default().push(n);
         }
@@ -410,15 +455,53 @@ impl Composition {
         }
     }
 
-    pub fn codex_call(&mut self, id: Option<&str>, namespace: &str) {
-        let Some(namespace) = ident(namespace) else {
+    pub fn codex_call(&mut self, head: &Head, id: Option<&str>, group: &str, input: &str) {
+        if !self.fresh(id) {
             return;
-        };
-        if self.fresh(id) {
-            match namespace.strip_prefix("mcp__") {
+        }
+        if let Some(group) = ident(group) {
+            match head.server(group) {
                 Some(server) => self.used(MCP, server),
-                None => self.used(BUILTIN, namespace),
+                None => self.used(BUILTIN, group),
             }
+        }
+        for (at, _) in input.match_indices("tools.mcp__") {
+            let call = &input[at + "tools.".len()..];
+            let end = call
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(call.len());
+            if call[end..].trim_start().starts_with('(')
+                && let Some(server) = head.server(&call[..end]).and_then(ident)
+            {
+                self.used(MCP, server);
+            }
+        }
+        let read = input
+            .match_indices("/SKILL.md")
+            .filter_map(|(at, _)| input[..at].rsplit('/').next())
+            .flat_map(|dir| {
+                dir.strip_suffix('}')
+                    .and_then(|dirs| dirs.rsplit_once('{'))
+                    .map_or(dir, |(_, dirs)| dirs)
+                    .split(',')
+            })
+            .filter_map(|dir| head.skills.get(dir))
+            .collect::<BTreeSet<_>>();
+        for name in read {
+            self.used(SKILLS, namespace(name));
+        }
+    }
+
+    pub fn claude_command(&mut self, head: &mut Head, id: Option<&str>, text: &str) {
+        if !text.starts_with("<command-") || !self.fresh(id) {
+            return;
+        }
+        if let Some(name) = text
+            .split_once("<command-name>/")
+            .and_then(|(_, rest)| rest.split_once("</command-name>"))
+            .and_then(|(name, _)| ident(name))
+        {
+            head.commands.push(name.to_owned());
         }
     }
 

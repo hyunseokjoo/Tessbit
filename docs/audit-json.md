@@ -136,13 +136,28 @@ letters, digits and `_.:-`, up to 100 characters; anything else is left out.
 
 - `mcp_servers`: `name` is the server (`mcp__<server>__…` in Claude,
   `mcp__<server>` group or namespace in Codex). `median` is tool names listed
-  for it. `calls` is tool calls to it.
+  for it. `calls` is tool calls to it. In Codex this includes every
+  `tools.mcp__<tool>(` call written inside an `exec` script; the server is the
+  longest server the session lists that `<tool>` starts with (followed by `_`
+  or `__`), otherwise the text up to the next `__`.
 - `skills`, `agents`: `name` is the namespace before `:`, or `(none)`. `median`
-  is listed entries. `calls` is `Skill` or `Agent` calls (Claude; `Agent` with
-  no `subagent_type` counts as `general-purpose`) and `<skill>` user messages
-  (Codex).
+  is listed entries. `calls` counts:
+  - Claude: `Skill` and `Agent` calls (`Agent` with no `subagent_type` counts
+    as `general-purpose`), and user slash commands
+    (`<command-name>/<skill></command-name>`) whose name is in the session's
+    skill list. Other slash commands such as `/compact` are not counted.
+  - Codex: `<skill>` user messages, and `exec` calls whose input reads a
+    `…/<dir>/SKILL.md` that the session's skill list names in `(file: …)`.
+    `{a,b}/SKILL.md` counts both. Each skill counts once per call; files the
+    list does not name are not counted.
 - `builtin_tools`: `name` is the tool (Claude) or group (Codex). `median` is
-  the o200k count of its definition. `calls` is calls to it.
+  the o200k count of its definition. `calls` is calls to it. A Codex call with
+  no `namespace` belongs to the group that lists it, or to `functions` when the
+  session has no `additional_tools`.
+
+Calls are deduplicated by `tool_use_id`, `call_id` or row `uuid` across all
+files, so a resumed or forked session that copies earlier calls counts them
+once.
 
 Skill and agent descriptions, prompts, paths and message text are never
 printed.

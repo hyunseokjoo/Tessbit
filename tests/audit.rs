@@ -474,6 +474,9 @@ fn prefix_composition_matches_hand_computed_split_and_leaks_nothing() {
             json!({"type": "api-request-blob", "hash": "B2", "message": {"role": "system", "content": [
                 {"type": "text", "text": format!("{HOOK}{SKILLS}{AGENTS}{DEFERRED}")},
                 {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": mcp_added}}]}}),
+            json!({"type": "user", "uuid": "q1", "timestamp": at, "message": {"content": "<command-message>pstack:tdd</command-message>\n<command-name>/pstack:tdd</command-name>"}}),
+            json!({"type": "user", "uuid": "q1", "timestamp": at, "message": {"content": "<command-message>pstack:tdd</command-message>\n<command-name>/pstack:tdd</command-name>"}}),
+            json!({"type": "user", "uuid": "q2", "timestamp": at, "message": {"content": "<command-name>/compact</command-name>"}}),
             json!({"type": "api-request", "shapeHash": "S1", "tail": ["B1", "B2"]}),
             assistant("m1", at, [0, 1000, 1000, 0, 10, 0], uses),
             json!({"type": "api-request-shape", "shapeHash": "S9", "shape": {"system": [{"type": "text", "text": "SECRET_LATER"}], "tools": []}}),
@@ -593,7 +596,7 @@ fn prefix_composition_matches_hand_computed_split_and_leaks_nothing() {
     );
     assert_eq!(
         listed(&lists["skills"]),
-        rows4(&[("pstack", 1, 1, 1), ("(none)", 1, 1, 0)])
+        rows4(&[("pstack", 1, 1, 2), ("(none)", 1, 1, 0)])
     );
     assert_eq!(
         listed(&lists["agents"]),
@@ -669,4 +672,99 @@ fn prefix_composition_matches_hand_computed_split_and_leaks_nothing() {
         }
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+fn codex_lists(name: &str, files: &[&[Value]]) -> Value {
+    let root = std::env::temp_dir().join(format!("tessbit-audit-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for (i, rows) in files.iter().enumerate() {
+        write(
+            &root.join(format!(".codex/sessions/2099/01/01/r{i}.jsonl")),
+            rows,
+        );
+    }
+    let report: Value = serde_json::from_str(&audit(&root, None, &["--json"])).unwrap();
+    let _ = fs::remove_dir_all(&root);
+    report["providers"][1]["prefix_composition"]["listed_vs_used"].clone()
+}
+
+fn exec(id: &str, input: &str) -> Value {
+    json!({"type": "response_item", "timestamp": "2099-01-01T00:00:00Z", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": id, "input": input}})
+}
+
+fn usage_record(id: &str) -> Value {
+    json!({"type": "token_usage_record", "timestamp": "2099-01-01T00:00:00Z", "payload": {"response_id": id,
+        "usage": {"input_tokens": 100, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 1}}})
+}
+
+fn developer(text: &str) -> Value {
+    json!({"type": "response_item", "timestamp": "2099-01-01T00:00:00Z", "payload": {"type": "message", "role": "developer",
+           "content": [{"type": "input_text", "text": text}]}})
+}
+
+#[test]
+fn codex_mcp_call_inside_exec_counts_for_its_server() {
+    let lists = codex_lists(
+        "exec-mcp",
+        &[&[exec(
+            "c1",
+            "text(await tools.mcp__node_repl__js({code:\"1\"}))",
+        )]],
+    );
+    assert_eq!(
+        listed(&lists["mcp_servers"]),
+        rows4(&[("node_repl", 0, 0, 1)])
+    );
+    assert_eq!(
+        listed(&lists["builtin_tools"]),
+        rows4(&[("functions", 0, 0, 1)])
+    );
+}
+
+#[test]
+fn codex_skill_read_inside_exec_counts_for_its_namespace() {
+    let listing = developer(
+        "<skills_instructions>\n- `r0` = `/secret/skills`\n- ponytail: SECRET (file: r0/ponytail/SKILL.md)\n- pstack:poteto-mode: SECRET (file: r1/skills/poteto-mode/SKILL.md)\n- pstack:tdd: SECRET (file: r1/skills/tdd/SKILL.md)\n</skills_instructions>",
+    );
+    let lists = codex_lists(
+        "exec-skill",
+        &[&[
+            listing,
+            usage_record("r1"),
+            exec(
+                "c1",
+                "cat /secret/skills/ponytail/SKILL.md ${p}/poteto-mode/SKILL.md /x/{tdd,unlisted}/SKILL.md /secret/skills/ponytail/SKILL.md",
+            ),
+        ]],
+    );
+    assert_eq!(
+        listed(&lists["skills"]),
+        rows4(&[("pstack", 1, 2, 2), ("(none)", 1, 1, 1)])
+    );
+}
+
+#[test]
+fn codex_apps_calls_split_by_listed_server_and_copied_calls_count_once() {
+    let listing = developer(
+        "<tools>\n- mcp__codex_apps__github: SECRET\n- mcp__codex_apps__linear: SECRET\n- mcp__headroom: SECRET\n</tools>",
+    );
+    let call = exec(
+        "c1",
+        "await tools.mcp__codex_apps__github_get_pr_info({}); await tools.mcp__codex_apps__github_fetch_issue ({}); tools.mcp__codex_apps__linear_list_issues({}); tools.mcp__headroom__headroom_retrieve({}); typeof tools.mcp__headroom__x",
+    );
+    let lists = codex_lists(
+        "exec-apps",
+        &[
+            &[listing.clone(), usage_record("r1"), call.clone()],
+            &[listing, usage_record("r2"), call],
+        ],
+    );
+    assert_eq!(
+        listed(&lists["mcp_servers"]),
+        rows4(&[
+            ("codex_apps__github", 2, 1, 2),
+            ("codex_apps__linear", 2, 1, 1),
+            ("headroom", 2, 1, 1),
+        ])
+    );
 }
