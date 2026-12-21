@@ -1,0 +1,60 @@
+
+ RUN  v5.1.2 /work/app
+
+ ❯ src/panel.test.ts (2 tests | 1 failed) 12ms
+   ❯ panel (2)
+     × rejects missing key 5ms
+ ❯ src/user.test.ts (2 tests | 1 failed) 9ms
+   ❯ user (2)
+     ❯ profile (1)
+       × keeps name 8ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/panel.test.ts > panel > rejects missing key
+AssertionError: expected 403 to be 401 // Object.is equality
+
+- Expected
++ Received
+
+- 401
++ 403
+
+ ❯ src/panel.test.ts:9:24
+      7|   });
+      8|   test("rejects missing key", () => {
+      9|     expect(status({})).toBe(401);
+       |                        ^
+     10|   });
+     11| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  src/user.test.ts > user > profile > keeps name
+AssertionError: expected { name: 'Ann', age: 3 } to deeply equal { name: 'Ann', age: 4 }
+
+- Expected
++ Received
+
+  {
+-   "age": 4,
++   "age": 3,
+    "name": "Ann",
+  }
+
+ ❯ src/user.test.ts:6:39
+      4|   describe("profile", () => {
+      5|     test("keeps name", () => {
+      6|       expect({ name: "Ann", age: 3 }).toEqual({ name: "Ann", age: 4 });
+       |                                       ^
+      7|     });
+      8|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed | 20 passed (22)
+      Tests  2 failed | 42 passed (44)
+   Start at  00:05:13
+   Duration  555ms (transform 44%, import 40%, worker 9%, tests 7%)
+
