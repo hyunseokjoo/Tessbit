@@ -312,6 +312,7 @@ pub(crate) fn summary(words: &[&str]) -> Option<&'static str> {
         "jest" => "jest",
         "tsc" => "tsc",
         "gh" if (sub(0, "pr") || sub(0, "issue")) && sub(1, "list") => "gh-list",
+        "gh" if sub(0, "pr") && sub(1, "checks") => "gh-checks",
         "git" => {
             let (sub, rest) = git(args)?;
             let has = |prefix: &str| rest.iter().any(|a| a.starts_with(prefix));
@@ -978,6 +979,7 @@ mod tests {
             (&["npx", "jest"], Some("jest")),
             (&["/usr/local/bin/tsc", "--noEmit"], Some("tsc")),
             (&["gh", "pr", "list"], Some("gh-list")),
+            (&["gh", "pr", "checks", "210"], Some("gh-checks")),
             (&["gh", "pr", "view", "1"], None),
             (&["npx"], None),
             (&["grep", "-rn", "x"], None),
