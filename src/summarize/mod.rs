@@ -1,5 +1,6 @@
 mod cargo;
 mod gh;
+mod gh_checks;
 mod git_log;
 mod git_show;
 mod jest;
@@ -29,6 +30,7 @@ pub enum Kind {
     Vitest,
     Tsc,
     GhList,
+    GhChecks,
     GitLog,
     GitShow,
     Jest,
@@ -46,6 +48,7 @@ impl Kind {
             "vitest" => Some(Self::Vitest),
             "tsc" => Some(Self::Tsc),
             "gh-list" => Some(Self::GhList),
+            "gh-checks" => Some(Self::GhChecks),
             "git-log" => Some(Self::GitLog),
             "git-show" => Some(Self::GitShow),
             "jest" => Some(Self::Jest),
@@ -64,6 +67,7 @@ impl Kind {
             Self::Vitest => "vitest",
             Self::Tsc => "tsc",
             Self::GhList => "gh-list",
+            Self::GhChecks => "gh-checks",
             Self::GitLog => "git-log",
             Self::GitShow => "git-show",
             Self::Jest => "jest",
@@ -88,6 +92,7 @@ impl Kind {
             Self::Vitest => vitest::summarize(text),
             Self::Tsc => tsc::summarize(text),
             Self::GhList => gh::summarize(text),
+            Self::GhChecks => gh_checks::summarize(text),
             Self::GitLog => git_log::summarize(text),
             Self::GitShow => git_show::summarize(text),
             Self::Jest => jest::summarize(text),
