@@ -11,6 +11,11 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 const BACKLOG_CAP: usize = 1 << 20;
 
 static DETACHED: AtomicBool = AtomicBool::new(false);
+static NESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn nest() {
+    NESTED.store(true, Ordering::Relaxed);
+}
 
 pub fn detached() -> bool {
     DETACHED.load(Ordering::Relaxed)
@@ -91,8 +96,32 @@ pub fn drain_in_background() {
 }
 
 fn sibling_alive() -> bool {
-    let (me, parent) = unsafe { (libc::getpid(), libc::getppid()) };
+    let (mut me, mut parent) = unsafe { (libc::getpid(), libc::getppid()) };
+    if NESTED.load(Ordering::Relaxed)
+        && let Some(up) = parent_of(parent)
+    {
+        (me, parent) = (parent, up);
+    }
     children(parent).into_iter().any(|pid| pid != me)
+}
+
+#[cfg(target_os = "macos")]
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let written =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (written == size).then_some(info.pbi_ppid as libc::pid_t)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat[stat.rfind(')')? + 1..]
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 #[cfg(target_os = "macos")]

@@ -58,7 +58,8 @@ const PIPEFAIL: &str = "set -o pipefail; ";
 
 const STATUS: &str = r"; printf '\n\036tessbit-exit:%d\n' $?; }";
 
-const RELAY: &str = "filter --stderr --pipeline; } 3>&1";
+const RELAY: &str =
+    r"filter --stderr --pipeline || { cat; printf '\036tessbit-stderr\n'; } ); } 3>&1";
 
 const MAX_COMMAND: usize = 10_000;
 
@@ -174,7 +175,8 @@ pub(crate) fn rewrite(
                     end.push_str(" 2>&1");
                 }
                 if relay {
-                    end.push_str(&format!(" 1>&3 3>&-; }}{stem}{RELAY}"));
+                    let exe = stem.trim_start_matches([' ', '|']);
+                    end.push_str(&format!(" 1>&3 3>&-; }} | ( {exe}{RELAY}"));
                 }
                 inserts.push((last.end, format!("{end}{status}{filter}")));
             }
@@ -565,7 +567,7 @@ mod tests {
         format!("{STEM}filter --mode {mode} --pipeline")
     }
 
-    const R: &str = " 1>&3 3>&-; } | /opt/tessbit filter --stderr --pipeline; } 3>&1";
+    const R: &str = r" 1>&3 3>&-; } | ( /opt/tessbit filter --stderr --pipeline || { cat; printf '\036tessbit-stderr\n'; } ); } 3>&1";
 
     fn s(kind: &str) -> String {
         format!("{STEM}summarize --store {kind} --pipeline")
