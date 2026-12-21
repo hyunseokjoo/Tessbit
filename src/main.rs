@@ -3,6 +3,7 @@ mod cli;
 mod commands;
 mod gateway;
 mod hooks;
+mod installs;
 #[cfg(unix)]
 mod pipeline;
 mod report;
