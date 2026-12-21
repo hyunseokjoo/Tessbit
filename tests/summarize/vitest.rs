@@ -113,22 +113,28 @@ fn real_runs_keep_only_the_facts_of_each_failure() {
             "FAIL probe/a.test.ts > throws\n\
              TypeError: bad input\n\
              ❯ boom probe/lib.ts:2:9\n\
-             ❯ probe/a.test.ts:4:10\n\
-             FAIL probe/a.test.ts > snap\n\
-             Error: Snapshot `snap 1` mismatched\n\
-             ❯ probe/a.test.ts:7:26\n \
+             ❯ probe/a.test.ts:4:10\n \
+             FAIL  probe/a.test.ts > snap\n\
+             Error: Snapshot `snap 1` mismatched\n\n\
+             - Expected\n+ Received\n\n\
+             - \"other\"\n+ \"line1\n+ line2\"\n\n \
+             ❯ probe/a.test.ts:7:26\n      \
+             7|   expect(\"line1\\nline2\").toMatchInlineSnapshot(`\"other\"`);\n\n \
              FAIL  probe/a.test.ts > multi\n\
              Error: first line\n\
              second line\n \
              ❯ probe/a.test.ts:10:9\n     \
-             10|   throw new Error(\"first line\\nsecond line\");\n\n\
-             FAIL probe/a.test.ts > snapfile\n\
-             Error: Snapshot `snapfile 1` mismatched\n\
-             ❯ probe/a.test.ts:13:18\n  \
+             10|   throw new Error(\"first line\\nsecond line\");\n\n \
+             FAIL  probe/a.test.ts > snapfile\n\
+             Error: Snapshot `snapfile 1` mismatched\n\n\
+             - Expected\n+ Received\n\n  \
+             {\n-   \"a\": 2,\n+   \"a\": 1,\n  }\n\n \
+             ❯ probe/a.test.ts:13:18\n     \
+             13|   expect({a: 1}).toMatchSnapshot();\n\n  \
              Snapshots  2 failed\n\
              Test Files 1 failed (1)\n\
              Tests 4 failed (4)\n\
-             [65 omitted | cat -- full.log]\n"
+             [44 omitted | cat -- full.log]\n"
                 .to_owned(),
         ),
     ] {

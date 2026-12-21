@@ -113,7 +113,10 @@ fn total(line: &str, label: &str) -> String {
 fn compact(block: &[&str]) -> Option<String> {
     let (fail, rest) = block.split_first()?;
     let (message, rest) = rest.split_first()?;
-    if message.trim().is_empty() || message.starts_with(' ') {
+    if message.trim().is_empty()
+        || message.starts_with(' ')
+        || message.starts_with("Error: Snapshot ")
+    {
         return None;
     }
     let mut output = format!(
@@ -330,6 +333,10 @@ mod tests {
             (location, ""),
             ("AssertionError", "   Start at  08:32:03\nAssertionError"),
             ("AssertionError", "      4| text\nAssertionError"),
+            (
+                "AssertionError: expected 1 to be 2",
+                "Error: Snapshot `b 1` mismatched",
+            ),
             (location, "second line\n ❯ src/b.test.ts:5:15\n"),
             (location, "\nnote\n ❯ src/b.test.ts:5:15\n"),
         ] {
