@@ -22,6 +22,13 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    let commit = git(&["describe", "--always", "--dirty", "--abbrev=12"]).unwrap_or_default();
+    let commit = git(&[
+        "describe",
+        "--always",
+        "--dirty",
+        "--abbrev=12",
+        "--exclude=*",
+    ])
+    .unwrap_or_default();
     println!("cargo:rustc-env=TESSBIT_COMMIT={commit}");
 }

@@ -3,15 +3,18 @@ use crate::installs::{self, Entry, Hook};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tessbit::Result;
 
 const GOAL: f64 = -10.0;
 const SMALL_SAMPLE: u64 = 10;
 const MIX_DISTANCE: f64 = 0.25;
+const LENGTH_DIFFERENCE: f64 = 5.0;
+const OPEN: Duration = Duration::from_secs(3600);
 const TOP_TOOLS: usize = 15;
 const UNITS: [&str; 5] = ["input", "cache_read", "cache_write", "output", "weighted"];
 
@@ -47,6 +50,7 @@ struct Side {
     to: Option<i64>,
     state: Option<Entry>,
     sessions: u64,
+    open_sessions: u64,
     calls: u64,
     tool_results: u64,
 }
@@ -78,6 +82,7 @@ struct Goal {
     target_percent: f64,
     change_percent: Option<f64>,
     progress_percent: Option<f64>,
+    verdict: Option<&'static str>,
 }
 
 fn basis(entries: &[Entry], arg: &str) -> Option<i64> {
@@ -184,32 +189,50 @@ fn mix_distance(before: &Tally, after: &Tally) -> f64 {
         / 2.0
 }
 
-fn side(tally: &Tally, from: i64, to: i64, state: Option<&Entry>) -> Side {
+fn side(tally: &Tally, open: u64, from: i64, to: i64, state: Option<&Entry>) -> Side {
     Side {
         from: (from > i64::MIN).then_some(from),
         to: (to < i64::MAX).then_some(to),
         state: state.cloned(),
         sessions: tally.sessions,
+        open_sessions: open,
         calls: tally.contexts.len() as u64,
         tool_results: tally.tools.values().map(|r| r[0]).sum(),
     }
 }
 
-fn split(paths: &BTreeSet<PathBuf>, read: Reader, bounds: [i64; 3]) -> [Tally; 2] {
+fn split(paths: &BTreeSet<PathBuf>, read: Reader, bounds: [i64; 3]) -> ([Tally; 2], [u64; 2]) {
     let mut tallies = [Tally::default(), Tally::default()];
+    let mut open = [0; 2];
     let mut unparsed = 0;
+    let recent = SystemTime::now() - OPEN;
     for path in paths {
         let start = rows(path, &mut 0).find_map(|row| seconds(row["timestamp"].as_str()));
         let Some(start) = start.filter(|&s| bounds[0] <= s && s < bounds[2]) else {
             continue;
         };
-        read(
-            path,
-            &mut tallies[usize::from(start >= bounds[1])],
-            &mut unparsed,
-        );
+        let side = usize::from(start >= bounds[1]);
+        if fs::metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|m| m > recent)
+        {
+            open[side] += 1;
+            continue;
+        }
+        read(path, &mut tallies[side], &mut unparsed);
     }
-    tallies
+    (tallies, open)
+}
+
+fn same_state(before: Option<&Entry>, after: Option<&Entry>) -> bool {
+    let config = |e: Option<&Entry>| {
+        e.map(|e| Entry {
+            at: 0,
+            event: String::new(),
+            ..e.clone()
+        })
+    };
+    config(before) == config(after)
 }
 
 fn provider(name: &'static str, [before, after]: [Tally; 2], sides: [Side; 2]) -> Provider {
@@ -222,7 +245,29 @@ fn provider(name: &'static str, [before, after]: [Tally; 2], sides: [Side; 2]) -
     if mix_distance(&before, &after) > MIX_DISTANCE {
         notes.push("work_mix_differs");
     }
+    let length = |t: &Tally| t.contexts.len() as f64 / t.sessions.max(1) as f64;
+    if change(
+        length(&before),
+        length(&after),
+        [before.sessions, after.sessions],
+    )
+    .is_some_and(|c| c.abs() > LENGTH_DIFFERENCE)
+    {
+        notes.push("session_length_differs");
+    }
+    if same_state(sides[0].state.as_ref(), sides[1].state.as_ref()) {
+        notes.push("same_state");
+    }
     let change_percent = per_session[4].change_percent;
+    let verdict = change_percent.map(|c| {
+        if !notes.is_empty() {
+            "held"
+        } else if c <= GOAL {
+            "met"
+        } else {
+            "not_met"
+        }
+    });
     let [before_side, after_side] = sides;
     Provider {
         provider: name,
@@ -238,6 +283,7 @@ fn provider(name: &'static str, [before, after]: [Tally; 2], sides: [Side; 2]) -
             target_percent: GOAL,
             change_percent,
             progress_percent: change_percent.map(|c| 100.0 * c / GOAL),
+            verdict,
         },
         before: before_side,
         after: after_side,
@@ -280,10 +326,10 @@ pub(super) fn run(
         providers: sources
             .iter()
             .map(|&(name, ref roots, read)| {
-                let tallies = split(&paths(roots, since), read, [from, at, to]);
+                let (tallies, open) = split(&paths(roots, since), read, [from, at, to]);
                 let sides = [
-                    side(&tallies[0], from, at, state(at.saturating_sub(1))),
-                    side(&tallies[1], at, to, state(at)),
+                    side(&tallies[0], open[0], from, at, state(at.saturating_sub(1))),
+                    side(&tallies[1], open[1], at, to, state(at)),
                 ];
                 provider(name, tallies, sides)
             })
@@ -351,13 +397,18 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
         for (label, s) in [("before", &p.before), ("after", &p.after)] {
             writeln!(
                 out,
-                "{label:<7} {} .. {}  {}  {} sessions, {} calls, {} tool results",
+                "{label:<7} {} .. {}  {}  {} sessions, {} calls, {} tool results{}",
                 s.from.map_or_else(|| "start".to_owned(), utc),
                 s.to.map_or_else(|| "now".to_owned(), utc),
                 state(&s.state),
                 s.sessions,
                 s.calls,
-                s.tool_results
+                s.tool_results,
+                if s.open_sessions > 0 {
+                    format!(", {} open sessions left out", s.open_sessions)
+                } else {
+                    String::new()
+                }
             )?;
         }
         for (title, rows) in [
@@ -406,16 +457,19 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
     }
     writeln!(out)?;
     for p in &report.providers {
-        match (p.goal.change_percent, p.goal.progress_percent) {
-            (Some(change), Some(progress)) => writeln!(
+        match (
+            p.goal.change_percent,
+            p.goal.progress_percent,
+            p.goal.verdict,
+        ) {
+            (Some(change), Some(progress), Some(verdict)) => writeln!(
                 out,
-                "Goal ({}): real use {:.0}%. Weighted tokens per session {change:+.1}%, {progress:.0}% of the goal{}",
+                "Goal ({}): real use {:.0}%. Weighted tokens per session {change:+.1}%, {progress:.0}% of the goal, {}",
                 p.provider,
                 p.goal.target_percent,
-                if change <= p.goal.target_percent {
-                    ", met"
-                } else {
-                    ", not met"
+                match verdict {
+                    "held" => format!("held: {}", p.notes.join(", ")),
+                    v => v.replace('_', " "),
                 }
             )?,
             _ => writeln!(
@@ -431,7 +485,11 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use std::{fs, path::Path};
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, SystemTime},
+    };
     use tessbit::count_tokens;
 
     fn write(path: &Path, rows: &[Value]) {
@@ -441,6 +499,29 @@ mod tests {
             rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
         )
         .unwrap();
+        touch(path, SystemTime::now() - Duration::from_secs(86_400));
+    }
+
+    fn touch(path: &Path, at: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    fn calls(path: &Path, day: u32, calls: u32, read: u64) {
+        let id = path.file_stem().unwrap().to_str().unwrap();
+        let rows: Vec<Value> = (0..calls)
+            .map(|i| {
+                json!({"type": "assistant", "timestamp": format!("2026-12-{day:02}T00:{i:02}:00.000Z"),
+                    "message": {"id": format!("{id}-{i}"), "content": [],
+                        "usage": {"input_tokens": 10, "cache_creation_input_tokens": 100,
+                            "cache_read_input_tokens": read, "output_tokens": 20}}})
+            })
+            .collect();
+        write(path, &rows);
     }
 
     fn session(path: &Path, day: u32, output: &str, read: u64) {
@@ -609,6 +690,13 @@ mod tests {
         let report = compare(&home, "2026-12-12T12:00:00Z");
         let claude = &report["providers"][0];
         assert_eq!(claude["before"]["state"]["commit"], "abc1234def");
+        assert!(
+            claude["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "same_state")
+        );
         assert_eq!(
             (&claude["before"]["sessions"], &claude["after"]["sessions"]),
             (&json!(1), &json!(1))
@@ -654,5 +742,61 @@ mod tests {
             .find(|l| l.starts_with("Goal (claude)"))
             .unwrap();
         assert!(last.contains("-2.7%") && last.contains("27%"), "{text}");
+    }
+
+    #[test]
+    fn the_goal_is_met_only_when_the_sides_are_comparable() {
+        let verdict = |name: &str, after_read: u64, extra: &[(&str, u32, bool)]| {
+            let home = Home(std::env::temp_dir().join(format!(
+                "tessbit-compare-verdict-{name}-{}",
+                std::process::id()
+            )));
+            let _ = fs::remove_dir_all(&home.0);
+            let projects = home.0.join(".claude/projects/p");
+            for i in 0..10 {
+                calls(&projects.join(format!("b{i}.jsonl")), 5, 20, 5000);
+                calls(&projects.join(format!("a{i}.jsonl")), 12, 20, after_read);
+            }
+            for &(id, n, open) in extra {
+                let path = projects.join(format!("{id}.jsonl"));
+                calls(&path, 19, n, after_read);
+                if open {
+                    touch(&path, SystemTime::now());
+                }
+            }
+            let entry = |day: u32, commit: &str| {
+                json!({"at": super::super::seconds(Some(&format!("2026-12-{day:02}T00:00:00Z"))).unwrap(),
+                    "event": "hook claude", "version": "0.1.0", "commit": commit,
+                    "claude": {"store": false}, "codex": null})
+            };
+            write(
+                &home.0.join(".tessbit/installs.jsonl"),
+                &[entry(10, "aaaa1111"), entry(20, "bbbb2222")],
+            );
+            let report = compare(&home, "aaaa1111");
+            let claude = report["providers"][0].clone();
+            let mut out = Vec::new();
+            super::super::run(&home.0, None, 3650, Some("aaaa1111"), false, &mut out).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("Goal (claude)"))
+                .unwrap()
+                .to_owned();
+            (claude, line)
+        };
+
+        let (cheaper, line) = verdict("cheaper", 4000, &[("open", 3, true)]);
+        assert_eq!(cheaper["after"]["sessions"], 10);
+        assert_eq!(cheaper["after"]["open_sessions"], 1);
+        assert_eq!(cheaper["notes"], json!([]));
+        assert_eq!(cheaper["goal"]["verdict"], "met");
+        assert!(line.ends_with(", met"), "{line}");
+
+        let (short, line) = verdict("short", 5000, &[("short", 3, false)]);
+        assert_eq!(row(&short["per_call"], "weighted")["change_percent"], 0.0);
+        assert_eq!(short["notes"], json!(["session_length_differs"]));
+        assert_eq!(short["goal"]["verdict"], "held");
+        assert!(line.ends_with(", held: session_length_differs"), "{line}");
     }
 }

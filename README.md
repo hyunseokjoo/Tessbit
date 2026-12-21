@@ -315,7 +315,10 @@ Unix seconds, an RFC 3339 time, or a `YYYY-MM-DD` date taken as UTC midnight.
 The before side runs from the previous line in the history to the basis. The
 after side runs from the basis to the next line. Before the first line, the
 state is `unknown`. Each session goes to the side its first timestamp falls on,
-since an agent loads its hooks when a session starts.
+since an agent loads its hooks when a session starts. A reinstall swaps the
+binary under sessions already open, so those sessions run partly on the new
+build but count on the before side. Session files modified in the last hour are
+left out as still open, and each side shows how many.
 
 For each side it prints the install state and the sample size (sessions, API
 calls, tool results). Then it prints tokens per API call and per session
@@ -323,5 +326,8 @@ calls, tool results). Then it prints tokens per API call and per session
 share table), and tokens and lifetime per tool result for each command. It
 notes `small_sample` when a side has fewer than 10 sessions, and
 `work_mix_differs` when the shares of tool results by command differ by more
-than 25% (total variation distance). The last lines compare the change in
-weighted tokens per session with the goal of -10%.
+than 25% (total variation distance), `session_length_differs` when API calls per
+session differ by more than 5%, and `same_state` when both sides ran the same
+version, commit, hooks and bits. The last lines compare the change in weighted
+tokens per session with the goal of -10%. With any note the verdict is `held`
+instead of `met` or `not met`.
