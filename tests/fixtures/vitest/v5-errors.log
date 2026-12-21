@@ -1,0 +1,84 @@
+
+ RUN  v5.1.2 /work/app
+
+ ❯ probe/a.test.ts (4 tests | 4 failed) 5ms
+   × throws 1ms
+   × snap 3ms
+   × multi 0ms
+   × snapfile 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  probe/a.test.ts > throws
+TypeError: bad input
+ ❯ boom probe/lib.ts:2:9
+      1| export function boom(): number {
+      2|   throw new TypeError("bad input");
+       |         ^
+      3| }
+      4|
+ ❯ probe/a.test.ts:4:10
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  probe/a.test.ts > snap
+Error: Snapshot `snap 1` mismatched
+
+- Expected
++ Received
+
+- "other"
++ "line1
++ line2"
+
+ ❯ probe/a.test.ts:7:26
+      5| });
+      6| test("snap", () => {
+      7|   expect("line1\nline2").toMatchInlineSnapshot(`"other"`);
+       |                          ^
+      8| });
+      9| test("multi", () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  probe/a.test.ts > multi
+Error: first line
+second line
+ ❯ probe/a.test.ts:10:9
+      8| });
+      9| test("multi", () => {
+     10|   throw new Error("first line\nsecond line");
+       |         ^
+     11| });
+     12| test("snapfile", () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  probe/a.test.ts > snapfile
+Error: Snapshot `snapfile 1` mismatched
+
+- Expected
++ Received
+
+  {
+-   "a": 2,
++   "a": 1,
+  }
+
+ ❯ probe/a.test.ts:13:18
+     11| });
+     12| test("snapfile", () => {
+     13|   expect({a: 1}).toMatchSnapshot();
+       |                  ^
+     14| });
+     15|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+  Snapshots  2 failed
+ Test Files  1 failed (1)
+      Tests  4 failed (4)
+   Start at  00:05:38
+   Duration  80ms (transform 50%, tests 23%, import 19%, worker 8%)
+

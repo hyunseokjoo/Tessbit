@@ -65,8 +65,8 @@ fn benchmark_case_keeps_every_failure_fact() {
         "panel > rejects missing key",
         "expected 403 to be 401",
         "src/panel.test.ts:17:4",
-        "Tests  1 failed | 50 passed (51)",
-        "[25 omitted | cat -- full.log]",
+        "\nTests 1 failed | 50 passed (51)\n",
+        "[27 omitted | cat -- full.log]",
     ] {
         assert!(short.contains(fact), "{fact}");
     }
@@ -77,27 +77,70 @@ fn benchmark_case_keeps_every_failure_fact() {
 }
 
 #[test]
-fn real_runs_keep_the_report_and_drop_rows_and_timing() {
-    for (input, omitted) in [
-        (include_str!("../fixtures/vitest/v3-failure.log"), 33),
-        (include_str!("../fixtures/vitest/v5-failure.log"), 10),
+fn real_runs_keep_only_the_facts_of_each_failure() {
+    let panel = "FAIL src/panel.test.ts > panel > rejects missing key\n\
+                 AssertionError: expected 403 to be 401 // Object.is equality\n\
+                 ❯ src/panel.test.ts:5:22\n";
+    let totals = "Test Files 1 failed | 26 passed (27)\n\
+                  Tests 1 failed | 51 passed | 1 skipped | 1 todo (54)\n";
+    for (input, expected) in [
+        (
+            include_str!("../fixtures/vitest/v3-failure.log"),
+            format!(
+                " ✓ src/skip.test.ts (3 tests | 2 skipped) 2ms\n{panel}{totals}\
+                 [54 omitted | cat -- full.log]\n"
+            ),
+        ),
+        (
+            include_str!("../fixtures/vitest/v5-failure.log"),
+            format!("{panel}{totals}[32 omitted | cat -- full.log]\n"),
+        ),
+        (
+            include_str!("../fixtures/vitest/v5-two-files.log"),
+            "FAIL src/panel.test.ts > panel > rejects missing key\n\
+             AssertionError: expected 403 to be 401 // Object.is equality\n\
+             ❯ src/panel.test.ts:9:24\n\
+             FAIL src/user.test.ts > user > profile > keeps name\n\
+             AssertionError: expected { name: 'Ann', age: 3 } to deeply equal { name: 'Ann', age: 4 }\n\
+             ❯ src/user.test.ts:6:39\n\
+             Test Files 2 failed | 20 passed (22)\n\
+             Tests 2 failed | 42 passed (44)\n\
+             [52 omitted | cat -- full.log]\n"
+                .to_owned(),
+        ),
+        (
+            include_str!("../fixtures/vitest/v5-errors.log"),
+            "FAIL probe/a.test.ts > throws\n\
+             TypeError: bad input\n\
+             ❯ boom probe/lib.ts:2:9\n\
+             ❯ probe/a.test.ts:4:10\n \
+             FAIL  probe/a.test.ts > snap\n\
+             Error: Snapshot `snap 1` mismatched\n\n\
+             - Expected\n+ Received\n\n\
+             - \"other\"\n+ \"line1\n+ line2\"\n\n \
+             ❯ probe/a.test.ts:7:26\n      \
+             7|   expect(\"line1\\nline2\").toMatchInlineSnapshot(`\"other\"`);\n\n \
+             FAIL  probe/a.test.ts > multi\n\
+             Error: first line\n\
+             second line\n \
+             ❯ probe/a.test.ts:10:9\n     \
+             10|   throw new Error(\"first line\\nsecond line\");\n\n \
+             FAIL  probe/a.test.ts > snapfile\n\
+             Error: Snapshot `snapfile 1` mismatched\n\n\
+             - Expected\n+ Received\n\n  \
+             {\n-   \"a\": 2,\n+   \"a\": 1,\n  }\n\n \
+             ❯ probe/a.test.ts:13:18\n     \
+             13|   expect({a: 1}).toMatchSnapshot();\n\n  \
+             Snapshots  2 failed\n\
+             Test Files 1 failed (1)\n\
+             Tests 4 failed (4)\n\
+             [44 omitted | cat -- full.log]\n"
+                .to_owned(),
+        ),
     ] {
         let (short, original) = run(input);
         assert_eq!(original.unwrap(), input.as_bytes());
-        assert!(short.ends_with(&format!("[{omitted} omitted | cat -- full.log]\n")));
-        for kept in [
-            " FAIL  src/panel.test.ts > panel > rejects missing key\n\
-             AssertionError: expected 403 to be 401 // Object.is equality\n",
-            "- 401\n+ 403\n",
-            " ❯ src/panel.test.ts:5:22\n      5|     expect(status()).toBe(401);\n\n",
-            " Test Files  1 failed | 26 passed (27)\n      Tests  1 failed | 51 passed",
-        ] {
-            assert!(short.contains(kept), "{kept}");
-        }
-        assert!(short.contains(" ✓ src/skip.test.ts (3 tests | 2 skipped)") == input.contains('✓'));
-        for dropped in ["Start at", "Duration", "Isolate", "[1/1]", "      4|"] {
-            assert!(!short.contains(dropped), "{dropped}");
-        }
+        assert_eq!(short, expected);
     }
 }
 
