@@ -316,9 +316,11 @@ The before side runs from the previous line in the history to the basis. The
 after side runs from the basis to the next line. Before the first line, the
 state is `unknown`. Each session goes to the side its first timestamp falls on,
 since an agent loads its hooks when a session starts. A reinstall swaps the
-binary under sessions already open, so those sessions run partly on the new
-build but count on the before side. Session files modified in the last hour are
-left out as still open, and each side shows how many.
+binary under sessions already open, so a session whose file was modified after
+the end of its side ran partly on the next build and is left out as spanning.
+Session files modified in the last hour are left out as still open. Each side
+shows how many it left out. Both checks read the file's modified time, so copy
+logs with `cp -p` before you compare them elsewhere.
 
 For each side it prints the install state and the sample size (sessions, API
 calls, tool results). Then it prints tokens per API call and per session
@@ -326,8 +328,10 @@ calls, tool results). Then it prints tokens per API call and per session
 share table), and tokens and lifetime per tool result for each command. It
 notes `small_sample` when a side has fewer than 10 sessions, and
 `work_mix_differs` when the shares of tool results by command differ by more
-than 25% (total variation distance), `session_length_differs` when API calls per
-session differ by more than 5%, and `same_state` when both sides ran the same
-version, commit, hooks and bits. The last lines compare the change in weighted
-tokens per session with the goal of -10%. With any note the verdict is `held`
-instead of `met` or `not met`.
+than 25% (total variation distance), and `same_state` when both sides ran the
+same version, commit, hooks and bits. A build with uncommitted changes records
+its commit as `<sha>-dirty`, so two dirty builds of the same commit count as the
+same state. The last lines compare the change in weighted tokens per API call
+with the goal of -10%, with a 95% interval from 1000 resamples of the sessions
+on each side. The verdict is `met` only when the whole interval is at or below
+-10%, and `not met` otherwise. With any note the verdict is `held` instead.

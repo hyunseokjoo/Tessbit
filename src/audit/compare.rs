@@ -13,7 +13,7 @@ use tessbit::Result;
 const GOAL: f64 = -10.0;
 const SMALL_SAMPLE: u64 = 10;
 const MIX_DISTANCE: f64 = 0.25;
-const LENGTH_DIFFERENCE: f64 = 5.0;
+const RESAMPLES: usize = 1000;
 const OPEN: Duration = Duration::from_secs(3600);
 const TOP_TOOLS: usize = 15;
 const UNITS: [&str; 5] = ["input", "cache_read", "cache_write", "output", "weighted"];
@@ -51,6 +51,7 @@ struct Side {
     state: Option<Entry>,
     sessions: u64,
     open_sessions: u64,
+    spanning_sessions: u64,
     calls: u64,
     tool_results: u64,
 }
@@ -81,8 +82,17 @@ struct Goal {
     metric: &'static str,
     target_percent: f64,
     change_percent: Option<f64>,
+    interval_percent: Option<[f64; 2]>,
     progress_percent: Option<f64>,
     verdict: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct Part {
+    tally: Tally,
+    open: u64,
+    spanning: u64,
+    sessions: Vec<(u64, f64)>,
 }
 
 fn basis(entries: &[Entry], arg: &str) -> Option<i64> {
@@ -189,21 +199,21 @@ fn mix_distance(before: &Tally, after: &Tally) -> f64 {
         / 2.0
 }
 
-fn side(tally: &Tally, open: u64, from: i64, to: i64, state: Option<&Entry>) -> Side {
+fn side(part: &Part, from: i64, to: i64, state: Option<&Entry>) -> Side {
     Side {
         from: (from > i64::MIN).then_some(from),
         to: (to < i64::MAX).then_some(to),
         state: state.cloned(),
-        sessions: tally.sessions,
-        open_sessions: open,
-        calls: tally.contexts.len() as u64,
-        tool_results: tally.tools.values().map(|r| r[0]).sum(),
+        sessions: part.tally.sessions,
+        open_sessions: part.open,
+        spanning_sessions: part.spanning,
+        calls: part.tally.contexts.len() as u64,
+        tool_results: part.tally.tools.values().map(|r| r[0]).sum(),
     }
 }
 
-fn split(paths: &BTreeSet<PathBuf>, read: Reader, bounds: [i64; 3]) -> ([Tally; 2], [u64; 2]) {
-    let mut tallies = [Tally::default(), Tally::default()];
-    let mut open = [0; 2];
+fn split(paths: &BTreeSet<PathBuf>, read: Reader, bounds: [i64; 3]) -> [Part; 2] {
+    let mut parts = [Part::default(), Part::default()];
     let mut unparsed = 0;
     let recent = SystemTime::now() - OPEN;
     for path in paths {
@@ -212,16 +222,52 @@ fn split(paths: &BTreeSet<PathBuf>, read: Reader, bounds: [i64; 3]) -> ([Tally; 
             continue;
         };
         let side = usize::from(start >= bounds[1]);
-        if fs::metadata(path)
-            .and_then(|m| m.modified())
-            .is_ok_and(|m| m > recent)
-        {
-            open[side] += 1;
+        let part = &mut parts[side];
+        let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
+        if modified.is_some_and(|m| m > recent) {
+            part.open += 1;
             continue;
         }
-        read(path, &mut tallies[side], &mut unparsed);
+        let end = modified
+            .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        if end.is_some_and(|end| end >= bounds[side + 1]) {
+            part.spanning += 1;
+            continue;
+        }
+        let before = (part.tally.contexts.len(), units(&part.tally)[4]);
+        read(path, &mut part.tally, &mut unparsed);
+        part.sessions.push((
+            (part.tally.contexts.len() - before.0) as u64,
+            units(&part.tally)[4] - before.1,
+        ));
     }
-    (tallies, open)
+    parts
+}
+
+fn interval(sides: [&[(u64, f64)]; 2]) -> Option<[f64; 2]> {
+    let mut seed = 0_u64;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    let mut changes = Vec::with_capacity(RESAMPLES);
+    for _ in 0..RESAMPLES {
+        let [before, after] = sides.map(|sessions| {
+            (0..sessions.len()).fold((0, 0.0), |(calls, weighted), _| {
+                let (c, w) = sessions[next(sessions.len())];
+                (calls + c, weighted + w)
+            })
+        });
+        let per = |(calls, weighted): (u64, f64)| weighted / calls.max(1) as f64;
+        changes.extend(change(per(before), per(after), [before.0, after.0]));
+    }
+    changes.sort_by(f64::total_cmp);
+    let tail = changes.len() / 40;
+    Some([*changes.get(tail)?, changes[changes.len() - 1 - tail]])
 }
 
 fn same_state(before: Option<&Entry>, after: Option<&Entry>) -> bool {
@@ -235,7 +281,8 @@ fn same_state(before: Option<&Entry>, after: Option<&Entry>) -> bool {
     config(before) == config(after)
 }
 
-fn provider(name: &'static str, [before, after]: [Tally; 2], sides: [Side; 2]) -> Provider {
+fn provider(name: &'static str, parts: [Part; 2], sides: [Side; 2]) -> Provider {
+    let [(before, b_sessions), (after, a_sessions)] = parts.map(|p| (p.tally, p.sessions));
     let [b, a] = [&before, &after].map(units);
     let per_session = changes([b, a], [before.sessions, after.sessions]);
     let mut notes = Vec::new();
@@ -245,24 +292,19 @@ fn provider(name: &'static str, [before, after]: [Tally; 2], sides: [Side; 2]) -
     if mix_distance(&before, &after) > MIX_DISTANCE {
         notes.push("work_mix_differs");
     }
-    let length = |t: &Tally| t.contexts.len() as f64 / t.sessions.max(1) as f64;
-    if change(
-        length(&before),
-        length(&after),
-        [before.sessions, after.sessions],
-    )
-    .is_some_and(|c| c.abs() > LENGTH_DIFFERENCE)
-    {
-        notes.push("session_length_differs");
-    }
     if same_state(sides[0].state.as_ref(), sides[1].state.as_ref()) {
         notes.push("same_state");
     }
-    let change_percent = per_session[4].change_percent;
-    let verdict = change_percent.map(|c| {
+    let per_call = changes(
+        [b, a],
+        [before.contexts.len() as u64, after.contexts.len() as u64],
+    );
+    let change_percent = per_call[4].change_percent;
+    let interval_percent = change_percent.and(interval([&b_sessions, &a_sessions]));
+    let verdict = change_percent.map(|_| {
         if !notes.is_empty() {
             "held"
-        } else if c <= GOAL {
+        } else if interval_percent.is_some_and(|[_, high]| high <= GOAL) {
             "met"
         } else {
             "not_met"
@@ -271,17 +313,15 @@ fn provider(name: &'static str, [before, after]: [Tally; 2], sides: [Side; 2]) -
     let [before_side, after_side] = sides;
     Provider {
         provider: name,
-        per_call: changes(
-            [b, a],
-            [before.contexts.len() as u64, after.contexts.len() as u64],
-        ),
+        per_call,
         tool_results: tool_changes(&before, &after),
         per_session,
         notes,
         goal: Goal {
-            metric: "weighted_per_session",
+            metric: "weighted_per_call",
             target_percent: GOAL,
             change_percent,
+            interval_percent,
             progress_percent: change_percent.map(|c| 100.0 * c / GOAL),
             verdict,
         },
@@ -326,12 +366,12 @@ pub(super) fn run(
         providers: sources
             .iter()
             .map(|&(name, ref roots, read)| {
-                let (tallies, open) = split(&paths(roots, since), read, [from, at, to]);
+                let parts = split(&paths(roots, since), read, [from, at, to]);
                 let sides = [
-                    side(&tallies[0], open[0], from, at, state(at.saturating_sub(1))),
-                    side(&tallies[1], open[1], at, to, state(at)),
+                    side(&parts[0], from, at, state(at.saturating_sub(1))),
+                    side(&parts[1], at, to, state(at)),
                 ];
-                provider(name, tallies, sides)
+                provider(name, parts, sides)
             })
             .collect(),
     };
@@ -404,11 +444,11 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
                 s.sessions,
                 s.calls,
                 s.tool_results,
-                if s.open_sessions > 0 {
-                    format!(", {} open sessions left out", s.open_sessions)
-                } else {
-                    String::new()
-                }
+                [(s.open_sessions, "open"), (s.spanning_sessions, "spanning")]
+                    .iter()
+                    .filter(|(n, _)| *n > 0)
+                    .map(|(n, kind)| format!(", {n} {kind} sessions left out"))
+                    .collect::<String>()
             )?;
         }
         for (title, rows) in [
@@ -459,12 +499,13 @@ fn render(out: &mut impl Write, report: &Report) -> io::Result<()> {
     for p in &report.providers {
         match (
             p.goal.change_percent,
+            p.goal.interval_percent,
             p.goal.progress_percent,
             p.goal.verdict,
         ) {
-            (Some(change), Some(progress), Some(verdict)) => writeln!(
+            (Some(change), Some([low, high]), Some(progress), Some(verdict)) => writeln!(
                 out,
-                "Goal ({}): real use {:.0}%. Weighted tokens per session {change:+.1}%, {progress:.0}% of the goal, {}",
+                "Goal ({}): real use {:.0}%. Weighted tokens per API call {change:+.1}% (95% interval {low:+.1}% .. {high:+.1}%), {progress:.0}% of the goal, {}",
                 p.provider,
                 p.goal.target_percent,
                 match verdict {
@@ -499,7 +540,15 @@ mod tests {
             rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
         )
         .unwrap();
-        touch(path, SystemTime::now() - Duration::from_secs(86_400));
+        let end = rows
+            .iter()
+            .rev()
+            .find_map(|r| super::super::seconds(r["timestamp"].as_str()))
+            .map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s as u64 + 60));
+        touch(
+            path,
+            end.unwrap_or_else(|| SystemTime::now() - Duration::from_secs(86_400)),
+        );
     }
 
     fn touch(path: &Path, at: SystemTime) {
@@ -511,14 +560,16 @@ mod tests {
             .unwrap();
     }
 
-    fn calls(path: &Path, day: u32, calls: u32, read: u64) {
+    fn calls(path: &Path, day: u32, calls: u32, read: u64, growth: u64) {
         let id = path.file_stem().unwrap().to_str().unwrap();
         let rows: Vec<Value> = (0..calls)
             .map(|i| {
-                json!({"type": "assistant", "timestamp": format!("2026-12-{day:02}T00:{i:02}:00.000Z"),
+                json!({"type": "assistant",
+                    "timestamp": format!("2026-12-{day:02}T{:02}:{:02}:00.000Z", i / 60, i % 60),
                     "message": {"id": format!("{id}-{i}"), "content": [],
                         "usage": {"input_tokens": 10, "cache_creation_input_tokens": 100,
-                            "cache_read_input_tokens": read, "output_tokens": 20}}})
+                            "cache_read_input_tokens": read + growth * u64::from(i),
+                            "output_tokens": 20}}})
             })
             .collect();
         write(path, &rows);
@@ -744,59 +795,157 @@ mod tests {
         assert!(last.contains("-2.7%") && last.contains("27%"), "{text}");
     }
 
+    struct Case {
+        before: Vec<u32>,
+        after: Vec<u32>,
+        after_cost: u64,
+        spanning: Vec<u32>,
+        open: bool,
+    }
+
+    fn verdict(name: &str, case: Case) -> (Value, String) {
+        let home = Home(std::env::temp_dir().join(format!(
+            "tessbit-compare-verdict-{name}-{}",
+            std::process::id()
+        )));
+        let _ = fs::remove_dir_all(&home.0);
+        let projects = home.0.join(".claude/projects/p");
+        for (i, &n) in case.before.iter().enumerate() {
+            calls(&projects.join(format!("b{i}.jsonl")), 5, n, 5000, 100);
+        }
+        for (i, &n) in case.after.iter().enumerate() {
+            let cost = case.after_cost;
+            calls(
+                &projects.join(format!("a{i}.jsonl")),
+                12,
+                n,
+                cost * 50,
+                cost,
+            );
+        }
+        for (i, &n) in case.spanning.iter().enumerate() {
+            let path = projects.join(format!("s{i}.jsonl"));
+            calls(&path, 9, n, 5000, 2000);
+            touch(
+                &path,
+                SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_120_000),
+            );
+        }
+        if case.open {
+            let path = projects.join("open.jsonl");
+            calls(&path, 19, 3, 0, 0);
+            touch(&path, SystemTime::now());
+        }
+        let entry = |day: u32, commit: &str| {
+            json!({"at": super::super::seconds(Some(&format!("2026-12-{day:02}T00:00:00Z"))).unwrap(),
+                "event": "hook claude", "version": "0.1.0", "commit": commit,
+                "claude": {"store": false}, "codex": null})
+        };
+        write(
+            &home.0.join(".tessbit/installs.jsonl"),
+            &[entry(10, "aaaa1111"), entry(20, "bbbb2222")],
+        );
+        let report = compare(&home, "aaaa1111");
+        let mut out = Vec::new();
+        super::super::run(&home.0, None, 3650, Some("aaaa1111"), false, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        (report["providers"][0].clone(), text)
+    }
+
+    fn goal(text: &str) -> &str {
+        text.lines()
+            .find(|l| l.starts_with("Goal (claude)"))
+            .unwrap()
+    }
+
+    const SPREAD: [u32; 15] = [1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48, 64, 85, 110];
+
+    fn spread(keep: usize) -> Vec<u32> {
+        let mut lengths = [&SPREAD[..keep], &SPREAD[..keep]].concat();
+        lengths.extend(SPREAD.iter().take(30 - lengths.len()));
+        lengths
+    }
+
+    fn mean(lengths: &[u32]) -> f64 {
+        lengths.iter().map(|&n| f64::from(n)).sum::<f64>() / lengths.len() as f64
+    }
+
     #[test]
     fn the_goal_is_met_only_when_the_sides_are_comparable() {
-        let verdict = |name: &str, after_read: u64, extra: &[(&str, u32, bool)]| {
-            let home = Home(std::env::temp_dir().join(format!(
-                "tessbit-compare-verdict-{name}-{}",
-                std::process::id()
-            )));
-            let _ = fs::remove_dir_all(&home.0);
-            let projects = home.0.join(".claude/projects/p");
-            for i in 0..10 {
-                calls(&projects.join(format!("b{i}.jsonl")), 5, 20, 5000);
-                calls(&projects.join(format!("a{i}.jsonl")), 12, 20, after_read);
-            }
-            for &(id, n, open) in extra {
-                let path = projects.join(format!("{id}.jsonl"));
-                calls(&path, 19, n, after_read);
-                if open {
-                    touch(&path, SystemTime::now());
-                }
-            }
-            let entry = |day: u32, commit: &str| {
-                json!({"at": super::super::seconds(Some(&format!("2026-12-{day:02}T00:00:00Z"))).unwrap(),
-                    "event": "hook claude", "version": "0.1.0", "commit": commit,
-                    "claude": {"store": false}, "codex": null})
-            };
-            write(
-                &home.0.join(".tessbit/installs.jsonl"),
-                &[entry(10, "aaaa1111"), entry(20, "bbbb2222")],
-            );
-            let report = compare(&home, "aaaa1111");
-            let claude = report["providers"][0].clone();
-            let mut out = Vec::new();
-            super::super::run(&home.0, None, 3650, Some("aaaa1111"), false, &mut out).unwrap();
-            let text = String::from_utf8(out).unwrap();
-            let line = text
-                .lines()
-                .find(|l| l.starts_with("Goal (claude)"))
-                .unwrap()
-                .to_owned();
-            (claude, line)
-        };
-
-        let (cheaper, line) = verdict("cheaper", 4000, &[("open", 3, true)]);
+        let (cheaper, text) = verdict(
+            "cheaper",
+            Case {
+                before: vec![20; 10],
+                after: vec![20; 10],
+                after_cost: 70,
+                spanning: vec![],
+                open: true,
+            },
+        );
         assert_eq!(cheaper["after"]["sessions"], 10);
         assert_eq!(cheaper["after"]["open_sessions"], 1);
         assert_eq!(cheaper["notes"], json!([]));
+        assert_eq!(cheaper["goal"]["metric"], "weighted_per_call");
         assert_eq!(cheaper["goal"]["verdict"], "met");
-        assert!(line.ends_with(", met"), "{line}");
+        let line = goal(&text);
+        assert!(
+            line.contains("95% interval") && line.ends_with(", met"),
+            "{line}"
+        );
 
-        let (short, line) = verdict("short", 5000, &[("short", 3, false)]);
-        assert_eq!(row(&short["per_call"], "weighted")["change_percent"], 0.0);
-        assert_eq!(short["notes"], json!(["session_length_differs"]));
-        assert_eq!(short["goal"]["verdict"], "held");
-        assert!(line.ends_with(", held: session_length_differs"), "{line}");
+        let (few, text) = verdict(
+            "few",
+            Case {
+                before: vec![20; 10],
+                after: vec![20; 3],
+                after_cost: 70,
+                spanning: vec![],
+                open: false,
+            },
+        );
+        assert_eq!(few["goal"]["verdict"], "held");
+        assert!(goal(&text).ends_with(", held: small_sample"), "{text}");
+    }
+
+    #[test]
+    fn scattered_session_lengths_decide_the_goal_by_effect() {
+        let (before, after) = (spread(15), spread(13));
+        assert!((mean(&after) / mean(&before) - 1.0).abs() > 0.05);
+        let decide = |name: &str, after_cost: u64| {
+            let (claude, text) = verdict(
+                name,
+                Case {
+                    before: before.clone(),
+                    after: after.clone(),
+                    after_cost,
+                    spanning: vec![],
+                    open: false,
+                },
+            );
+            assert_eq!(claude["notes"], json!([]), "{text}");
+            claude["goal"]["verdict"].clone()
+        };
+        assert_eq!(decide("same", 100), "not_met");
+        assert_eq!(decide("lower", 70), "met");
+    }
+
+    #[test]
+    fn sessions_running_past_the_basis_are_left_out() {
+        let (claude, text) = verdict(
+            "spanning",
+            Case {
+                before: vec![20; 30],
+                after: vec![20; 30],
+                after_cost: 100,
+                spanning: vec![400; 5],
+                open: false,
+            },
+        );
+        assert_eq!(claude["goal"]["verdict"], "not_met", "{text}");
+        assert_eq!(claude["before"]["spanning_sessions"], 5);
+        assert_eq!(claude["before"]["sessions"], 30);
+        assert_eq!(row(&claude["per_call"], "weighted")["change_percent"], 0.0);
+        assert!(text.contains(", 5 spanning sessions left out"), "{text}");
+        assert!(goal(&text).ends_with(", not met"), "{text}");
     }
 }
