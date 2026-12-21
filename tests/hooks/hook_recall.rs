@@ -183,6 +183,7 @@ fn hook_recall_returns_the_lossless_filter_when_storage_fails() {
 #[test]
 fn hook_recall_keeps_no_original_when_the_summary_saves_nothing() {
     let sandbox = Sandbox::new(2, 40);
+    sandbox.shell("git checkout -q a.txt && chmod +x a.txt");
     assert!(sandbox.tessbit(&["init"], b"").status.success());
     let command = sandbox.rewrite(&["hook", "claude", "--store"], "git diff");
     let original = sandbox.shell("git diff 2>&1");

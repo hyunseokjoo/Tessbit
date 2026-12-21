@@ -1,8 +1,3 @@
-//! Conservative display compaction for unified diffs. Output is a reading aid,
-//! not a patch. The `diff` Bit only drops redundant `diff --git` headers and is
-//! lossless. `summary` also folds unchanged context runs into `=N` and keeps
-//! only the ends of long added runs around `… N more added lines` (N lines
-//! omitted); its caller must keep the original and print a recovery reference.
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -20,12 +15,9 @@ impl super::Bit for DiffBit {
 
 const MAX_INPUT: usize = 8 * 1024 * 1024;
 const NO_NEWLINE: &str = "\\ No newline at end of file";
-/// Lines kept at each end of a folded run of added lines.
 const ADDED_HEAD: usize = 6;
 const ADDED_TAIL: usize = 2;
 
-/// Validate the entire patch before removing redundant git headers or context.
-/// Unrecognized metadata, incomplete hunks and unmeasurable savings pass through.
 pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     let original = Cow::Borrowed(text.as_bytes());
     if unsupported(text) {
@@ -47,7 +39,6 @@ pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     }
 }
 
-/// `(display, omitted context lines)`, or None when the diff is not fully valid.
 pub fn summary(text: &str) -> Option<(String, usize)> {
     let mut omitted = 0;
     if unsupported(text) {
@@ -79,9 +70,6 @@ fn parse(text: &str, fold: bool, omitted: &mut usize) -> Option<String> {
             compacted = true;
             continue;
         }
-        // An unsupported `diff --git` section (binary, rename, mode change)
-        // stays verbatim up to the next section. Hunk body lines always start
-        // with ' ', '+', '-' or '\', so they cannot fake that boundary.
         if !lines[start].starts_with("diff --git ") {
             return None;
         }
@@ -97,7 +85,6 @@ fn parse(text: &str, fold: bool, omitted: &mut usize) -> Option<String> {
     compacted.then_some(out)
 }
 
-/// One complete file section, or None if any part is unsupported.
 fn file(
     lines: &[&str],
     at: &mut usize,
@@ -113,7 +100,6 @@ fn file(
     } else {
         None
     };
-    // `new file mode` / `deleted file mode` replace one side with /dev/null.
     let created = git.then(|| lines.get(*at)).flatten().and_then(|line| {
         let mode = |prefix| {
             line.strip_prefix(prefix)
@@ -164,25 +150,34 @@ fn file(
         if old_path != new_path || header != format!("diff --git {old} {new}\n") {
             return None;
         }
-        // Only this exact, redundant path header is removed. Keep object IDs
-        // and file mode from the index line, which are independent information.
     } else if old != new
         && old
             .strip_prefix("a/")
             .zip(new.strip_prefix("b/"))
             .is_none_or(|(old, new)| old != new)
     {
-        // Different plain paths may encode a rename or an unsupported format.
         return None;
     }
-    if let Some(line) = file_mode {
-        out.push_str(line);
+    let name = new
+        .strip_prefix("b/")
+        .filter(|name| fold && git && !name.starts_with(['-', '+', '=', '…']));
+    if let Some(name) = name {
+        let mode = file_mode.filter(|line| line.ends_with(" 100755\n"));
+        out.push_str(mode.unwrap_or_default());
+        let kind = match created {
+            Some(true) => "new ",
+            Some(false) => "deleted ",
+            None => "",
+        };
+        out.push_str(&format!("{kind}{name}\n"));
+        *omitted += 3 + usize::from(index.is_some()) + usize::from(file_mode != mode);
+    } else {
+        for line in [file_mode, index].into_iter().flatten() {
+            out.push_str(line);
+        }
+        out.push_str(old_line);
+        out.push_str(new_line);
     }
-    if let Some(index) = index {
-        out.push_str(index);
-    }
-    out.push_str(old_line);
-    out.push_str(new_line);
     *at += 2;
     let mut hunks = 0;
     let mut ends = [0; 2];
@@ -226,7 +221,6 @@ fn path<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn validate_index(line: &str, created_or_deleted: bool) -> Option<()> {
     let body = line.strip_prefix("index ")?.strip_suffix('\n')?;
-    // A created or deleted file states its mode on the preceding line.
     let hashes = if created_or_deleted {
         body
     } else {
@@ -245,8 +239,6 @@ fn validate_index(line: &str, created_or_deleted: bool) -> Option<()> {
     (old.len() == new.len()).then_some(())
 }
 
-// Ranges use zero-based boundaries so an insertion at -0,0 and +1,N
-// starts at the same boundary. Checked arithmetic also rejects overflow.
 fn range(text: &str, sign: char) -> Option<(usize, usize)> {
     let text = text.strip_prefix(sign)?;
     let (start, count) = text.split_once(',').unwrap_or((text, "1"));
@@ -294,6 +286,7 @@ fn hunk(
     let mut context = 0;
     let mut added = Vec::new();
     let mut changed = false;
+    let start = out.len();
     while remaining != [0, 0] {
         let line = *lines.get(*at)?;
         if !line.ends_with('\n') {
@@ -316,20 +309,19 @@ fn hunk(
             .get(*at)
             .filter(|line| line.strip_suffix('\n').unwrap_or(line) == NO_NEWLINE);
         changed |= consumed != [1, 1];
+        let shown = out.len() > start;
         if fold && consumed == [1, 1] && marker.is_none() {
             flush_added(&mut added, out, omitted);
             context += 1;
         } else if fold && consumed == [0, 1] && marker.is_none() {
-            flush_context(&mut context, out, omitted);
+            flush_context(&mut context, out, omitted, shown);
             added.push(line);
         } else {
-            flush_context(&mut context, out, omitted);
+            flush_context(&mut context, out, omitted, shown);
             flush_added(&mut added, out, omitted);
             out.push_str(line);
         }
         if let Some(marker) = marker {
-            // A no-newline marker belongs to the immediately preceding body
-            // line, never to a header or an omitted context run.
             for side in 0..2 {
                 if consumed[side] > 0 {
                     if remaining[side] != 0 {
@@ -342,7 +334,7 @@ fn hunk(
             *at += 1;
         }
     }
-    flush_context(&mut context, out, omitted);
+    flush_context(&mut context, out, omitted, false);
     flush_added(&mut added, out, omitted);
     changed.then_some(())
 }
@@ -364,9 +356,11 @@ fn flush_added(lines: &mut Vec<&str>, out: &mut String, omitted: &mut usize) {
     lines.clear();
 }
 
-fn flush_context(count: &mut usize, out: &mut String, omitted: &mut usize) {
+fn flush_context(count: &mut usize, out: &mut String, omitted: &mut usize, shown: bool) {
     if *count > 0 {
-        out.push_str(&format!("={count}\n"));
+        if shown {
+            out.push_str(&format!("={count}\n"));
+        }
         *omitted += *count;
         *count = 0;
     }
