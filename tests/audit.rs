@@ -768,3 +768,254 @@ fn codex_apps_calls_split_by_listed_server_and_copied_calls_count_once() {
         ])
     );
 }
+
+fn close(got: &Value, want: f64) {
+    let got = got.as_f64().unwrap();
+    assert!((got - want).abs() < 1e-9, "{got} != {want}");
+}
+
+fn cost(usage: &[[u64; 6]]) -> f64 {
+    usage
+        .iter()
+        .map(|&[input, write, hour, read, output, _]| {
+            input as f64
+                + (write - hour) as f64 * 1.25
+                + hour as f64 * 2.0
+                + read as f64 * 0.1
+                + output as f64 * 5.0
+        })
+        .sum()
+}
+
+#[test]
+fn long_context_tables_match_hand_computed_values_and_leak_nothing() {
+    let root = std::env::temp_dir().join(format!("tessbit-audit-long-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let projects = root.join(".claude/projects/p");
+    let main: [(&str, &str, [u64; 6]); 10] = [
+        ("00:00:00", "m-a", [0, 30_000, 30_000, 0, 100, 0]),
+        ("00:01:00", "m-a", [0, 1_000, 1_000, 120_000, 200, 0]),
+        ("00:07:00", "m-a", [0, 125_000, 0, 0, 300, 0]),
+        ("00:09:00", "m-a", [0, 20_000, 20_000, 0, 50, 0]),
+        ("00:10:00", "m-b", [0, 22_000, 22_000, 0, 50, 0]),
+        ("00:11:00", "m-b", [0, 24_000, 24_000, 0, 50, 0]),
+        ("02:12:00", "m-b", [0, 30_000, 30_000, 0, 50, 0]),
+        ("04:13:00", "m-b", [0, 31_000, 31_000, 0, 50, 0]),
+        ("04:20:00", "m-b", [0, 32_000, 32_000, 0, 50, 0]),
+        ("04:21:00", "m-b", [0, 33_000, 33_000, 0, 50, 0]),
+    ];
+    let request = |hash: &str| json!({"type": "api-request", "shapeHash": hash});
+    let compact = |at: &str, trigger: &str, pre: u64, post: u64| {
+        json!({"type": "system", "subtype": "compact_boundary", "timestamp": format!("2099-01-01T{at}Z"),
+            "content": "SECRET_COMPACT", "compactMetadata": {"trigger": trigger, "preTokens": pre, "postTokens": post}})
+    };
+    let mut rows = vec![request("h1")];
+    for (i, &(at, model, usage)) in main.iter().enumerate() {
+        let content = if i == 0 {
+            json!([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/secret/a"}}])
+        } else {
+            json!([])
+        };
+        let mut row = assistant(
+            &format!("a{i}"),
+            &format!("2099-01-01T{at}Z"),
+            usage,
+            content,
+        );
+        row["message"]["model"] = json!(model);
+        rows.push(row);
+        match i {
+            0 => rows.push(result("t1", json!(READ_OUT))),
+            2 => rows.push(compact("00:08:00", "auto", 125_300, 20_000)),
+            4 => rows.push(request("h2")),
+            5 => rows.push(compact("00:12:00", "manual", 24_050, 10_000)),
+            _ => {}
+        }
+    }
+    write(&projects.join("s.jsonl"), &rows);
+
+    let mut sub: Vec<[u64; 6]> = vec![[0, 50_000, 50_000, 0, 10, 0]];
+    sub.extend([[0, 0, 0, 101_000, 10, 0]; 31]);
+    sub.push([0, 60_000, 0, 50_000, 10, 0]);
+    let mut rows = Vec::new();
+    for (i, &usage) in sub.iter().enumerate() {
+        let content = if i == 0 {
+            json!([{"type": "tool_use", "id": "u1", "name": "Read", "input": {}}])
+        } else {
+            json!([])
+        };
+        let at = format!("2099-01-02T00:{:02}:{:02}Z", i / 60, i % 60);
+        rows.push(assistant(&format!("b{i}"), &at, usage, content));
+        if i == 0 {
+            rows.push(result("u1", json!(BASH_OUT)));
+        }
+    }
+    write(&projects.join("s/subagents/agent-a.jsonl"), &rows);
+
+    let usage = |id: &str, at: &str, input: u64, cached: u64| {
+        json!({"type": "token_usage_record", "timestamp": at, "payload": {"response_id": id,
+            "usage": {"input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": 10}}})
+    };
+    write(
+        &root.join(".codex/sessions/2099/01/01/rollout.jsonl"),
+        &[
+            json!({"type": "session_meta", "payload": {"source": "exec"}}),
+            usage("x1", "2099-01-01T00:00:00Z", 100_000, 0),
+            usage("x2", "2099-01-01T00:00:10Z", 160_000, 100_000),
+            usage("x3", "2099-01-01T00:00:20Z", 170_000, 160_000),
+            json!({"type": "compacted", "timestamp": "2099-01-01T00:00:25Z", "payload": {"message": "SECRET_SUMMARY",
+                "latest_token_usage_record": {"usage": {"input_tokens": 170_000}}}}),
+            usage("x4", "2099-01-01T00:00:30Z", 60_000, 0),
+        ],
+    );
+
+    let report: Value = serde_json::from_str(&audit(&root, None, &["--json"])).unwrap();
+    let claude = &report["providers"][0];
+    let input = 468_000.0 + 3_291_000.0;
+    assert_eq!(claude["input_tokens"], 3_759_000);
+    let all = main
+        .iter()
+        .map(|m| m.2)
+        .chain(sub.iter().copied())
+        .collect::<Vec<_>>();
+    let total = cost(&all);
+
+    let sessions = claude["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 8);
+    for (row, (kind, calls, n, tokens, beyond)) in sessions.iter().zip([
+        ("main", "1-20", 1, 468_000.0, 46_000.0),
+        ("main", "21-100", 0, 0.0, 0.0),
+        ("main", "101-300", 0, 0.0, 0.0),
+        ("main", "over_300", 0, 0.0, 0.0),
+        ("subagent", "1-20", 0, 0.0, 0.0),
+        ("subagent", "21-100", 1, 3_291_000.0, 41_000.0),
+        ("subagent", "101-300", 0, 0.0, 0.0),
+        ("subagent", "over_300", 0, 0.0, 0.0),
+    ]) {
+        assert_eq!(
+            (row["kind"].as_str(), row["calls"].as_str()),
+            (Some(kind), Some(calls))
+        );
+        assert_eq!(row["sessions"], n);
+        close(&row["input_percent"], 100.0 * tokens / input);
+        close(&row["beyond_100k_percent"], 100.0 * beyond / input);
+    }
+
+    let long = &claude["long_context"];
+    assert_eq!(
+        long["compactions"],
+        json!({"auto": 1, "manual": 1, "unknown": 0, "pre_tokens_median": 125_300, "post_tokens_median": 20_000})
+    );
+    let (read, bash) = (n(READ_OUT), n(BASH_OUT));
+    let over = &long["over_100k"];
+    assert_eq!(
+        (over["calls"].as_u64(), over["context_tokens"].as_u64()),
+        (Some(34), Some(3_487_000))
+    );
+    let parts = [
+        ("fixed_prefix", 1_660_000),
+        ("prior_output", 5_680),
+        ("tool_results", 32 * bash + 2 * read),
+        ("tool_results_10_calls_old", 22 * bash),
+        ("tool_results_30_calls_old", 2 * bash),
+        ("main_exploratory_results", 2 * read),
+        (
+            "other",
+            3_487_000 - 1_660_000 - 5_680 - 32 * bash - 2 * read,
+        ),
+    ];
+    let rows = over["estimated_composition"].as_array().unwrap();
+    assert_eq!(rows.len(), parts.len());
+    for (row, (name, tokens)) in rows.iter().zip(parts) {
+        assert_eq!(
+            (row["name"].as_str(), row["tokens"].as_u64()),
+            (Some(name), Some(tokens))
+        );
+        close(&row["percent"], 100.0 * tokens as f64 / 3_487_000.0);
+    }
+    for (row, threshold) in long["estimated_compaction_upper_bound"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([150_000, 200_000, 250_000])
+    {
+        assert_eq!(
+            row,
+            &json!({"threshold": threshold, "compactions": 0, "input_percent": 0.0, "cost_percent": 0.0})
+        );
+    }
+
+    let rewrites = claude["cache_rewrites"].as_array().unwrap();
+    assert_eq!(rewrites.len(), 14);
+    let expected = [
+        ("main", "after_compact", 2, 50_000, 100_000.0),
+        ("main", "idle_over_1h", 1, 31_000, 62_000.0),
+        ("main", "model_changed", 1, 22_000, 44_000.0),
+        ("main", "definitions_changed", 1, 24_000, 48_000.0),
+        ("main", "idle_over_5m_with_5m_ttl", 1, 125_000, 156_250.0),
+        ("main", "idle_5m_to_1h_with_1h_ttl", 1, 32_000, 64_000.0),
+        ("main", "no_visible_cause", 1, 33_000, 66_000.0),
+        ("subagent", "no_visible_cause", 1, 60_000, 75_000.0),
+    ];
+    for row in rewrites {
+        let key = (
+            row["kind"].as_str().unwrap(),
+            row["cause"].as_str().unwrap(),
+        );
+        let (calls, tokens, weighted) = expected
+            .iter()
+            .find(|e| (e.0, e.1) == key)
+            .map_or((0, 0, 0.0), |e| (e.2, e.3, e.4));
+        assert_eq!(
+            (row["calls"].as_u64(), row["tokens"].as_u64()),
+            (Some(calls), Some(tokens)),
+            "{key:?}"
+        );
+        close(&row["cost_percent"], 100.0 * weighted / total);
+    }
+
+    let codex = &report["providers"][1];
+    assert_eq!(codex["input_tokens"], 490_000);
+    let long = &codex["long_context"];
+    assert_eq!(
+        long["compactions"],
+        json!({"auto": 0, "manual": 0, "unknown": 1, "pre_tokens_median": 170_000, "post_tokens_median": 60_000})
+    );
+    close(
+        &codex["sessions"][0]["beyond_100k_percent"],
+        100.0 * 130_000.0 / 490_000.0,
+    );
+    assert_eq!(
+        long["over_100k"]["estimated_composition"][6]["tokens"],
+        129_970
+    );
+    let hypothetical = long["estimated_compaction_upper_bound"].as_array().unwrap();
+    assert_eq!(hypothetical[0]["compactions"], 1);
+    close(
+        &hypothetical[0]["input_percent"],
+        100.0 * 200_000.0 / 490_000.0,
+    );
+    let compaction = 160_000.0 * 0.1 + 5_000.0 * 5.0 + 60_000.0;
+    let codex_cost = 230_000.0 + 260_000.0 * 0.1 + 40.0 * 5.0;
+    close(
+        &hypothetical[0]["cost_percent"],
+        100.0 * (200_000.0 * 0.1 - compaction) / codex_cost,
+    );
+    for row in &hypothetical[1..] {
+        assert_eq!(row["compactions"], 0);
+        close(&row["cost_percent"], 0.0);
+    }
+
+    let text = audit(&root, None, &[]);
+    assert!(text.contains("Sessions by call count"));
+    assert!(text.contains("Compactions: 1 auto, 1 manual"));
+    assert!(text.contains("Context of calls over 100k (estimated"));
+    assert!(text.contains("Earlier compaction (estimated upper bound"));
+    assert!(text.contains("idle_over_5m_with_5m_ttl"));
+    for output in [text, report.to_string()] {
+        for secret in ["SECRET", "/secret", root.to_str().unwrap()] {
+            assert!(!output.contains(secret), "{secret} leaked");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
