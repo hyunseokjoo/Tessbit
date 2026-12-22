@@ -14,18 +14,29 @@ impl super::Bit for DiffBit {
 }
 
 const NO_NEWLINE: &str = "\\ No newline at end of file";
+const GIT: &str = "diff --git ";
+const CUT: &str = "… input ends inside this hunk\n";
 const ADDED_HEAD: usize = 6;
 const ADDED_TAIL: usize = 2;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fold {
+    Nothing,
+    Context,
+    ContextAndAdded,
+}
 
 pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {
     let original = Cow::Borrowed(text.as_bytes());
     if unsupported(text) {
         return original;
     }
-    let Some(candidate) = parse(text, false, &mut 0) else {
+    let Some(candidate) = parse(text, Fold::Nothing, &mut 0) else {
         return original;
     };
-    if candidate.len() >= text.len() || crate::tokens::check_token_spans(text, &candidate).is_err()
+    if candidate.len() >= text.len()
+        || restore(&candidate) != text
+        || crate::tokens::check_token_spans(text, &candidate).is_err()
     {
         return original;
     }
@@ -43,7 +54,7 @@ pub fn summary(text: &str) -> Option<(String, usize)> {
     if unsupported(text) {
         return None;
     }
-    let display = parse(text, true, &mut omitted)?;
+    let display = parse(text, Fold::ContextAndAdded, &mut omitted)?;
     Some((display, omitted))
 }
 
@@ -54,55 +65,108 @@ fn unsupported(text: &str) -> bool {
             .any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
-fn parse(text: &str, fold: bool, omitted: &mut usize) -> Option<String> {
+fn parse(text: &str, fold: Fold, omitted: &mut usize) -> Option<String> {
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     let mut at = 0;
     let mut out = String::with_capacity(text.len());
     let mut compacted = false;
     while at < lines.len() {
-        let start = at;
-        let mut section = String::new();
-        let mut section_omitted = 0;
-        if file(&lines, &mut at, &mut section, fold, &mut section_omitted).is_some() {
-            *omitted += section_omitted;
-            out.push_str(&section);
+        let section = match file(&lines, at, fold) {
+            Some(section) if section.cut && fold == Fold::ContextAndAdded => {
+                file(&lines, at, Fold::Context)
+            }
+            section => section,
+        };
+        if let Some(section) = section {
+            *omitted += section.omitted;
+            out.push_str(&section.text);
+            at = section.end;
             compacted = true;
             continue;
         }
-        if !lines[start].starts_with("diff --git ") {
-            return None;
-        }
-        at = start + 1;
-        while lines
-            .get(at)
-            .is_some_and(|line| !line.starts_with("diff --git "))
-        {
+        let git = lines[at].starts_with(GIT);
+        out.push_str(lines[at]);
+        at += 1;
+        while git && lines.get(at).is_some_and(|line| !line.starts_with(GIT)) {
+            out.push_str(lines[at]);
             at += 1;
         }
-        lines[start..at].iter().for_each(|line| out.push_str(line));
     }
     compacted.then_some(out)
 }
 
-fn file(
-    lines: &[&str],
-    at: &mut usize,
-    out: &mut String,
-    fold: bool,
-    omitted: &mut usize,
-) -> Option<()> {
-    header(lines, at, out, fold, omitted)?;
-    hunks(lines, at, out, fold, omitted)
+fn restore(text: &str) -> String {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let mut at = 0;
+    let mut out = String::with_capacity(text.len());
+    let mut open = None;
+    while at < lines.len() {
+        let mut end = at + 1;
+        if lines[at].starts_with(GIT) {
+            open = Some(lines[at]);
+        } else if let Some((header, len)) = headless(&lines[at..]) {
+            if open.take() != Some(header.as_str()) {
+                out.push_str(&header);
+            }
+            end = at + len;
+        }
+        lines[at..end].iter().for_each(|line| out.push_str(line));
+        at = end;
+    }
+    out
+}
+
+fn headless(lines: &[&str]) -> Option<(String, usize)> {
+    let at = lines
+        .iter()
+        .take(3)
+        .position(|line| line.starts_with("--- "))?;
+    let metadata = ["new file mode ", "deleted file mode ", "index "];
+    if !lines[..at]
+        .iter()
+        .all(|line| metadata.iter().any(|prefix| line.starts_with(prefix)))
+        || !lines.get(at + 2)?.starts_with("@@ ")
+    {
+        return None;
+    }
+    let old = path(lines[at], "--- ").and_then(|path| path.strip_prefix("a/"));
+    let new = path(lines[at + 1], "+++ ").and_then(|path| path.strip_prefix("b/"));
+    let name = match (old, new) {
+        (Some(old), Some(new)) if old == new => new,
+        (None, Some(new)) if lines[at] == "--- /dev/null\n" => new,
+        (Some(old), None) if lines[at + 1] == "+++ /dev/null\n" => old,
+        _ => return None,
+    };
+    Some((format!("{GIT}a/{name} b/{name}\n"), at + 2))
+}
+
+struct Section {
+    text: String,
+    omitted: usize,
+    end: usize,
+    cut: bool,
+}
+
+fn file(lines: &[&str], mut at: usize, fold: Fold) -> Option<Section> {
+    let (mut text, mut omitted) = (String::new(), 0);
+    header(lines, &mut at, &mut text, fold, &mut omitted)?;
+    let cut = hunks(lines, &mut at, &mut text, fold, &mut omitted)?;
+    Some(Section {
+        text,
+        omitted,
+        end: at,
+        cut,
+    })
 }
 
 fn header(
     lines: &[&str],
     at: &mut usize,
     out: &mut String,
-    fold: bool,
+    fold: Fold,
     omitted: &mut usize,
 ) -> Option<()> {
-    let git = lines[*at].starts_with("diff --git ");
+    let git = lines[*at].starts_with(GIT);
     let header = if git {
         let header = lines[*at];
         *at += 1;
@@ -157,7 +221,7 @@ fn header(
     if let Some(header) = header {
         let old_path = old.strip_prefix("a/")?;
         let new_path = new.strip_prefix("b/")?;
-        if old_path != new_path || header != format!("diff --git {old} {new}\n") {
+        if old_path != new_path || header != format!("{GIT}{old} {new}\n") {
             return None;
         }
     } else if old != new
@@ -170,7 +234,7 @@ fn header(
     }
     let name = new
         .strip_prefix("b/")
-        .filter(|name| fold && git && !name.starts_with(['-', '+', '=', '…']));
+        .filter(|name| fold != Fold::Nothing && git && !name.starts_with(['-', '+', '=', '…']));
     if let Some(name) = name {
         let mode = file_mode.filter(|line| line.ends_with(" 100755\n"));
         out.push_str(mode.unwrap_or_default());
@@ -196,10 +260,11 @@ fn hunks(
     lines: &[&str],
     at: &mut usize,
     out: &mut String,
-    fold: bool,
+    fold: Fold,
     omitted: &mut usize,
-) -> Option<()> {
+) -> Option<bool> {
     let mut count = 0;
+    let mut cut = false;
     let mut ends = [0; 2];
     let mut closed = [false; 2];
     while lines.get(*at).is_some_and(|line| line.starts_with("@@ ")) {
@@ -220,10 +285,10 @@ fn hunks(
         ];
         out.push_str(header);
         *at += 1;
-        hunk(lines, at, counts, &mut closed, out, fold, omitted)?;
+        cut = hunk(lines, at, counts, &mut closed, out, fold, omitted)?;
         count += 1;
     }
-    (count > 0).then_some(())
+    (count > 0).then_some(cut)
 }
 
 fn path<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
@@ -300,15 +365,15 @@ fn hunk(
     mut remaining: [usize; 2],
     closed: &mut [bool; 2],
     out: &mut String,
-    fold: bool,
+    fold: Fold,
     omitted: &mut usize,
-) -> Option<()> {
+) -> Option<bool> {
     let mut context = 0;
     let mut added = Vec::new();
     let mut changed = false;
     let start = out.len();
-    while remaining != [0, 0] {
-        let line = *lines.get(*at)?;
+    while remaining != [0, 0] && *at < lines.len() {
+        let line = lines[*at];
         if !line.ends_with('\n') {
             return None;
         }
@@ -330,10 +395,10 @@ fn hunk(
             .filter(|line| line.strip_suffix('\n').unwrap_or(line) == NO_NEWLINE);
         changed |= consumed != [1, 1];
         let shown = out.len() > start;
-        if fold && consumed == [1, 1] && marker.is_none() {
+        if fold != Fold::Nothing && consumed == [1, 1] && marker.is_none() {
             flush_added(&mut added, out, omitted);
             context += 1;
-        } else if fold && consumed == [0, 1] && marker.is_none() {
+        } else if fold == Fold::ContextAndAdded && consumed == [0, 1] && marker.is_none() {
             flush_context(&mut context, out, omitted, shown);
             added.push(line);
         } else {
@@ -356,7 +421,11 @@ fn hunk(
     }
     flush_context(&mut context, out, omitted, false);
     flush_added(&mut added, out, omitted);
-    changed.then_some(())
+    let cut = remaining != [0, 0];
+    if cut && fold != Fold::Nothing {
+        out.push_str(CUT);
+    }
+    (changed || cut).then_some(cut)
 }
 
 fn flush_added(lines: &mut Vec<&str>, out: &mut String, omitted: &mut usize) {

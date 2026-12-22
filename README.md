@@ -219,6 +219,16 @@ if their own roots stay put. Symlink aliases resolve to the same canonical ident
 No existing records are migrated, merged, or connected by this API; `init` and storage
 continue to use scope IDs.
 
+### Diffs and search results in mixed output
+
+`diff` and `matches` shrink the parts they recognize and keep every other line as is.
+
+- `filter --mode diff` and `summarize diff` handle each file section by itself. Lines before, between and after the sections stay, such as `git status` output, a diffstat or the start of a section that `tail` cut off.
+- When the input ends inside a hunk, the last section is still shortened. `summarize diff` keeps all of its added and removed lines and adds `… input ends inside this hunk`. `filter` adds nothing, because every line is still there and the hunk header has the full line counts.
+- `filter --mode matches` groups each block of search results by file. A file with a match such as `12:34:56` in its text keeps its original lines, because the line number is unclear.
+- `filter` keeps the whole input when a line it would keep could be read as its own notation. Examples are a line that looks like a file path or a `3-5:` range next to grouped matches.
+- A diff made with `--no-prefix` and any output with ANSI colors stay unchanged.
+
 ### JSON summaries
 
 `tessbit summarize json --keep <file>` and `tessbit summarize --store json` shorten JSON such as a `gh api` response. Members stay in input order and the result is still valid JSON, followed by one restore line if values were omitted.

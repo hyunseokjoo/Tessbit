@@ -134,30 +134,152 @@ fn matches_reappearing_paths_duplicates_korean_colons_and_endings() {
 }
 
 #[test]
-fn matches_ansi_context_binary_ambiguous_truncated_and_short_pass_through() {
+fn matches_control_characters_and_kept_rows_that_read_as_notation_pass_through() {
     let prefix = fixture_matches();
     for invalid in [
         "\x1b[31msrc/a.rs\x1b[0m:1:body\n",
         "src/a.rs:1:\x1b[31mbody\x1b[0m\n",
-        "src/a.rs-2-context\n",
-        "Binary file src/a.rs matches\n",
         "src/a.rs:2:binary\0body\n",
+        "src/a.rs:2:body\rbroken\n",
+        ":2:body\n",
+        "src/a.rs\n",
+        "README.md\r\n",
+        "src/a.rs-2-context\n",
+        "12-14:\n",
+        "12: twelve\n",
+        "12-notes.md:3:7:body\n",
+    ] {
+        for input in [
+            invalid.to_owned(),
+            format!("{prefix}{invalid}"),
+            format!("{invalid}{prefix}"),
+        ] {
+            assert!(passed_through(&input), "{invalid:?}");
+        }
+    }
+    let marker = format!("{prefix}… 3 lines: body\n");
+    assert_eq!(compact(&marker), marker.as_bytes());
+    for input in ["", "a:1:x", "a:1:x\n"] {
+        assert_eq!(compact(input), input.as_bytes());
+    }
+}
+
+#[test]
+fn matches_rows_that_are_not_hits_stay_while_blocks_fold() {
+    let block = fixture_matches();
+    let folded = String::from_utf8(compact(&block)).unwrap();
+    for other in [
+        "done\n",
+        "done",
+        "\n",
+        "Binary file src/a.rs matches\n",
         "src/a:part.rs:2:body\n",
         "src/a.rs:2:7:body\n",
         "src/a.rs:2:body:7:ambiguous\n",
         "src/a.rs:2",
         "src/a.rs:",
         "src/a.rs:not-a-number:body\n",
-        ":2:body\n",
-        "src/a.rs:2:body\rbroken\n",
     ] {
-        for input in [invalid.to_owned(), format!("{prefix}{invalid}")] {
-            assert!(passed_through(&input), "{invalid:?}");
+        assert_eq!(compact(other), other.as_bytes());
+        let output = String::from_utf8(compact(&format!("{block}{other}"))).unwrap();
+        assert_eq!(output, format!("{folded}{other}"));
+        if other.ends_with('\n') {
+            let output = String::from_utf8(compact(&format!("{block}{other}{block}"))).unwrap();
+            assert_eq!(output, format!("{folded}{other}{folded}"));
         }
     }
-    for input in ["", "a:1:x", "a:1:x\n"] {
-        assert_eq!(compact(input), input.as_bytes());
+}
+
+#[test]
+fn matches_a_file_with_a_numeric_field_stays_beside_folded_files() {
+    let hits = |path: &str, last: &str| {
+        let rows: String = (1..=5)
+            .map(|n| format!("{path}:{n}:    call({n});\n"))
+            .collect();
+        format!("{rows}{path}:6:    {last}\n{path}-7-}}\n")
+    };
+    let clean = hits("src/editor/shortcuts.rs", "end();");
+    let unclear = hits("src/editor/clock.rs", "at 12:34:56;");
+    let folded = String::from_utf8(compact(&clean)).unwrap();
+    assert_ne!(folded, clean);
+    let output = compact(&format!("{clean}--\n{unclear}--\n{clean}"));
+    assert_eq!(
+        super::common::expand(std::str::from_utf8(&output).unwrap()),
+        super::common::expand(&format!("{folded}--\n{unclear}--\n{folded}"))
+    );
+}
+
+#[test]
+fn matches_random_mixtures_restore_every_byte() {
+    let paths = [
+        "src/editor/shortcuts.rs",
+        "src/editor/layout.rs",
+        "my dir/a.rs",
+        "src/a",
+        "src/a-1-b.rs",
+        "12-notes.md",
+    ];
+    let bodies = [
+        "    call();",
+        "",
+        "at 12:34:56",
+        "5:",
+        "3-5:",
+        "\ttab: x",
+        "… 3 lines: x",
+        "}",
+    ];
+    let others = [
+        "done",
+        "",
+        "--",
+        "Binary file src/a matches",
+        "warning: x",
+        "src/a.rs",
+        "3-5:",
+        "7:x",
+        ":x",
+        "src/b.rs:body",
+        "total 4",
+    ];
+    let mut shrunk = 0;
+    for case in 0..600u64 {
+        let mut random = super::diff::random_from(case);
+        let mut input = String::new();
+        for _ in 0..1 + random(6) {
+            let ending = if random(8) == 0 { "\r\n" } else { "\n" };
+            if random(3) == 0 {
+                let choices = if random(4) == 0 { others.len() } else { 5 };
+                let other = others[random(choices)];
+                input.push_str(&format!("{other}{ending}"));
+                continue;
+            }
+            let choices = if random(8) == 0 { paths.len() } else { 3 };
+            let path = paths[random(choices)];
+            let first = 1 + random(12);
+            let last = first + random(6);
+            for number in first..=last {
+                let choices = if random(12) == 0 { bodies.len() } else { 1 };
+                let body = bodies[random(choices)];
+                input.push_str(&match random(6) {
+                    0 => format!("{path}-{number}-{body}{ending}"),
+                    1 if case % 4 == 0 => format!("{path}:{body}{ending}"),
+                    1.. if case % 8 == 4 => format!("{path}:{body}{ending}"),
+                    _ => format!("{path}:{number}:{body}{ending}"),
+                });
+            }
+        }
+        if random(8) == 0 {
+            input.pop();
+        }
+        let output = compact(&input);
+        let read = common::expand(std::str::from_utf8(&output).unwrap());
+        if output != input.as_bytes() && read != input {
+            shrunk += 1;
+            assert_eq!(restore_mixed(&read), input, "case {case}\n{read}");
+        }
     }
+    assert!(shrunk > 200, "{shrunk}");
 }
 
 #[test]
@@ -195,6 +317,36 @@ fn matches_unmeasurable_token_span_keeps_whole_input() {
     let output = compact(&input);
     assert_eq!(output, input.as_bytes());
     assert_eq!(output, input.as_bytes());
+}
+
+fn restore_mixed(text: &str) -> String {
+    let row = |line: &str| {
+        let rest = line.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        line.starts_with(':') || (rest.len() < line.len() && rest.starts_with([':', '-']))
+    };
+    let expanded = expand_ranges(text);
+    let lines: Vec<_> = expanded.split_inclusive('\n').collect();
+    let mut path = None;
+    let mut restored = String::new();
+    for (at, &line) in lines.iter().enumerate() {
+        if matches!(line, "--" | "--\n" | "--\r\n") {
+            restored.push_str(line);
+        } else if row(line) {
+            let path = path.unwrap_or_else(|| panic!("{line:?} has no path"));
+            let separator = line.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            restored.push_str(path);
+            if !line.starts_with(':') {
+                restored.push_str(&separator[..1]);
+            }
+            restored.push_str(line);
+        } else if lines.get(at + 1).is_some_and(|next| row(next)) {
+            path = Some(line.strip_suffix('\n').unwrap());
+        } else {
+            restored.push_str(line);
+            path = None;
+        }
+    }
+    restored
 }
 
 fn restore_any(compact: &[u8]) -> String {
@@ -281,15 +433,14 @@ fn matches_ambiguous_context_headers_and_plain_text_pass_through() {
     let spaced: String = (1..=6)
         .map(|n| format!("my dir/a.rs:    x {n};\n"))
         .collect();
-    for input in [
-        format!("{hits}{near}"),
-        numeric,
-        yaml,
-        spaced,
-        format!("{hits}src/b.rs-7-    other();\n"),
-    ] {
+    for input in [format!("{hits}{near}"), numeric, yaml, spaced] {
         assert!(passed_through(&input), "{input}");
     }
+    let orphan = "src/b.rs-7-    other();\n";
+    assert_eq!(
+        compact(&format!("{hits}{orphan}")),
+        [compact(&hits), orphan.into()].concat()
+    );
 }
 
 #[test]
@@ -328,8 +479,6 @@ fn matches_counted_runs_fold_only_within_one_path_and_separator() {
         "{text}"
     );
 
-    let column = format!("{input}{a}:40:12:30 meeting\n");
-    assert_eq!(compact(&column), column.as_bytes());
     let collision = format!("{a}:1:x\n{a}:2:y\n{a}:3:z\n{a}-4-5:\n");
     assert_eq!(compact(&collision), collision.as_bytes());
 }
