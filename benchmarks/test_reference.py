@@ -22,7 +22,7 @@ class Reference(unittest.TestCase):
             self.assertEqual(signature(case), row["signature"], case.name)
             self.assertEqual(set(case.checks) | {"exit"} | ({"byte_exact"} if case.exact else set()),
                              set(row["facts"]), case.name)
-        for key, total in [("input", 8477), ("tessbit", 7809), ("rtk", 3096)]:
+        for key, total in [("input", 14269), ("tessbit", 13601), ("rtk", 5189)]:
             self.assertEqual(sum(row[key] for row in reference), total)
-        self.assertEqual(sum(len(r["facts"]) for r in reference), 90)
-        self.assertEqual(sum(len(r["rtk_missing"]) for r in reference), 14)
+        self.assertEqual(sum(len(r["facts"]) for r in reference), 101)
+        self.assertEqual(sum(len(r["rtk_missing"]) for r in reference), 21)
