@@ -234,7 +234,12 @@ fn registering_from_another_path_replaces_the_old_hook() {
     let sandbox = Sandbox::new("0.179.0");
     fs::write(sandbox.hooks(), USER_HOOKS).unwrap();
     let old = sandbox.path("bin/old-tessbit");
-    fs::copy(env!("CARGO_BIN_EXE_tessbit"), &old).unwrap();
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_tessbit"))
+        .arg(&old)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     let output = Command::new(&old)
         .args(["init", "--agent", "codex"])
         .env_clear()
