@@ -30,8 +30,13 @@ lets the hook store originals. This section calls that the hook's `--store`.
 
 1. **Before the command runs.** `hooks::claude::run` reads the `PreToolUse`
    event, and `segments::rewrite` adds Tessbit to the end of each pipeline it
-   recognizes. A command it does not recognize gets the `logs` mode, but only if it
-   is the whole script and has no pipe. `segments::summary` and `segments::mode` choose what to add:
+   recognizes. A command without a pipe is left alone if a pipeline with a pipe
+   comes later in the script or is in the same `&&` or `||` chain. Some commands are
+   never rewritten, such as background commands and ones that read `$?`. For those
+   checks, see the start of `wrap` in `hooks/claude.rs` and of `segments::rewrite`.
+   A command it does not recognize gets the `logs` mode, but only if it is the whole
+   script and has no pipe. `segments::summary` and `segments::mode` choose what to
+   add:
    - `tessbit summarize --store <kind> --pipeline`, only with the hook's `--store`
      and a command that has a summarizer
    - `tessbit filter --mode <mode> --pipeline` otherwise. The hook's `--store` also
@@ -41,7 +46,8 @@ lets the hook store originals. This section calls that the hook's `--store`.
 2. **The shell runs the rewritten command.** With `--cap`, the shell adds the
    [trailer](#shell-trailer) after the output.
 3. **`tessbit filter` shrinks the output** in `commands::filter::filter`. The
-   mode's Bits always run. `--session` and `--cap` turn on the other steps:
+   mode's Bits run, unless `tessbit bit disable` turned off the `logs` or `json`
+   mode. `--session` and `--cap` turn on the other steps:
    1. With `--cap`, `exit_status` removes the trailer.
    2. With `--session`, `repeated` replaces lines this session has already seen with
       a reference (`store/repeat.rs`), then runs the mode's Bits. Without
@@ -67,8 +73,8 @@ Codex takes the same path with these differences:
 - It has no `PostToolUse` step.
 - `--session` comes without `--label`.
 - `hooks/codex.rs` rewrites commands only if the login shell is bash or zsh.
-- `segments::rewrite` refuses scripts that are not plain, such as ones with shell
-  expansion, redirects, or more than one line.
+- `segments::rewrite` refuses some scripts that it accepts for Claude Code, such as
+  ones with `2>&1`, `$VAR`, or more than one line.
 - A command that is not recognized is left alone. The exception is a plain
   `cargo test` when the hook runs without its `--store`
   (`tessbit hook codex --store`). It gets the `logs` mode.
@@ -110,7 +116,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `bits/engine.rs` | lib | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
 | `bits/spool.rs` | lib | Bounded temporary storage for large input | — |
 | `bits/policy.rs` | lib | `Toggle` and `BitPolicy`, the on/off switch for the `logs` and `json` modes (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
-| `bits/<name>.rs` | lib | One filter each: `diff`, `git_branch`, `git_push`, `git_status`, `json`, `logs` (+ `logs/large.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
+| `bits/<name>.rs` | lib | One filter each: `diff`, `git_branch`, `git_push`, `git_status`, `json`, `logs` (+ `logs/large.rs` and its tests, `logs/large/tests.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
 | `summarize/mod.rs` | bin | `Kind` registry, and the two ways to keep the original: `--keep <file>` and `--store` | `summarize::run`, `summarize::stored` |
 | `summarize/<tool>.rs` | bin | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh` (`gh-list`), `gh_checks`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
 | `pipeline.rs` | bin | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
@@ -193,13 +199,14 @@ column are under `tests/`. Commands that only call `Workspace` are tested with t
 | `bits/engine.rs` | `bits/bit_engine.rs`, `bits/filter_tokens.rs` |
 | `bits/policy.rs`, `store/policy.rs` | `bits/bit_policy.rs` |
 | `bits/logs/large.rs`, `bits/spool.rs` | `bits/large_logs.rs` |
-| `bits/json.rs`, `bits/logs.rs` | `cli.rs` |
+| `bits/mod.rs`, `bits/json.rs`, `bits/logs.rs` | `cli.rs` |
 | Other `bits/<name>.rs` | `bits/<name>.rs` |
 | `tokens.rs` | `bits/filter_tokens.rs` |
 | `hooks/claude.rs`, `pipeline.rs` | `hooks/hook_claude.rs` |
 | `hooks/codex.rs` | `hooks/hook_codex.rs` |
+| `commands/hook.rs`, `hooks/shared.rs` | `hooks/hook_claude.rs`, `hooks/hook_codex.rs` |
 | `hooks/segments.rs` | `hooks/hook_segments.rs` |
-| `hooks/install.rs`, `hooks/install/settings.rs` | `hooks/agent_claude.rs`, `hooks/agent_codex.rs` |
+| `commands/init.rs`, `hooks/install.rs`, `hooks/install/settings.rs` | `hooks/agent_claude.rs`, `hooks/agent_codex.rs` |
 | `store.rs`, `store/git_root.rs` | `store/migrations.rs`, `store/project_scope.rs`, `store/workspace/identity.rs`, `hooks/hook_uninit.rs`, `pr32_regressions.rs` |
 | `store/filters.rs` | `store/workspace/measurements.rs`, `report/token_report.rs`, `report/report_bytes.rs` |
 | `store/usage.rs` | `store/workspace/usage_import.rs`, `pr32_regressions.rs` |
@@ -209,10 +216,10 @@ column are under `tests/`. Commands that only call `Workspace` are tested with t
 | `store/sessions.rs` | `store/local_sessions.rs` |
 | `store/gateway.rs` | `gateway/forwarding.rs` |
 | `metrics.rs`, `report/text.rs`, `report/json.rs` | `report/token_report.rs`, `report/report_bytes.rs`, `report/stats_display.rs`, `report/stats_json.rs` |
-| `audit.rs`, `audit/prefix.rs`, `audit/longctx.rs` | `audit.rs` |
+| `commands/audit.rs`, `audit.rs`, `audit/prefix.rs`, `audit/longctx.rs` | `audit.rs` |
 | `audit/compare.rs` | Unit tests in the same file only |
 | `installs.rs` | `hooks/agent_claude.rs` |
-| `gateway.rs`, `gateway/*.rs` | `gateway/*.rs` |
+| `commands/gateway.rs`, `gateway.rs`, `gateway/*.rs` | `gateway/*.rs` |
 
 ## Outside `src/`
 
