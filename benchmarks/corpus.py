@@ -26,6 +26,107 @@ def search_hit(path, line):
     return header + rf"(?::|{grouped}){line}:[ \t]*validate\({line}\)\?;$"
 
 
+def urls(base, names):
+    return {f"{name}_url": f"{base}/{path}" for name, path in
+            (item.split("=") if "=" in item else (item, item) for item in names.split())}
+
+
+def pull_request():
+    api, web = "https://api.example.test", "https://example.test"
+    repo, page = f"{api}/repos/orrinvaskett/Tamsyro", f"{web}/orrinvaskett/Tamsyro"
+    head, merge = "4be1c07d92f5a6833d0e7b19c5f2a48e6d70b3c1", "e83a5f16b0c94d27a1f6385be2d90c7741ab6f52"
+    pull, issue = f"{repo}/pulls/4821", f"{repo}/issues/4821"
+    profile = f"{api}/users/orrinvaskett"
+    user = {"login": "orrinvaskett", "id": 70418265, "node_id": "U_kgDOBDJ9mQ",
+            "avatar_url": "https://avatars.example.test/u/70418265?v=4", "gravatar_id": "",
+            "url": profile, "html_url": f"{web}/orrinvaskett",
+            **urls(profile, "followers following=following{/other_user} gists=gists{/gist_id} "
+                   "starred=starred{/owner}{/repo} subscriptions organizations=orgs repos "
+                   "events=events{/privacy} received_events"),
+            "type": "User", "user_view_type": "public", "site_admin": False}
+    flags = {f"has_{name}": name in ("issues", "projects", "wiki", "pull_requests") for name in
+             "issues projects wiki pages downloads discussions pull_requests".split()}
+    repository = {
+        "id": 918273645, "node_id": "R_kgDONrugrQ", "name": "Tamsyro",
+        "full_name": "orrinvaskett/Tamsyro", "owner": user, "private": False, "fork": False,
+        "archived": False, "disabled": False, "description": None, "homepage": None,
+        "language": "Rust", "visibility": "public", "is_template": False, "topics": [],
+        "forks_count": 0, "forks": 0, "stargazers_count": 3, "watchers_count": 3, "watchers": 3,
+        "open_issues_count": 27, "open_issues": 27, "size": 5120, "default_branch": "develop",
+        **flags, "pushed_at": "2026-01-14T09:41:07Z", "created_at": "2025-11-02T08:15:30Z",
+        "updated_at": "2026-01-13T17:22:54Z", "allow_forking": True,
+        "web_commit_signoff_required": False, "license": None, "url": repo, "html_url": page,
+        **urls(repo, "archive={archive_format}{/ref} assignees=assignees{/user} "
+               "blobs=git/blobs{/sha} branches=branches{/branch} "
+               "collaborators=collaborators{/collaborator} comments=comments{/number} "
+               "commits=commits{/sha} compare=compare/{base}...{head} contents=contents/{+path} "
+               "contributors deployments downloads events forks git_commits=git/commits{/sha} "
+               "git_refs=git/refs{/sha} git_tags=git/tags{/sha}"),
+        "git_url": "git://example.test/orrinvaskett/Tamsyro.git",
+        **urls(repo, "issue_comment=issues/comments{/number} issue_events=issues/events{/number} "
+               "issues=issues{/number} keys=keys{/key_id} labels=labels{/name} languages merges "
+               "milestones=milestones{/number} "
+               "notifications=notifications{?since,all,participating} pulls=pulls{/number} "
+               "releases=releases{/id}"),
+        "ssh_url": "ssh://example.test/orrinvaskett/Tamsyro.git",
+        **urls(repo, "stargazers statuses=statuses/{sha} subscribers subscription tags teams "
+               "trees=git/trees{/sha}"),
+        "clone_url": f"{page}.git", "mirror_url": None, "hooks_url": f"{repo}/hooks",
+        "svn_url": page}
+    labels = [{"id": 6100000000 + i, "node_id": f"LA_kwDONrugrc8{i:04}",
+               "url": f"{repo}/labels/{name}", "name": name, "color": color, "default": False,
+               "description": None} for i, (name, color) in
+              enumerate([("area-filters", "1d76db"), ("needs-docs", "fbca04"),
+                         ("release-next", "0e8a16")], 31)]
+    areas = ("parser", "tokenizer", "session store", "command line", "report writer", "installer",
+             "test harness", "release script", "settings page", "search index", "cache layer")
+    body = "Closes an earlier request.\n\n## What changed\n" + "".join(
+        f"\n{i}. The {area} reads its limits from one table. Before this change it kept a private "
+        f"copy, and the two values drifted apart after release {i}.{i + 3}. A regression test "
+        f"covers inputs of {i * 37} and {i * 53} rows, and the {area} guide explains how to "
+        f"raise the limit.\n" for i, area in enumerate(areas, 1))
+    branch = "feature/fold-tables"
+    links = {"self": pull, "html": f"{page}/pull/4821", "issue": issue,
+             "comments": f"{issue}/comments", "review_comments": f"{pull}/comments",
+             "review_comment": f"{repo}/pulls/comments{{/number}}", "commits": f"{pull}/commits",
+             "statuses": f"{repo}/statuses/{head}"}
+    data = {
+        "url": pull, "id": 2718281828, "node_id": "PR_kwDONrugrc6iBrJk",
+        "html_url": f"{page}/pull/4821", "diff_url": f"{page}/pull/4821.diff",
+        "patch_url": f"{page}/pull/4821.patch", "issue_url": issue,
+        "commits_url": f"{pull}/commits", "review_comments_url": f"{pull}/comments",
+        "review_comment_url": f"{repo}/pulls/comments{{/number}}",
+        "comments_url": f"{issue}/comments", "statuses_url": f"{repo}/statuses/{head}",
+        "number": 4821, "state": "closed", "locked": False,
+        "title": "Read every limit from one table", "user": user, "body": body,
+        "created_at": "2026-01-14T08:02:11Z", "updated_at": "2026-01-14T09:41:09Z",
+        "closed_at": "2026-01-14T09:41:06Z", "merged_at": "2026-01-14T09:41:06Z",
+        "merge_commit_sha": merge, "assignee": None, "assignees": [], "requested_reviewers": [],
+        "requested_teams": [], "labels": labels, "milestone": None, "draft": False,
+        "head": {"label": f"orrinvaskett:{branch}", "ref": branch, "sha": head, "user": user,
+                 "repo": repository},
+        "base": {"label": "orrinvaskett:develop", "ref": "develop",
+                 "sha": "09d7c2be5a1f4836e90b7d5c3f8216ae4b0d9715", "user": user,
+                 "repo": repository},
+        "_links": {name: {"href": link} for name, link in links.items()},
+        "author_association": "OWNER", "auto_merge": None, "active_lock_reason": None,
+        "merged": True, "mergeable": None, "rebaseable": None, "mergeable_state": "unknown",
+        "merged_by": user, "comments": 2, "review_comments": 0, "maintainer_can_modify": False,
+        "commits": 3, "additions": 184, "deletions": 39, "changed_files": 6}
+
+    def field(name, value):
+        return rf'(?<!\w)"?{name}"?\s*:\s*"?{re.escape(value)}(?!\w)'
+
+    return Case("json", "gh-api-pr", json.dumps(data, separators=(",", ":"), ensure_ascii=False),
+                "@json", dict(
+                    number=field("number", "4821"), state=field("state", "closed"),
+                    title=field("title", data["title"]), merged=field("merged", "true"),
+                    merge_commit=field("merge_commit_sha", merge), head=field("sha", head),
+                    base=field("ref", "develop"), author=field("login", "orrinvaskett"),
+                    first_label=r"(?<!labels/)area-filters", last_label=r"(?<!labels/)release-next"),
+                "summary:json")
+
+
 def cases():
     prefix = "packages/editor/src/preferences/"
     source = "".join(
@@ -166,6 +267,7 @@ AssertionError: expected 403 to be 401 // Object.is equality
             "error": {"code": "E_AUTH_401", "detail": "keep  spaces"}}
     yield Case("json", "curl-json", json.dumps(data, indent=2)+"\n", "@json",
                facts(first="K00", last="K23", code="E_AUTH_401", detail="keep  spaces"), "summary:json")
+    yield pull_request()
     repeated = ("INFO waiting for worker 14\n"*50 + "WARN 3 warnings\nERROR E_IO at src/io.rs:19\n")
     yield Case("logs", "repeated", repeated, "log", dict(
         facts(error="E_IO", location="src/io.rs:19", warnings="3 warnings", event="worker 14"),

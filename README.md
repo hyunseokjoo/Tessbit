@@ -219,6 +219,17 @@ if their own roots stay put. Symlink aliases resolve to the same canonical ident
 No existing records are migrated, merged, or connected by this API; `init` and storage
 continue to use scope IDs.
 
+### JSON summaries
+
+`tessbit summarize json --keep <file>` and `tessbit summarize --store json` shorten JSON such as a `gh api` response. Members stay in input order and the result is still valid JSON, followed by one restore line if values were omitted.
+
+- An object or array of 60 or more bytes that appeared earlier becomes `{"$same":"/earlier/path"}`, a JSON Pointer into the original document. No value is lost.
+- In an object with three or more `http(s)` URL members, `url`, `html_url`, `href` and `link` stay. `"…urls":N` counts the rest.
+- A string over 200 characters keeps its first 120 and the number left out. A string that makes up more than half of the document stays whole, and so does error text: anything under `error`, `errors`, `status` or `code`, and a `message` next to one of them.
+- An array of four or more objects with the same keys becomes a table of its first and last rows. Any other array of eight or more items keeps the first three and the last. Items whose status or error differs from the others stay in both.
+
+If the original cannot be saved, only the first step applies. In output that is not one JSON document, each line that is a JSON object or array of 200 or more bytes is shortened by itself, `$same` paths start at that line's document, and other lines keep their bytes. JSON nested more than 128 levels deep and output with a line over 64 KiB are left alone.
+
 ### Stored originals
 
 `tessbit init --agent claude|codex --store` makes the hook keep the original

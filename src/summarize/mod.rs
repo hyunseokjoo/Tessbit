@@ -102,6 +102,26 @@ impl Kind {
     }
 }
 
+fn readable(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let binary = text.contains(['\0', '\x1b']);
+    (!binary && text.lines().all(|line| line.len() <= 64 * 1024)).then_some(text)
+}
+
+fn smaller(output: &str, text: &str) -> bool {
+    output.len() < text.len()
+        && tessbit::count_tokens(output)
+            .is_ok_and(|n| tessbit::count_tokens(text).is_ok_and(|limit| n < limit))
+}
+
+fn lossless(kind: &Kind, bytes: &[u8]) -> Option<String> {
+    if *kind != Kind::Json {
+        return None;
+    }
+    let text = readable(bytes)?;
+    json::lossless(text).filter(|output| smaller(output, text))
+}
+
 fn keep_command(file: &OsStr) -> Option<String> {
     let path = file.to_str()?;
     if path.is_empty()
@@ -115,11 +135,8 @@ fn keep_command(file: &OsStr) -> Option<String> {
     Some(format!("cat -- {path}"))
 }
 
-fn candidate(kind: Kind, bytes: &[u8], restore: &str) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    if text.contains(['\0', '\x1b']) || text.lines().any(|line| line.len() > 64 * 1024) {
-        return None;
-    }
+fn candidate(kind: Kind, bytes: &[u8], lossless: Option<&str>, restore: &str) -> Option<String> {
+    let text = readable(bytes)?;
     let (mut output, omitted) = kind.summarize(text)?;
     if omitted == 0 {
         return None;
@@ -128,12 +145,7 @@ fn candidate(kind: Kind, bytes: &[u8], restore: &str) -> Option<String> {
         output.push('\n');
     }
     output.push_str(&format!("[{omitted} omitted | {restore}]\n"));
-    if output.len() >= bytes.len()
-        || tessbit::count_tokens(&output).ok()? >= tessbit::count_tokens(text).ok()?
-    {
-        return None;
-    }
-    Some(output)
+    smaller(&output, lossless.unwrap_or(text)).then_some(output)
 }
 
 #[cfg(unix)]
@@ -167,13 +179,14 @@ pub fn run(
         io::copy(&mut input, &mut output)?;
         return Ok(());
     }
+    let lossless = lossless(&kind, &bytes);
     if let Some(restore) = keep_command(file)
-        && let Some(shorter) = candidate(kind, &bytes, &restore)
+        && let Some(shorter) = candidate(kind, &bytes, lossless.as_deref(), &restore)
         && save(file, &bytes).is_ok()
     {
         return output.write_all(shorter.as_bytes());
     }
-    output.write_all(&bytes)
+    output.write_all(lossless.as_ref().map_or(&bytes, |text| text.as_bytes()))
 }
 
 pub fn stored(
@@ -187,10 +200,13 @@ pub fn stored(
     let mode = kind.fallback();
     let mut bytes = Vec::new();
     input.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 <= MAX_INPUT
+    let whole = bytes.len() as u64 <= MAX_INPUT;
+    let lossless = whole.then(|| lossless(&kind, &bytes)).flatten();
+    if whole
         && let Some(mut summary) = candidate(
             kind,
             &bytes,
+            lossless.as_deref(),
             &format!("tessbit recall {REFERENCE_PLACEHOLDER}"),
         )
         && let Some(reference) = save(&bytes)
@@ -199,6 +215,16 @@ pub fn stored(
     {
         summary.replace_range(at..at + REFERENCE_PLACEHOLDER.len(), &reference);
         let filtered = FilterEngine::replace(&bytes, summary.as_bytes(), output)?;
+        return Ok((name, filtered));
+    }
+    if let Some(lossless) = lossless {
+        let mut shown = Vec::new();
+        let filtered = fallback(mode, &mut &bytes[..], &mut shown)?;
+        if shown.len() <= lossless.len() {
+            output.write_all(&shown)?;
+            return Ok((mode.name().to_owned(), filtered));
+        }
+        let filtered = FilterEngine::replace(&bytes, lossless.as_bytes(), output)?;
         return Ok((name, filtered));
     }
     let filtered = fallback(mode, &mut io::Cursor::new(bytes).chain(input), output)?;
@@ -212,7 +238,7 @@ mod tests {
     #[test]
     fn hook_recall_skips_a_summary_whose_reference_costs_the_saving() {
         let text = "ok\n".repeat(8);
-        assert!(candidate(Kind::Logs, text.as_bytes(), "").is_some());
+        assert!(candidate(Kind::Logs, text.as_bytes(), None, "").is_some());
         let mut output = Vec::new();
         let (name, _) = stored(
             Kind::Logs,

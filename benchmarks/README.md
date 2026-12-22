@@ -39,6 +39,15 @@ To use the CLI in Bash, run `set -o pipefail` and then `cargo test | tessbit sum
 - Each case has an untimed validation run, followed by alternating CLI order with a new process per invocation. Timings cover process startup through captured stdout, stderr and exit, including any internal token counting. External scoring, fixture setup and the exit probe are outside the timer. Per-category and overall latency pool all samples and use the median and nearest-rank p95. Run on an idle machine for comparisons. No fixed CI time limit is implied.
 - `dogfood.py` runs seven fixed commands in this checkout and pipes their stdout through the release binary. It deliberately excludes child stderr from savings. The latest change, test names and timing fields may vary. Run in a trusted checkout with Git history, ripgrep and cached Cargo dependencies.
 
+### The `gh-api-pr` case
+
+This case is a synthetic copy of a one-line `gh api` pull request response at its real size, 5,792 tokens. It makes up 40.6% of the 14,269 input tokens, so report totals with and without it. The owner has not settled its size.
+
+| Baseline, Tessbit / rtk | Input | Raw saved | Credited saved | Kept |
+|---|---:|---:|---:|---:|
+| With `gh-api-pr` | 14,269 | 11,927 / 9,080 | 11,927 / 450 | 101 / 80 / 101 |
+| Without `gh-api-pr` | 8,477 | 7,474 / 5,381 | 7,474 / 450 | 90 / 76 / 90 |
+
 ### Local usage only
 
 ```sh
