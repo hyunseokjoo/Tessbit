@@ -10,7 +10,6 @@ mod report;
 mod summarize;
 
 use std::{env, process::ExitCode};
-use tessbit::Mode;
 
 fn outlive_interrupts() {
     #[cfg(unix)]
@@ -25,10 +24,7 @@ fn outlive_interrupts() {
 
 fn main() -> ExitCode {
     let Ok(command) = cli::parse(env::args_os().skip(1)) else {
-        let modes = Mode::ALL.map(Mode::name).join("|");
-        eprintln!(
-            "Usage: tessbit --version | init [--agent claude|codex [--store]] | detach --agent claude|codex | status | memory add | memory search <query> | memory switch <name> | memory pin <id> | memory unpin | memory preview | usage import | stats [--daily] [--json] [--all] | audit [--days N] [--json] [--compare COMMIT|VERSION|TIME] | bit enable|disable NAME | filter [--mode {modes}] [--store | --session AGENT:ID [--label TEXT]] [--pipeline] [--cap] | filter --stderr --pipeline | recall <ref> | forget <ref> | run [--store] -- <program> [args...] | hook claude|codex [--store] | summarize <kind> --keep <new-file> | summarize --store <kind> [--pipeline] | gateway [--listen IP:PORT]"
-        );
+        eprintln!("{}", cli::usage());
         return ExitCode::from(2);
     };
     match commands::run(command) {
