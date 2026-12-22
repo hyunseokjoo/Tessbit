@@ -17,8 +17,20 @@ impl super::Bit for MatchesBit {
 fn record(line: &str) -> Option<(&str, &str)> {
     let (path, rest) = line.split_once(':')?;
     let (number, _) = rest.split_once(':')?;
-    (!path.is_empty() && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .then_some((path, rest))
+    (!path.is_empty()
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && !clock(path, rest))
+    .then_some((path, rest))
+}
+
+fn clock(before: &str, rest: &str) -> bool {
+    let words = before.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    matches!(before.len() - words.len(), 1 | 2)
+        && words.ends_with([' ', '[', '('])
+        && matches!(rest.as_bytes(), [a, b, b':', c, d, after @ ..]
+            if [a, b, c, d].iter().all(|byte| byte.is_ascii_digit())
+                && !after.first().is_some_and(u8::is_ascii_digit))
 }
 
 fn ambiguous(rest: &str) -> bool {

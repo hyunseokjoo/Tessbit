@@ -408,6 +408,9 @@ fn hunk(
             out.push_str(line);
         }
         if let Some(marker) = marker {
+            if remaining != [0, 0] && !marker.ends_with('\n') {
+                return None;
+            }
             for side in 0..2 {
                 if consumed[side] > 0 {
                     if remaining[side] != 0 {

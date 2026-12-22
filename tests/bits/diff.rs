@@ -210,6 +210,23 @@ fn diff_input_cut_inside_a_hunk_keeps_every_row_and_says_so() {
 }
 
 #[test]
+fn diff_cut_after_a_no_newline_marker_without_a_newline_is_byte_exact() {
+    let input = git_file(
+        "src/a.rs",
+        "@@ -1,2 +1,2 @@\n keep\n-old\n\\ No newline at end of file",
+    );
+    unchanged(&input);
+    assert_eq!(tessbit::diff_summary(&input), None);
+    let whole = format!("{input}\n+new\n\\ No newline at end of file");
+    assert_eq!(
+        summary(&whole),
+        whole
+            .replacen(&whole[..whole.find("@@").unwrap()], "src/a.rs\n", 1)
+            .replace(" keep\n", "")
+    );
+}
+
+#[test]
 fn diff_only_the_last_section_can_be_cut() {
     let cut = git_file("src/cut.rs", "@@ -1,9 +1,9 @@\n-old\n+new\n");
     for after in ["done\n".to_owned(), basic()] {

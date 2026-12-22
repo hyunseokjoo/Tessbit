@@ -7,6 +7,10 @@ use std::{
 };
 
 fn run(input: &str) -> (String, Option<String>) {
+    run_kind("git-show", input)
+}
+
+fn run_kind(kind: &str, input: &str) -> (String, Option<String>) {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "tessbit-git-show-{}-{}",
@@ -15,7 +19,7 @@ fn run(input: &str) -> (String, Option<String>) {
     ));
     fs::create_dir(&dir).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-        .args(["summarize", "git-show", "--keep", "full.log"])
+        .args(["summarize", kind, "--keep", "full.log"])
         .current_dir(&dir)
         .env("HOME", &dir)
         .stdin(Stdio::piped())
@@ -110,4 +114,34 @@ fn a_patch_cut_by_head_never_hides_the_output_that_follows_it() {
         out.contains(&format!("{context}{stat}… input ends inside this hunk\n")),
         "{out}"
     );
+}
+
+#[test]
+fn rows_that_exactly_fill_a_cut_hunk_are_hidden_but_counted_and_kept_in_the_original() {
+    let head = "@@ -17,7 +17,7 @@\n";
+    let changes = "-    let value_20 = compute(20);\n+    let value_20 = changed(20);\n";
+    let lead: String = (17..20)
+        .map(|n| format!("     let value_{n} = compute({n});\n"))
+        .collect();
+    let patch = file(
+        "src/a.rs",
+        &format!("{head}{lead}{changes}     let value_21 = compute(21);\n"),
+    );
+    let filling = " M src/a.rs\n M src/b.rs\n";
+    for after in ["?? new.txt\n", "--- old.cfg\n+++ new.cfg\n", ""] {
+        let diff = format!("{patch}{filling}{after}");
+        for (kind, input, omitted) in [
+            ("diff", diff.clone(), 10),
+            ("git-show", format!("{HEADER}{diff}"), 14),
+        ] {
+            let (out, original) = run_kind(kind, &input);
+            assert_eq!(original.as_deref(), Some(input.as_str()));
+            assert!(
+                out.ends_with(&format!(
+                    "src/a.rs\n{head}{changes}{after}[{omitted} omitted | cat -- full.log]\n"
+                )),
+                "{out}"
+            );
+        }
+    }
 }
