@@ -19,7 +19,7 @@ use std::{
 };
 use tessbit::{
     Filtered, Mode, Result, Workspace,
-    bit_policy::{Bit, BitPolicy},
+    bit_policy::{BitPolicy, Toggle},
 };
 
 fn home() -> Result<std::path::PathBuf> {
@@ -60,7 +60,7 @@ pub fn policy(ws: &Workspace) -> BitPolicy {
 }
 
 fn filter(mode: Mode, input: impl Read, mut out: impl Write) -> Result<Filtered> {
-    let policy = match Bit::for_mode(mode) {
+    let policy = match Toggle::for_mode(mode) {
         None => BitPolicy::default(),
         Some(_) => workspace().map(|ws| policy(&ws)).unwrap_or_default(),
     };

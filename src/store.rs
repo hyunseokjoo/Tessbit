@@ -3,6 +3,7 @@ mod gateway;
 mod git_root;
 mod memory;
 mod original;
+mod policy;
 mod recall;
 mod repeat;
 mod sessions;
