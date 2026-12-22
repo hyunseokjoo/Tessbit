@@ -1,5 +1,5 @@
-use super::segments::{self, Agent};
 use super::shared::{Object, bash_event, read, session};
+use super::{Agent, rewrite};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
@@ -19,7 +19,7 @@ fn wrap(bytes: &[u8], stem: &str, store: bool, login_shell: Option<&str>) -> Opt
         return None;
     }
     let mut input: Object = event.field("tool_input")?;
-    let command = segments::rewrite(
+    let command = rewrite::rewrite(
         input.field::<String>("command")?.trim(),
         stem,
         Agent::Codex,
@@ -73,7 +73,7 @@ pub fn run(store: bool, input: impl Read, mut output: impl Write) -> tessbit::Re
     let Some(bytes) = read(input)? else {
         return Ok(());
     };
-    let Some(stem) = segments::stem(&env::current_exe()?) else {
+    let Some(stem) = rewrite::stem(&env::current_exe()?) else {
         return Ok(());
     };
     if let Some(json) = wrap(&bytes, &stem, store, login_shell().as_deref()) {

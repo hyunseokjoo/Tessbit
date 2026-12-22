@@ -11,7 +11,7 @@ pub fn init(out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-pub fn init_agent(agent: hooks::install::Agent, store: bool, out: &mut impl Write) -> Result<()> {
+pub fn init_agent(agent: hooks::Agent, store: bool, out: &mut impl Write) -> Result<()> {
     hooks::install::check_version(agent).map_err(|err| err.to_string())?;
     let ws = workspace()?;
     block_on(ws.init())?;
@@ -36,7 +36,7 @@ pub fn init_agent(agent: hooks::install::Agent, store: bool, out: &mut impl Writ
             path.display()
         )?,
     }
-    if agent == hooks::install::Agent::Codex {
+    if agent == hooks::Agent::Codex {
         writeln!(
             out,
             "Codex runs a new hook only after you trust it: open Codex and review it in /hooks"
@@ -45,7 +45,7 @@ pub fn init_agent(agent: hooks::install::Agent, store: bool, out: &mut impl Writ
     Ok(())
 }
 
-pub fn detach_agent(agent: hooks::install::Agent, out: &mut impl Write) -> Result<()> {
+pub fn detach_agent(agent: hooks::Agent, out: &mut impl Write) -> Result<()> {
     let home = home()?;
     let detached = hooks::install::detach(agent, &home).map_err(|err| err.to_string())?;
     history(installs::hook_changed(&home, agent, None, "detach"));
@@ -55,7 +55,7 @@ pub fn detach_agent(agent: hooks::install::Agent, out: &mut impl Write) -> Resul
         detached.removed,
         agent.label()
     )?;
-    if agent == hooks::install::Agent::Codex && detached.removed > 0 {
+    if agent == hooks::Agent::Codex && detached.removed > 0 {
         writeln!(
             out,
             "Codex keys hook trust by position: review any hooks listed after it again in /hooks"

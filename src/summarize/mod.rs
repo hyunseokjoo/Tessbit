@@ -37,7 +37,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::CargoBuild,
         Self::CargoTest,
         Self::Pytest,
@@ -60,7 +60,7 @@ impl Kind {
         }
     }
 
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::CargoBuild => "cargo-build",
             Self::CargoTest => "cargo-test",

@@ -1,5 +1,5 @@
-use super::segments::{self, Agent};
 use super::shared::{Object, bash_event, read, session};
+use super::{Agent, rewrite};
 use crate::shrink;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -27,7 +27,7 @@ fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
     if !foreground {
         return None;
     }
-    let command = segments::rewrite(
+    let command = rewrite::rewrite(
         &command,
         stem,
         Agent::Claude,
@@ -68,7 +68,7 @@ impl BashOutput {
             .field::<Object>("tool_input")
             .and_then(|input| input.field::<String>("command"));
         if command.as_ref().is_some_and(|command| {
-            command.contains(stem.trim_start()) || (store && segments::recalls(command))
+            command.contains(stem.trim_start()) || (store && rewrite::recalls(command))
         }) {
             return None;
         }
@@ -134,7 +134,7 @@ pub fn run(
     let Some(bytes) = read(input)? else {
         return Ok(());
     };
-    let Some(stem) = segments::stem(&env::current_exe()?) else {
+    let Some(stem) = rewrite::stem(&env::current_exe()?) else {
         return Ok(());
     };
     if let Some(json) = wrap(&bytes, &stem, store) {
@@ -430,9 +430,9 @@ mod tests {
 
     #[test]
     fn the_binary_path_is_quoted_only_when_needed() {
-        assert_eq!(segments::stem(Path::new("/opt/tessbit")).unwrap(), STEM);
+        assert_eq!(rewrite::stem(Path::new("/opt/tessbit")).unwrap(), STEM);
         assert_eq!(
-            segments::stem(Path::new("/a b/it's/tessbit")).unwrap(),
+            rewrite::stem(Path::new("/a b/it's/tessbit")).unwrap(),
             r" | '/a b/it'\''s/tessbit' "
         );
     }

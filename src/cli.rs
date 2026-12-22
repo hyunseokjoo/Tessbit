@@ -1,4 +1,4 @@
-use crate::{hooks::install::Agent, summarize};
+use crate::{hooks::Agent, summarize};
 use std::{ffi::OsString, net::SocketAddr};
 use tessbit::Mode;
 
