@@ -37,14 +37,8 @@ impl Agent {
         });
         Ok(match self {
             Self::Claude => {
-                let mut entries = vec![
-                    (0, hook.clone()),
-                    (1, hook),
-                    (2, json!("Bash(set -o pipefail)")),
-                    (2, json!(format!("Bash({exe} filter:*)"))),
-                ];
+                let mut entries = vec![(1, hook)];
                 if store {
-                    entries.push((2, json!(format!("Bash({exe} summarize --store:*)"))));
                     entries.push((2, json!("Bash(tessbit recall:*)")));
                 }
                 entries

@@ -221,19 +221,26 @@ continue to use scope IDs.
 
 ### Stored originals
 
-`tessbit init --agent claude|codex --store` makes the hook keep the original output of
-each summarized segment, and `tessbit run --store -- <program>` does the same for one
-command. The hook adds only `set -o pipefail;`, `2>&1` (Claude Code only) and `| tessbit
-…` to a command, so the agent can still read it segment by segment. With `--store`, the
-Claude Code hook also cuts the output of a command it did not rewrite: a result still
-over 8,000 characters after the lossless modes keeps its first and last lines plus every
-line naming an error, fatal, panicked or failed, with one `… N lines omitted, restore:
-tessbit recall <ref>` line per gap. It is cut only when the command wrote nothing to
-stderr, was not interrupted, and the original was stored. Recall one with `tessbit
-recall <ref>` and delete it with `tessbit forget <ref>`. Originals are stored unmasked
-in `~/.tessbit/tessbit.db` (directory 0700, file 0600), at most 256 per scope and 64 MiB
-compressed; older ones are deleted first. SQLite may keep deleted bytes in free pages or
-the WAL until they are reused.
+The Claude Code hook never changes a command. It shortens the result after the command
+succeeds. Claude Code gives the hook no way to replace the output of a command that
+failed, so that output stays whole. When Claude Code saves a long output to a file and
+shows a preview, the hook leaves the result alone. The Codex hook adds only
+`set -o pipefail;` and `| tessbit …` to a command, so Codex can still read it segment by
+segment.
+
+With `tessbit init --agent claude --store`, a result still over 8,000 characters after
+the lossless modes keeps its first and last lines plus every line naming an error,
+fatal, panicked or failed, with one `… N lines omitted, restore: tessbit recall <ref>`
+line per gap. It is cut only when the command was not interrupted and the original was
+stored. Claude Code puts stderr in the same output, so a cut can also omit stderr lines.
+With `tessbit init --agent codex --store`, the hook keeps the original output of each
+summarized segment. `tessbit run --store -- <program>` does the same for one command.
+
+Recall an original with `tessbit recall <ref>` and delete it with
+`tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
+(directory 0700, file 0600), at most 256 per scope and 64 MiB compressed; older ones are
+deleted first. SQLite may keep deleted bytes in free pages or the WAL until they are
+reused.
 
 ## Filter statistics
 

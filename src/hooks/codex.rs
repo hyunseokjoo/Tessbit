@@ -1,5 +1,5 @@
+use super::rewrite;
 use super::shared::{Object, bash_event, read, session};
-use super::{Agent, rewrite};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
@@ -22,7 +22,6 @@ fn wrap(bytes: &[u8], stem: &str, store: bool, login_shell: Option<&str>) -> Opt
     let command = rewrite::rewrite(
         input.field::<String>("command")?.trim(),
         stem,
-        Agent::Codex,
         store,
         session(&event).as_deref(),
     )?;

@@ -127,10 +127,11 @@ fn reference(stdout: &[u8]) -> String {
 fn hook_recall_restores_the_exact_original_of_a_summarized_segment() {
     let sandbox = Sandbox::new(400, 40);
     assert!(sandbox.tessbit(&["init"], b"").status.success());
-    let command = sandbox.rewrite(&["hook", "claude", "--store"], "git status && git diff");
+    let command = sandbox.rewrite(&["hook", "codex", "--store"], "git status && git diff");
     assert!(
-        command.contains(" filter --mode git-status --pipeline --session claude:synthetic --label 'git status' && git diff 2>&1 | ")
-            && command.ends_with(" summarize --store diff --pipeline"),
+        command.contains(
+            " filter --mode git-status --pipeline --session codex:synthetic && git diff | "
+        ) && command.ends_with(" summarize --store diff --pipeline"),
         "{command}"
     );
     let original = sandbox.shell("git diff 2>&1");
@@ -152,7 +153,7 @@ fn hook_recall_restores_the_exact_original_of_a_summarized_segment() {
 fn hook_recall_stores_nothing_without_consent() {
     let sandbox = Sandbox::new(400, 40);
     assert!(sandbox.tessbit(&["init"], b"").status.success());
-    let command = sandbox.rewrite(&["hook", "claude"], "git status && git diff");
+    let command = sandbox.rewrite(&["hook", "codex"], "git status && git diff");
     assert!(!command.contains("--store"), "{command}");
     assert!(
         command.ends_with(" filter --mode diff --pipeline"),
@@ -167,7 +168,7 @@ fn hook_recall_stores_nothing_without_consent() {
 #[test]
 fn hook_recall_returns_the_lossless_filter_when_storage_fails() {
     let sandbox = Sandbox::new(400, 40);
-    let command = sandbox.rewrite(&["hook", "claude", "--store"], "git diff");
+    let command = sandbox.rewrite(&["hook", "codex", "--store"], "git diff");
     let ran = sandbox.shell(&command);
     assert_eq!(ran.status.code(), Some(0));
     assert!(ran.stderr.is_empty(), "{ran:?}");
@@ -185,7 +186,7 @@ fn hook_recall_keeps_no_original_when_the_summary_saves_nothing() {
     let sandbox = Sandbox::new(2, 40);
     sandbox.shell("git checkout -q a.txt && chmod +x a.txt");
     assert!(sandbox.tessbit(&["init"], b"").status.success());
-    let command = sandbox.rewrite(&["hook", "claude", "--store"], "git diff");
+    let command = sandbox.rewrite(&["hook", "codex", "--store"], "git diff");
     let original = sandbox.shell("git diff 2>&1");
     let lossless = sandbox.shell(&format!(
         "git diff 2>&1 | {} filter --mode diff",

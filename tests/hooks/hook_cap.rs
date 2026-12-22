@@ -65,16 +65,15 @@ impl Sandbox {
     }
 
     fn rewrite(&self, command: &str) -> String {
-        self.rewrite_with(&["hook", "claude", "--store"], command)
-    }
-
-    fn rewrite_with(&self, hook: &[&str], command: &str) -> String {
         static SESSION: AtomicU32 = AtomicU32::new(0);
         let event = json!({
             "session_id": format!("s{}", SESSION.fetch_add(1, Ordering::Relaxed)), "hook_event_name": "PreToolUse", "tool_name": "Bash",
             "cwd": self.0.join("project"), "tool_input": {"command": command}
         });
-        let out = self.tessbit(hook, &serde_json::to_vec(&event).unwrap());
+        let out = self.tessbit(
+            &["hook", "codex", "--store"],
+            &serde_json::to_vec(&event).unwrap(),
+        );
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         if out.stdout.is_empty() {
             return command.to_owned();
@@ -211,32 +210,36 @@ fn nonzero_exit_output_is_not_cut_and_the_exit_status_survives_pipefail() {
     let sandbox = Sandbox::new(true);
     fs::write(sandbox.0.join("project/F"), source(600)).unwrap();
     sandbox.script("fail.sh", "cat F\necho 'warning: on stderr' >&2\nexit 3\n");
-    sandbox.script("ok.sh", "cat F\n");
+    for (command, status) in [("./fail.sh", 3), ("cat missing", 1)] {
+        for shell in shells() {
+            let original = sandbox.shell(shell, &format!("{command} 2>&1"));
+            let ran = sandbox.shell(shell, &sandbox.grouped(command));
+            assert_eq!(original.status.code(), Some(status), "{shell} {command}");
+            assert_eq!(ran.status.code(), Some(status), "{shell} {command}");
+            assert_eq!(ran.stdout, original.stdout, "{shell} {command}");
+        }
+    }
+}
+
+#[test]
+fn codex_commands_keep_their_exit_status_and_stderr() {
+    let sandbox = Sandbox::new(true);
+    fs::write(sandbox.0.join("project/F"), source(600)).unwrap();
     for (command, status) in [
-        ("./fail.sh", 3),
-        ("cat missing", 1),
+        ("grep -n value missing", 2),
+        ("grep -n absent F", 1),
         ("grep -n value F && grep -n value missing", 2),
         ("grep -n value missing | head -n 1000", 0),
         ("grep -n value F | head -n 1000", 0),
     ] {
+        let rewritten = sandbox.rewrite(command);
+        assert_ne!(rewritten, command);
         for shell in shells() {
-            let rewritten = sandbox.rewrite(command);
-            let original = sandbox.shell(shell, &format!("{{ {command}; }} 2>&1"));
+            let original = sandbox.shell(shell, command);
             let ran = sandbox.shell(shell, &rewritten);
             assert_eq!(original.status.code(), Some(status), "{shell} {command}");
             assert_eq!(ran.status.code(), Some(status), "{shell} {rewritten}");
-            assert!(!has_trailer(&ran.stdout), "{shell} {command}");
-            match command {
-                "grep -n value F && grep -n value missing" => {
-                    assert!(ran.stdout.len() < original.stdout.len());
-                    assert!(
-                        ran.stdout
-                            .ends_with(b"grep: missing: No such file or directory\n")
-                    );
-                }
-                _ if status != 0 => assert_eq!(ran.stdout, original.stdout, "{shell} {command}"),
-                _ => {}
-            }
+            assert_eq!(ran.stderr, original.stderr, "{shell} {command}");
         }
     }
 }
@@ -347,7 +350,7 @@ fn a_segment_that_writes_stderr_is_not_cut_and_keeps_every_byte_and_its_exit_cod
 }
 
 #[test]
-fn a_capped_segment_without_stderr_matches_the_hook_output_byte_for_byte() {
+fn a_capped_segment_without_stderr_matches_the_uncapped_output_byte_for_byte() {
     let sandbox = Sandbox::new(true);
     fs::write(sandbox.0.join("project/F"), source(600)).unwrap();
     fs::write(sandbox.0.join("project/S"), source(20)).unwrap();
@@ -366,8 +369,10 @@ fn a_capped_segment_without_stderr_matches_the_hook_output_byte_for_byte() {
     ] {
         for shell in shells() {
             let capped = sandbox.grouped(command);
-            let develop = sandbox.rewrite_with(&["hook", "claude"], command);
-            assert!(!develop.contains("--cap"), "{develop}");
+            let develop = format!(
+                "set -o pipefail; {command} 2>&1 | {} filter --mode logs --pipeline",
+                env!("CARGO_BIN_EXE_tessbit")
+            );
             let (capped, develop) = (
                 sandbox.shell(shell, &capped),
                 sandbox.shell(shell, &develop),
@@ -446,7 +451,7 @@ fn codex_segments_pass_stdout_stderr_and_the_exit_code_through() {
     .unwrap();
     fs::set_permissions(bin.join("rg"), fs::Permissions::from_mode(0o755)).unwrap();
     for shell in shells() {
-        let rewritten = sandbox.rewrite_with(&["hook", "codex", "--store"], "rg -n value F");
+        let rewritten = sandbox.rewrite("rg -n value F");
         assert!(rewritten.contains(" --session codex:"), "{rewritten}");
         let ran = sandbox
             .command(shell)

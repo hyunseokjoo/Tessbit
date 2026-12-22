@@ -1,63 +1,15 @@
-use super::Agent;
 use super::shell::{Stage, program};
 use crate::summarize::Kind;
 use tessbit::Mode;
-
-const SHELL_BUILTINS: &[&str] = &[
-    ".",
-    "alias",
-    "bg",
-    "builtin",
-    "cd",
-    "chdir",
-    "command",
-    "declare",
-    "dirs",
-    "disown",
-    "emulate",
-    "eval",
-    "exec",
-    "exit",
-    "export",
-    "fg",
-    "hash",
-    "history",
-    "jobs",
-    "local",
-    "logout",
-    "nocorrect",
-    "noglob",
-    "popd",
-    "pushd",
-    "read",
-    "readonly",
-    "return",
-    "set",
-    "setopt",
-    "shift",
-    "shopt",
-    "source",
-    "trap",
-    "typeset",
-    "ulimit",
-    "umask",
-    "unalias",
-    "unset",
-    "unsetopt",
-    "wait",
-];
 
 pub(super) enum Route {
     Summarize(Kind),
     Filter(Mode),
 }
 
-pub(super) fn route(pipeline: &[Stage], single: bool, agent: Agent, store: bool) -> Option<Route> {
+pub(super) fn route(pipeline: &[Stage], single: bool, store: bool) -> Option<Route> {
     let (first, rest) = pipeline.split_first()?;
     let (name, args) = program(&first.words)?;
-    if SHELL_BUILTINS.contains(&name) {
-        return None;
-    }
     if let Some((last, middle)) = rest.split_last() {
         let line_tool = |stage: &Stage, tools: &[&str]| {
             stage.words.split_first().is_some_and(|(p, a)| {
@@ -76,11 +28,7 @@ pub(super) fn route(pipeline: &[Stage], single: bool, agent: Agent, store: bool)
     if store && let Some(kind) = summary(&words) {
         return Some(Route::Summarize(kind));
     }
-    let mode = mode(&words).or(match agent {
-        _ if !single => None,
-        Agent::Claude => Some(Mode::Logs),
-        Agent::Codex => (words == ["cargo", "test"]).then_some(Mode::Logs),
-    })?;
+    let mode = mode(&words).or((single && words == ["cargo", "test"]).then_some(Mode::Logs))?;
     Some(Route::Filter(mode))
 }
 

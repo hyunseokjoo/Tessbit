@@ -1,5 +1,5 @@
+use super::rewrite;
 use super::shared::{Object, bash_event, read, session};
-use super::{Agent, rewrite};
 use crate::shrink;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -18,49 +18,6 @@ struct BashOutput {
     cap: bool,
 }
 
-fn wrap(bytes: &[u8], stem: &str, store: bool) -> Option<Vec<u8>> {
-    let event = bash_event(bytes, "PreToolUse")?;
-    let mut input: Object = event.field("tool_input")?;
-    let command = input.field::<String>("command")?;
-    let foreground = !input.0.contains_key("run_in_background")
-        || input.field::<bool>("run_in_background") == Some(false);
-    if !foreground {
-        return None;
-    }
-    let command = rewrite::rewrite(
-        &command,
-        stem,
-        Agent::Claude,
-        store,
-        session(&event).as_deref(),
-    )?;
-    input.0.insert(
-        "command".into(),
-        serde_json::value::to_raw_value(&command).ok()?,
-    );
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Response {
-        hook_specific_output: Rewrite,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Rewrite {
-        hook_event_name: &'static str,
-        updated_input: BTreeMap<String, Box<RawValue>>,
-    }
-    let mut json = serde_json::to_vec(&Response {
-        hook_specific_output: Rewrite {
-            hook_event_name: "PreToolUse",
-            updated_input: input.0,
-        },
-    })
-    .ok()?;
-    json.push(b'\n');
-    Some(json)
-}
-
 impl BashOutput {
     fn parse(bytes: &[u8], stem: &str, store: bool) -> Option<Self> {
         let event = bash_event(bytes, "PostToolUse")?;
@@ -76,7 +33,8 @@ impl BashOutput {
         let stdout = response.field::<String>("stdout")?;
         let stderr = response.field::<String>("stderr")?;
         let interrupted = response.field::<bool>("interrupted")?;
-        if response.field::<bool>("isImage")? || stdout.contains('\0') {
+        let persisted = response.field::<String>("persistedOutputPath").is_some();
+        if persisted || response.field::<bool>("isImage")? || stdout.contains('\0') {
             return None;
         }
         Some(Self {
@@ -129,7 +87,7 @@ pub fn run(
     workspace: &Workspace,
     store: bool,
     input: impl Read,
-    mut output: impl Write,
+    output: impl Write,
 ) -> tessbit::Result<()> {
     let Some(bytes) = read(input)? else {
         return Ok(());
@@ -137,11 +95,6 @@ pub fn run(
     let Some(stem) = rewrite::stem(&env::current_exe()?) else {
         return Ok(());
     };
-    if let Some(json) = wrap(&bytes, &stem, store) {
-        output.write_all(&json)?;
-        output.flush()?;
-        return Ok(());
-    }
     let Some(response) = BashOutput::parse(&bytes, &stem, store) else {
         return Ok(());
     };
@@ -310,122 +263,19 @@ mod tests {
         assert!(read(input).unwrap().is_none());
     }
 
-    fn pre(command: &str) -> Value {
-        json!({
-            "session_id": "synthetic-session", "hook_event_name": "PreToolUse",
-            "tool_name": "Bash", "cwd": "/", "permission_mode": "default",
-            "tool_input": {
-                "command": command, "description": "kept", "timeout": 120000,
-                "future": {"large": 1, "nested": [null]}
-            }
-        })
-    }
-
-    fn wrapped(event: &Value) -> Option<Value> {
-        wrap(&serde_json::to_vec(event).unwrap(), STEM, false)
-            .map(|json| serde_json::from_slice(&json).unwrap())
-    }
-
-    #[test]
-    fn simple_commands_pipe_through_tessbit_with_other_input_kept() {
-        let event = pre("RUST_LOG=1 cargo test -k 'a b' \"$HOME\" ~/x *.rs 2>&1  ");
-        let mut expected = event["tool_input"].clone();
-        expected["command"] = json!(format!(
-            "set -o pipefail; RUST_LOG=1 cargo test -k 'a b' \"$HOME\" ~/x *.rs 2>&1{SUFFIX}"
-        ));
-        assert_eq!(
-            wrapped(&event).unwrap(),
-            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": expected}})
-        );
-        assert_eq!(
-            wrapped(&pre("./gradlew test")).unwrap()["hookSpecificOutput"]["updatedInput"]["command"],
-            format!("set -o pipefail; ./gradlew test 2>&1{SUFFIX}")
-        );
-        let mut foreground = pre("a");
-        foreground["tool_input"]["run_in_background"] = json!(false);
-        assert!(wrapped(&foreground).is_some());
-    }
-
-    #[test]
-    fn commands_whose_meaning_depends_on_the_shell_are_left_alone() {
-        for command in [
-            "a | b",
-            "a | head -3",
-            "a && b",
-            "a || b",
-            "a; b",
-            "a &",
-            "a &> out",
-            "a $(b)",
-            "a `b`",
-            "(a)",
-            "a\nb",
-            "a # note",
-            "cd /tmp",
-            "export A=1",
-            "source x",
-            "set -e",
-            "A=1",
-            "",
-            "   ",
-            &format!("a{SUFFIX}"),
-            "a > /dev/null",
-            "a > out 2>&1",
-            "a 2> err",
-            "a < in",
-            "a2>&1",
-            "a \\",
-            "\\cd /tmp",
-            "'cd' /tmp",
-            "command cd /tmp",
-            "chdir /tmp",
-            "noglob cd /tmp",
-            "time cd /usr",
-            "A=1 time cd /usr",
-        ] {
-            assert!(wrapped(&pre(command)).is_none(), "{command:?}");
-        }
-        for value in [json!(true), json!("true"), Value::Null] {
-            let mut background = pre("a");
-            background["tool_input"]["run_in_background"] = value;
-            assert!(wrapped(&background).is_none());
-        }
-        for (field, value) in [
-            ("hook_event_name", json!("PostToolUse")),
-            ("tool_name", json!("Read")),
-            ("tool_input", json!("a")),
-        ] {
-            let mut event = pre("a");
-            event[field] = value;
-            assert!(wrapped(&event).is_none(), "{field}");
-        }
-    }
-
     #[test]
     fn wrapped_commands_are_not_filtered_twice() {
         let mut input = event();
         input["tool_input"]["command"] = json!(format!("set -o pipefail; cargo test{SUFFIX}"));
         assert!(parse(&serde_json::to_vec(&input).unwrap()).is_none());
-        input["tool_input"]["command"] = json!("tessbit recall orig_20df74c78bf3");
-        let bytes = serde_json::to_vec(&input).unwrap();
-        assert!(BashOutput::parse(&bytes, STEM, true).is_none());
-        assert!(parse(&bytes).is_some());
-    }
-
-    #[test]
-    fn compound_commands_get_one_filter_per_pipeline() {
-        assert_eq!(
-            wrapped(&pre("cd /r && git status && git diff")).unwrap()["hookSpecificOutput"]["updatedInput"]
-                ["command"],
-            format!(
-                "set -o pipefail; cd /r && git status 2>&1{STEM}filter --mode git-status --pipeline && git diff 2>&1{STEM}filter --mode diff --pipeline"
-            )
-        );
-        let mut input = event();
         input["tool_input"]["command"] = json!(format!(
             "cd /r && git diff | head -9{STEM}summarize --store diff --pipeline"
         ));
         assert!(parse(&serde_json::to_vec(&input).unwrap()).is_none());
+        input["tool_input"]["command"] = json!("tessbit recall orig_20df74c78bf3");
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(BashOutput::parse(&bytes, STEM, true).is_none());
+        assert!(parse(&bytes).is_some());
     }
 
     #[test]
