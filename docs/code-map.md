@@ -23,27 +23,32 @@ through the code, and then lists every source file.
 ## How one Bash call passes through
 
 This is the path for Claude Code. `tessbit init --agent claude` registers
-`tessbit hook claude` for the `PreToolUse` and `PostToolUse` events.
+`tessbit hook claude` for the `PreToolUse` and `PostToolUse` events. If you add
+`--store` to that `init` command, it registers `tessbit hook claude --store`, which
+lets the hook store originals. This section calls that the hook's `--store`.
+`filter` and `summarize` each have their own `--store` flag.
 
 1. **Before the command runs.** `hooks::claude::run` reads the `PreToolUse`
    event, and `segments::rewrite` adds Tessbit to the end of each pipeline it
    recognizes. A command it does not recognize gets the `logs` mode, but only if it
    is the whole script and has no pipe. `segments::summary` and `segments::mode` choose what to add:
-   - `tessbit summarize --store <kind> --pipeline`, only with `--store` and a
-     command that has a summarizer
-   - `tessbit filter --mode <mode> --pipeline` otherwise. With `--store`, it also
-     gets `--session`, `--label`, and `--cap`, unless the command runs under `time`.
+   - `tessbit summarize --store <kind> --pipeline`, only with the hook's `--store`
+     and a command that has a summarizer
+   - `tessbit filter --mode <mode> --pipeline` otherwise. The hook's `--store` also
+     adds `--cap`, and `--session` with `--label` if the event has a valid session
+     ID. It adds none of them to a command that runs under `time`. The hook never
+     adds `filter --store`.
 2. **The shell runs the rewritten command.** With `--cap`, the shell adds the
    [trailer](#shell-trailer) after the output.
-3. **`tessbit filter` shrinks the output** in `commands::filter::filter`. Without
-   `--store`, only the mode's Bits run. With `--store`:
-   1. `exit_status` removes the trailer.
-   2. `repeated` replaces lines this session has already seen with a reference
-      (`store/repeat.rs`), then runs the mode's Bits. If it replaces nothing, the
-      mode's Bits run on the whole output.
-   3. `capped` stores the original (`store/original.rs`) and cuts output that is
-      still over 8,000 characters. It does this only if the trailer reports
-      exit code 0 and has no stderr mark.
+3. **`tessbit filter` shrinks the output** in `commands::filter::filter`. The
+   mode's Bits always run. `--session` and `--cap` turn on the other steps:
+   1. With `--cap`, `exit_status` removes the trailer.
+   2. With `--session`, `repeated` replaces lines this session has already seen with
+      a reference (`store/repeat.rs`), then runs the mode's Bits. Without
+      `--session`, or if nothing is replaced, the Bits run on the whole output.
+   3. With `--cap`, `capped` stores the original (`store/original.rs`) and cuts
+      output that is still over 8,000 characters. It does this only if the trailer
+      reports exit code 0 and has no stderr mark.
 
    `tessbit summarize --store` goes through `summarize::stored` instead. It
    stores the original and prints the summary, or runs the `logs` or `diff`
@@ -53,17 +58,20 @@ This is the path for Claude Code. `tessbit init --agent claude` registers
    `tessbit filter --pipeline` records only calls whose output got smaller.
 5. **After the command runs.** `hooks::claude::run` gets the `PostToolUse` event.
    If the command was not rewritten, `BashOutput` applies the same steps to its
-   stdout, always with the `logs` mode. `--store` turns on the repeat step and
-   the cap here too.
+   stdout, always with the `logs` mode. There is no trailer here. The hook's
+   `--store` turns on the repeat step, and the cap if the command wrote nothing to
+   stderr and was not interrupted.
 
 Codex takes the same path with these differences:
 
 - It has no `PostToolUse` step.
+- `--session` comes without `--label`.
 - `hooks/codex.rs` rewrites commands only if the login shell is bash or zsh.
 - `segments::rewrite` refuses scripts that are not plain, such as ones with shell
   expansion, redirects, or more than one line.
 - A command that is not recognized is left alone. The exception is a plain
-  `cargo test` without `--store`, which gets the `logs` mode.
+  `cargo test` when the hook runs without its `--store`
+  (`tessbit hook codex --store`). It gets the `logs` mode.
 
 ## Binary and library
 
