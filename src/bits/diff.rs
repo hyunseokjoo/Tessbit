@@ -372,6 +372,7 @@ fn hunk(
     let mut added = Vec::new();
     let mut changed = false;
     let start = out.len();
+    let (first, omitted_before) = (*at, *omitted);
     while remaining != [0, 0] && *at < lines.len() {
         let line = lines[*at];
         if !line.ends_with('\n') {
@@ -422,10 +423,24 @@ fn hunk(
     flush_context(&mut context, out, omitted, false);
     flush_added(&mut added, out, omitted);
     let cut = remaining != [0, 0];
-    if cut && fold != Fold::Nothing {
-        out.push_str(CUT);
+    if fold != Fold::Nothing && (cut || runs_on(&lines[*at..])) {
+        out.truncate(start);
+        *omitted = omitted_before;
+        lines[first..*at].iter().for_each(|line| out.push_str(line));
+        if cut {
+            out.push_str(CUT);
+        }
     }
     (changed || cut).then_some(cut)
+}
+
+fn runs_on(rest: &[&str]) -> bool {
+    let next_file =
+        matches!(rest, [old, new, ..] if old.starts_with("--- ") && new.starts_with("+++ "));
+    !next_file
+        && rest
+            .first()
+            .is_some_and(|line| line.starts_with([' ', '-', '+']))
 }
 
 fn flush_added(lines: &mut Vec<&str>, out: &mut String, omitted: &mut usize) {

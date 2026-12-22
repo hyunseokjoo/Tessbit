@@ -358,7 +358,6 @@ fn diff_rows_outside_sections_stay_while_sections_shrink() {
         (stat, "", ""),
         ("", "", "done\n"),
         ("", "", "done"),
-        ("", "", "+extra\n"),
         (status, "commit 9ac712a\n\n    message\n\n", "done\n"),
         (tail, "", ""),
     ] {
@@ -494,6 +493,111 @@ fn diff_random_mixtures_restore_every_byte() {
         }
     }
     assert!(shrunk > 200, "{shrunk}");
+}
+
+#[test]
+fn summary_never_hides_other_output_after_a_cut_hunk() {
+    let numbered = |from: usize, to: usize| -> String {
+        (from..=to)
+            .map(|n| format!("     let value_{n} = compute({n});\n"))
+            .collect()
+    };
+    let stat = " c.txt    | 1 +\n src/a.rs | 6 +++---\n src/b.rs | 6 +++---\n 3 files changed, 7 insertions(+), 6 deletions(-)\n";
+    let before_change = git_file("src/a.rs", &format!("@@ -7,9 +7,9 @@\n{}", numbered(7, 9)));
+    let after_change = git_file(
+        "src/a.rs",
+        &format!("@@ -7,9 +7,9 @@\n{}-old\n+new\n", numbered(7, 9)),
+    );
+    let two_left = format!("{after_change}{}", numbered(11, 13));
+    for (cut, other) in [
+        (&before_change, stat.to_owned()),
+        (&before_change, format!("{stat}- item\n")),
+        (&before_change, format!("{stat}+ item\n")),
+        (&after_change, stat.to_owned()),
+        (&two_left, stat.to_owned()),
+        (&two_left, format!("{stat}- item\ndone\n")),
+    ] {
+        let output = summary(&format!("{cut}{other}"));
+        assert!(output.contains(&other), "{output}");
+        assert!(
+            output.starts_with("src/a.rs\n@@ -7,9 +7,9 @@\n"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_a_whole_hunk_when_the_next_row_could_belong_to_it() {
+    let hunk = "@@ -1,3 +1,3 @@\n lead\n-old\n+new\n tail\n";
+    let section = git_file("src/a.rs", hunk);
+    for other in [" src/a.rs | 2 +-\n", "- item\n", "+extra\n"] {
+        assert_eq!(
+            summary(&format!("{section}{section}{other}")),
+            format!("{}src/a.rs\n{hunk}{other}", summary(&section))
+        );
+    }
+}
+
+#[test]
+fn summary_random_mixtures_keep_every_row_outside_sections() {
+    let mut shrunk = 0;
+    for case in 0..2000u64 {
+        let mut random = random_from(case);
+        let (mut input, mut outside) = (String::new(), Vec::new());
+        for part in 0..1 + random(4) {
+            let long = random(2) == 0;
+            let (lead, tail) = if long { (30, 30) } else { (3, 3) };
+            let (old, new) = (1 + random(2), 1 + random(12));
+            let mut rows: Vec<String> = (0..lead).map(|n| format!(" lead {n}\n")).collect();
+            rows.extend((0..old).map(|n| format!("-old {n}\n")));
+            rows.extend((0..new).map(|n| format!("+new {n}\n")));
+            rows.extend((0..tail).map(|n| format!(" tail {n}\n")));
+            let cut = random(2) == 0;
+            if cut {
+                let earliest = if long { 0 } else { lead + old + new };
+                let latest = if long {
+                    lead + old + new
+                } else {
+                    rows.len() - 1
+                };
+                rows.truncate(earliest + random(latest - earliest + 1));
+            }
+            let context = lead + tail;
+            let body = format!(
+                "@@ -1,{} +1,{} @@\n{}",
+                context + old,
+                context + new,
+                rows.concat()
+            );
+            input.push_str(&git_file("src/a.rs", &body));
+            let count = if cut && !long {
+                4 + random(9)
+            } else {
+                1 + random(12)
+            };
+            for row in 0..count {
+                let sign = match random(12) {
+                    0 if row > 3 => "-",
+                    1 if row > 3 => "+",
+                    2 if row > 3 => "",
+                    _ => " ",
+                };
+                let line = format!("{sign}outside {part} {row}\n");
+                input.push_str(&line);
+                outside.push(line);
+            }
+        }
+        let Some((output, _)) = tessbit::diff_summary(&input) else {
+            continue;
+        };
+        shrunk += 1;
+        let kept: Vec<_> = output
+            .split_inclusive('\n')
+            .filter(|line| line.contains("outside "))
+            .collect();
+        assert_eq!(kept, outside, "case {case}\n{input}\n{output}");
+    }
+    assert!(shrunk > 1000, "{shrunk}");
 }
 
 #[test]

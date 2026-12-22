@@ -95,3 +95,19 @@ fn merges_stats_empty_commits_and_decorations_pass_through() {
         assert_eq!(original, None);
     }
 }
+
+#[test]
+fn a_patch_cut_by_head_never_hides_the_output_that_follows_it() {
+    let context: String = (7..=9)
+        .map(|n| format!("     let value_{n} = compute({n});\n"))
+        .collect();
+    let patch = file("src/a.rs", &format!("@@ -7,9 +7,9 @@\n{context}"));
+    let stat = " c.txt    | 1 +\n src/a.rs | 6 +++---\n src/b.rs | 6 +++---\n 3 files changed, 7 insertions(+), 6 deletions(-)\n";
+    let input = format!("{HEADER}{patch}{stat}");
+    let (out, original) = run(&input);
+    assert_eq!(original.as_deref(), Some(input.as_str()));
+    assert!(
+        out.contains(&format!("{context}{stat}… input ends inside this hunk\n")),
+        "{out}"
+    );
+}

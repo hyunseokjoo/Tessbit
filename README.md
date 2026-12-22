@@ -224,10 +224,25 @@ continue to use scope IDs.
 `diff` and `matches` shrink the parts they recognize and keep every other line as is.
 
 - `filter --mode diff` and `summarize diff` handle each file section by itself. Lines before, between and after the sections stay, such as `git status` output, a diffstat or the start of a section that `tail` cut off.
-- When the input ends inside a hunk, the last section is still shortened. `summarize diff` keeps all of its added and removed lines and adds `… input ends inside this hunk`. `filter` adds nothing, because every line is still there and the hunk header has the full line counts.
+- When the input ends inside a hunk, at the end of a line, the last section is still shortened. `summarize diff` keeps every line of that hunk and adds `… input ends inside this hunk`. `filter` adds nothing, because the hunk header has the full line counts. When the input ends in the middle of a line, as `head -c` can leave it, a section whose last hunk is cut stays unchanged.
+- `summarize diff` also keeps every line of a hunk when the line after it starts with a space, `-` or `+`, because the hunk may have been cut and the lines may come from another command.
 - `filter --mode matches` groups each block of search results by file. A file with a match such as `12:34:56` in its text keeps its original lines, because the line number is unclear.
-- `filter` keeps the whole input when a line it would keep could be read as its own notation. Examples are a line that looks like a file path or a `3-5:` range next to grouped matches.
+- `filter` keeps the whole input when a line it would keep could be read as the notation below. Examples are a line that looks like a file path or a `3-5:` range next to grouped matches.
 - A diff made with `--no-prefix` and any output with ANSI colors stay unchanged.
+
+To restore the output of `filter --mode diff`, put back the `diff --git a/<path> b/<path>` line. It is left out of each file section that was shortened, and nothing else is. The line goes above the section's `new file mode`, `deleted file mode` or `index` line, or above `---` if there is none. The path is the one in `--- a/<path>` or `+++ b/<path>`. A section that still has its own `diff --git` line needs nothing.
+
+To restore the output of `filter --mode matches`, first expand the `… N lines:` lines, then read from top to bottom:
+
+| Output | Original |
+| --- | --- |
+| `… 3 lines: <text>{4..6}<text>` | 3 lines with 4, 5 and 6 in place of `{4..6}`. Every range in the line moves by one per line, and `{6..4}` counts down. Numbers with leading zeros keep their width |
+| A line right above a line that starts with `<number>:`, `<number>-` or `:` | A path. It applies until the next line that is neither one of the forms below nor `--` |
+| `12:<text>` | `<path>:12:<text>`, a match |
+| `12-<text>` | `<path>-12-<text>`, a context line |
+| `:<text>` | `<path>:<text>`, a match without a line number |
+| `12-14:` or `12-14-` alone on a line | The next 3 lines are the texts of lines 12, 13 and 14, each without its number. The last character is the separator, as in the two forms above |
+| Any other line | The same line |
 
 ### JSON summaries
 
