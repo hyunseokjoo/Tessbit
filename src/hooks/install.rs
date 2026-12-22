@@ -218,19 +218,35 @@ pub fn register(agent: Agent, home: &Path, exe: &Path, store: bool) -> Result<Re
             )?;
         }
     }
-    if !changed {
-        return Ok(Registered::Already(path));
-    }
-    let bytes = serialize(&root, sections)?;
-    write_atomically(&path, &bytes)?;
-    recorded.retain(|entry| !stale(entry));
-    for entry in added {
-        if !recorded.contains(&entry) {
-            recorded.push(entry);
+    if changed {
+        let bytes = serialize(&root, sections)?;
+        let mut claimed = recorded.clone();
+        for entry in added {
+            if !claimed.contains(&entry) {
+                claimed.push(entry);
+            }
         }
+        write_atomically(&record, &serde_json::to_vec(&claimed)?)?;
+        if let Err(err) = write_atomically(&path, &bytes) {
+            let _ = if recorded.is_empty() {
+                fs::remove_file(&record).map_err(Into::into)
+            } else {
+                write_atomically(&record, &serde_json::to_vec(&recorded)?)
+            };
+            return Err(err);
+        }
+        recorded = claimed;
     }
-    write_atomically(&record, &serde_json::to_vec(&recorded)?)?;
-    Ok(Registered::Added(path))
+    let before = recorded.len();
+    recorded.retain(|entry| !stale(entry));
+    if recorded.len() < before {
+        write_atomically(&record, &serde_json::to_vec(&recorded)?)?;
+    }
+    Ok(if changed {
+        Registered::Added(path)
+    } else {
+        Registered::Already(path)
+    })
 }
 
 pub struct Detached {
