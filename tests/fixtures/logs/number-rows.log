@@ -1,0 +1,21 @@
+loading dataset
+epoch 1 step 100 loss 2.4031 lr 0.001
+epoch 1 step 200 loss 1.9870 lr 0.001
+epoch 1 step 300 loss 1.6402 lr 0.001
+epoch 2 step 100 loss 1.6402 lr 0.0005
+epoch 2 step 100 loss 1.6402 lr 0.0005
+epoch 2 step 200 loss 1.20 lr 0.0005
+saving checkpoint
+shard 7 of 12 uploaded
+shard 8 of 12 uploaded
+shard 9 of 12 uploaded
+shard 10 of 12 uploaded
+shard 11 of 12 uploaded
+frame 007 rendered in 31 ms
+frame 008 rendered in 29 ms
+frame 009 rendered in 30 ms
+frame 010 rendered in 31 ms
+retrying
+retrying the upload
+retrying the upload
+done

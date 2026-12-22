@@ -20,7 +20,7 @@ impl Toggle {
 
     pub fn for_mode(mode: Mode) -> Option<Self> {
         match mode {
-            Mode::Logs => Some(Self::CompressionLogs),
+            Mode::Logs | Mode::Text => Some(Self::CompressionLogs),
             Mode::Json => Some(Self::CompressionJson),
             _ => None,
         }
@@ -80,6 +80,7 @@ mod tests {
         let policy = BitPolicy::default();
         for (mode, name) in [
             (Mode::Logs, "compression.logs"),
+            (Mode::Text, "compression.logs"),
             (Mode::Json, "compression.json"),
         ] {
             let bit = Toggle::for_mode(mode).unwrap();

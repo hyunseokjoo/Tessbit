@@ -22,6 +22,8 @@ mod large_logs;
 mod ls_long;
 #[path = "bits/matches.rs"]
 mod matches;
+#[path = "bits/number_rows.rs"]
+mod number_rows;
 #[path = "bits/paths.rs"]
 mod paths;
 #[path = "bits/read_blocks.rs"]

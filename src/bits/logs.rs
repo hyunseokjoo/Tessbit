@@ -2,26 +2,63 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 
 mod large;
+mod rows;
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LogBit;
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct TextBit;
+
 impl super::Bit for LogBit {
     fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()> {
-        match std::str::from_utf8(input) {
-            Ok(text) => {
-                let mut runs = Vec::new();
-                write_runs(text, &mut runs)?;
-                write_refs(&String::from_utf8(runs).map_err(io::Error::other)?, output)?;
-            }
-            Err(_) => output.write_all(input)?,
-        }
-        Ok(())
+        let Ok(text) = std::str::from_utf8(input) else {
+            return output.write_all(input);
+        };
+        let plain = fold_repeats(text)?;
+        let rows = match rows::fold(text)? {
+            Some(rows) => refs(&rows)?,
+            None => return output.write_all(&plain),
+        };
+        output.write_all(if rows.len() < plain.len() {
+            &rows
+        } else {
+            &plain
+        })
     }
 
     fn filter_large(&self, input: &mut dyn io::Read, mut output: &mut dyn Write) -> io::Result<()> {
         large::filter(input, &mut output)?;
         Ok(())
     }
+}
+
+impl super::Bit for TextBit {
+    fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+        match std::str::from_utf8(input) {
+            Ok(text) => output.write_all(&fold_repeats(text)?),
+            Err(_) => output.write_all(input),
+        }
+    }
+
+    fn filter_large(&self, input: &mut dyn io::Read, output: &mut dyn Write) -> io::Result<()> {
+        LogBit.filter_large(input, output)
+    }
+}
+
+fn fold_repeats(text: &str) -> io::Result<Vec<u8>> {
+    let mut runs = Vec::new();
+    write_runs(text, &mut runs)?;
+    refs(&runs)
+}
+
+fn refs(runs: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    write_refs(
+        std::str::from_utf8(runs).map_err(io::Error::other)?,
+        &mut out,
+    )?;
+    Ok(out)
 }
 
 fn split_line(line: &str) -> (&str, &str) {
@@ -183,7 +220,7 @@ mod tests {
 
     fn logs(text: &str) -> String {
         let mut out = vec![];
-        LogBit.filter(text.as_bytes(), &mut out).unwrap();
+        TextBit.filter(text.as_bytes(), &mut out).unwrap();
         String::from_utf8(out).unwrap()
     }
 
