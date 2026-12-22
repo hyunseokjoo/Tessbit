@@ -92,6 +92,17 @@ fn file(
     fold: bool,
     omitted: &mut usize,
 ) -> Option<()> {
+    header(lines, at, out, fold, omitted)?;
+    hunks(lines, at, out, fold, omitted)
+}
+
+fn header(
+    lines: &[&str],
+    at: &mut usize,
+    out: &mut String,
+    fold: bool,
+    omitted: &mut usize,
+) -> Option<()> {
     let git = lines[*at].starts_with("diff --git ");
     let header = if git {
         let header = lines[*at];
@@ -179,7 +190,17 @@ fn file(
         out.push_str(new_line);
     }
     *at += 2;
-    let mut hunks = 0;
+    Some(())
+}
+
+fn hunks(
+    lines: &[&str],
+    at: &mut usize,
+    out: &mut String,
+    fold: bool,
+    omitted: &mut usize,
+) -> Option<()> {
+    let mut count = 0;
     let mut ends = [0; 2];
     let mut closed = [false; 2];
     while lines.get(*at).is_some_and(|line| line.starts_with("@@ ")) {
@@ -201,9 +222,9 @@ fn file(
         out.push_str(header);
         *at += 1;
         hunk(lines, at, counts, &mut closed, out, fold, omitted)?;
-        hunks += 1;
+        count += 1;
     }
-    (hunks > 0).then_some(())
+    (count > 0).then_some(())
 }
 
 fn path<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {

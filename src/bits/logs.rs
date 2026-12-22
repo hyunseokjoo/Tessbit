@@ -70,11 +70,15 @@ pub(super) fn write_runs(text: &str, out: &mut impl Write) -> io::Result<usize> 
 }
 
 const MARK: &str = " lines repeat from: ";
+const MIN_FOLD_LINES: usize = 6;
+const MIN_FOLD_CHARS: usize = 120;
+const MIN_QUOTE_CHARS: usize = 8;
+const MAX_QUOTE_CHARS: usize = 60;
 
 fn quote(line: &str) -> &str {
     let body = line.trim();
     body.char_indices()
-        .nth(60)
+        .nth(MAX_QUOTE_CHARS)
         .map_or(body, |(end, _)| &body[..end])
 }
 
@@ -138,7 +142,7 @@ fn write_refs(text: &str, out: &mut dyn Write) -> io::Result<()> {
     while i < lines.len() {
         let quote = quote(lines[i]);
         let len = match shown.get(quote) {
-            Some(&(earlier, 1)) if quote.chars().count() >= 8 => (0..)
+            Some(&(earlier, 1)) if quote.chars().count() >= MIN_QUOTE_CHARS => (0..)
                 .take_while(|&k| {
                     earlier + k < i
                         && i + k < lines.len()
@@ -151,13 +155,13 @@ fn write_refs(text: &str, out: &mut dyn Write) -> io::Result<()> {
             _ => 0,
         };
         let segment = &lines[i..i + len];
-        if len >= 6
+        if len >= MIN_FOLD_LINES
             && segment
                 .iter()
                 .flat_map(|line| line.chars())
                 .filter(|c| !c.is_whitespace())
                 .count()
-                >= 120
+                >= MIN_FOLD_CHARS
         {
             let ending = split_line(segment[len - 1]).1;
             write!(out, "… {len}{MARK}{quote}{ending}")?;
