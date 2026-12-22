@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     process::{ChildStdout, Command, ExitStatus, Stdio},
 };
-use tessbit::{Filtered, Mode, Result, Workspace};
+use tessbit::{Filtered, MAX_INPUT, Mode, REFERENCE_PLACEHOLDER, Result, Workspace, restore_hint};
 
 pub fn run(
     program: &OsStr,
@@ -24,20 +24,21 @@ pub fn run(
         output,
         |mode, input, mut output| {
             let mut bytes = Vec::new();
-            let mut input = input.take(LIMIT + 1);
+            let mut input = input.take(MAX_INPUT + 1);
             input.read_to_end(&mut bytes)?;
             let input = input.into_inner();
-            if bytes.len() as u64 > LIMIT {
+            if bytes.len() as u64 > MAX_INPUT {
                 return tessbit::filter(mode, io::Cursor::new(bytes).chain(input), output);
             }
             let mut filtered_bytes = Vec::new();
             let filtered = tessbit::filter(mode, &bytes[..], &mut filtered_bytes)?;
-            let gain = tessbit::count_tokens(&notice_line(PLACEHOLDER)).is_ok_and(|cost| {
-                filtered
-                    .tokens
-                    .as_ref()
-                    .is_ok_and(|t| t.input_tokens > t.output_tokens + cost)
-            });
+            let gain =
+                tessbit::count_tokens(&restore_hint(REFERENCE_PLACEHOLDER)).is_ok_and(|cost| {
+                    filtered
+                        .tokens
+                        .as_ref()
+                        .is_ok_and(|t| t.input_tokens > t.output_tokens + cost)
+                });
             if !gain {
                 output.write_all(&filtered_bytes)?;
                 return Ok(filtered);
@@ -47,7 +48,7 @@ pub fn run(
                 return tessbit::filter(Mode::Pass, &bytes[..], output);
             };
             output.write_all(&filtered_bytes)?;
-            notice = Some(notice_line(&reference));
+            notice = Some(restore_hint(&reference));
             Ok(filtered)
         },
     )?;
@@ -55,13 +56,6 @@ pub fn run(
         eprint!("{line}");
     }
     Ok(code)
-}
-
-const LIMIT: u64 = 8 * 1024 * 1024;
-const PLACEHOLDER: &str = "orig_000000000000";
-
-fn notice_line(reference: &str) -> String {
-    format!("tessbit: original stored; restore with: tessbit recall {reference}\n")
 }
 
 fn run_with_filter<W: Write>(

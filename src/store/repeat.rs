@@ -1,4 +1,4 @@
-use super::Workspace;
+use super::{Workspace, original::REFERENCE_PLACEHOLDER};
 use crate::Result;
 use sha2::{Digest, Sha256};
 use sqlx_core::{
@@ -13,7 +13,7 @@ const RECENT: i64 = 20;
 const KEEP_OUTPUTS: i64 = 1024;
 const MAX_SHOWN: usize = 30_000;
 const SEEDS: usize = 8;
-const MAX_LABEL: usize = 120;
+pub const MAX_LABEL: usize = 120;
 
 type Earlier = (Option<String>, Vec<u8>, Vec<u64>);
 
@@ -70,7 +70,7 @@ impl Workspace {
                 .iter()
                 .any(|l| l.starts_with(REPEAT_MARKER.as_bytes()))
             && {
-                let candidate = render(&lines, &spans, &earlier, "orig_000000000000");
+                let candidate = render(&lines, &spans, &earlier, REFERENCE_PLACEHOLDER);
                 candidate.len() < output.len() && accept(&candidate)
             };
         let replaced = match replaced {

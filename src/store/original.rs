@@ -4,9 +4,14 @@ use sha2::{Digest, Sha256};
 use sqlx_core::{connection::Connection, query::query, query_scalar::query_scalar};
 use sqlx_sqlite::SqliteConnection;
 
+pub const REFERENCE_PLACEHOLDER: &str = "orig_000000000000";
 pub(super) const SHORT_REFERENCE: usize = 17;
 const KEEP_ORIGINALS: i64 = 256;
 const KEEP_COMPRESSED_BYTES: i64 = 64 * 1024 * 1024;
+
+pub fn restore_hint(reference: &str) -> String {
+    format!("tessbit: original stored; restore with: tessbit recall {reference}\n")
+}
 
 impl Workspace {
     pub async fn store_original(&self, original: &[u8]) -> Result<String> {

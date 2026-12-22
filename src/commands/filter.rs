@@ -6,9 +6,7 @@ use crate::{
 };
 use futures_executor::block_on;
 use std::io::{self, Read, Write};
-use tessbit::{Mode, Result};
-
-const LIMIT: u64 = 8 * 1024 * 1024;
+use tessbit::{MAX_INPUT, Mode, Result, restore_hint};
 
 pub fn relay(out: &mut impl Write) -> Result<()> {
     if io::copy(&mut nested_stage_input(), out)? > 0 {
@@ -40,7 +38,7 @@ pub fn filter(
             Ok(reference) => {
                 let filtered = super::filter(mode, &input[..], &mut *out)?;
                 out.flush()?;
-                eprintln!("tessbit: original stored; restore with: tessbit recall {reference}");
+                eprint!("{}", restore_hint(&reference));
                 (mode.name(), filtered)
             }
             Err(_) => {
@@ -52,8 +50,8 @@ pub fn filter(
         }
     } else if cap || session.is_some() {
         let mut bytes = Vec::new();
-        input.by_ref().take(LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > LIMIT {
+        input.by_ref().take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_INPUT {
             let input = io::Cursor::new(bytes).chain(input);
             if cap {
                 let mut input = Trailed::new(input);

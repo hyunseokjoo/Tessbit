@@ -8,7 +8,10 @@ mod recall;
 mod repeat;
 mod sessions;
 mod usage;
+
 use crate::Result;
+pub use original::{REFERENCE_PLACEHOLDER, restore_hint};
+pub use repeat::MAX_LABEL;
 use sha2::{Digest, Sha256};
 use sqlx_core::{
     connection::{ConnectOptions, Connection},

@@ -15,9 +15,7 @@ use std::{
     ffi::OsStr,
     io::{self, Read, Write},
 };
-use tessbit::{FilterEngine, Filtered, Mode};
-
-const LIMIT: u64 = 8 * 1024 * 1024;
+use tessbit::{FilterEngine, Filtered, MAX_INPUT, Mode, REFERENCE_PLACEHOLDER};
 
 #[derive(Debug, PartialEq)]
 pub enum Kind {
@@ -163,8 +161,8 @@ pub fn run(
     mut output: impl Write,
 ) -> io::Result<()> {
     let mut bytes = Vec::new();
-    input.by_ref().take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
+    input.by_ref().take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INPUT {
         output.write_all(&bytes)?;
         io::copy(&mut input, &mut output)?;
         return Ok(());
@@ -178,8 +176,6 @@ pub fn run(
     output.write_all(&bytes)
 }
 
-const PLACEHOLDER: &str = "tessbit recall orig_000000000000";
-
 pub fn stored(
     kind: Kind,
     input: &mut dyn Read,
@@ -190,14 +186,18 @@ pub fn stored(
     let name = format!("summary-{}", kind.name());
     let mode = kind.fallback();
     let mut bytes = Vec::new();
-    input.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 <= LIMIT
-        && let Some(mut summary) = candidate(kind, &bytes, PLACEHOLDER)
+    input.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 <= MAX_INPUT
+        && let Some(mut summary) = candidate(
+            kind,
+            &bytes,
+            &format!("tessbit recall {REFERENCE_PLACEHOLDER}"),
+        )
         && let Some(reference) = save(&bytes)
-        && reference.len() + 15 == PLACEHOLDER.len()
-        && let Some(at) = summary.rfind(PLACEHOLDER)
+        && reference.len() == REFERENCE_PLACEHOLDER.len()
+        && let Some(at) = summary.rfind(REFERENCE_PLACEHOLDER)
     {
-        summary.replace_range(at + 15..at + PLACEHOLDER.len(), &reference);
+        summary.replace_range(at..at + REFERENCE_PLACEHOLDER.len(), &reference);
         let filtered = FilterEngine::replace(&bytes, summary.as_bytes(), output)?;
         return Ok((name, filtered));
     }

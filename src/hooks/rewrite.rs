@@ -3,6 +3,7 @@ use super::route::{Route, route};
 use super::shared::quote;
 use super::shell::{Stage, parse, program};
 use crate::trailer::{RELAY, STATUS};
+use tessbit::MAX_LABEL;
 
 const SHELL_STATE: &[&str] = &[
     ".", "emulate", "eval", "set", "setopt", "shopt", "source", "unsetopt",
@@ -11,8 +12,6 @@ const SHELL_STATE: &[&str] = &[
 const PIPEFAIL: &str = "set -o pipefail; ";
 
 const MAX_COMMAND: usize = 10_000;
-
-const LABEL: usize = 120;
 
 pub(crate) fn stem(exe: &std::path::Path) -> Option<String> {
     Some(format!(" | {} ", super::shared::shell_path(exe)?))
@@ -123,7 +122,7 @@ fn session_flags(agent: Agent, id: &str, pipeline: &str) -> String {
     let session = format!(" --session {}:{id}", agent.name());
     match agent {
         Agent::Claude => {
-            let mut end = pipeline.len().min(LABEL);
+            let mut end = pipeline.len().min(MAX_LABEL);
             while !pipeline.is_char_boundary(end) {
                 end -= 1;
             }

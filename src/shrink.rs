@@ -2,7 +2,7 @@ use crate::pipeline::warn;
 use futures_executor::block_on;
 use std::io::{self, Read, Write};
 use tessbit::{
-    FilterEngine, Filtered, Mode, Result, Workspace,
+    FilterEngine, Filtered, Mode, REFERENCE_PLACEHOLDER, Result, Workspace,
     bit_policy::{BitPolicy, Toggle},
 };
 
@@ -10,7 +10,6 @@ const REPEAT: &str = "repeat";
 const CAP: &str = "cap";
 const MAX_CHARS: usize = 8_000;
 const KEEP_CHARS: usize = 3_800;
-const PLACEHOLDER: &str = "orig_000000000000";
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
 
 pub fn shrink(
@@ -81,7 +80,7 @@ fn capped(
     let Ok(text) = std::str::from_utf8(shown) else {
         return Ok(None);
     };
-    if text.chars().count() <= MAX_CHARS || cut(text, PLACEHOLDER).len() >= shown.len() {
+    if text.chars().count() <= MAX_CHARS || cut(text, REFERENCE_PLACEHOLDER).len() >= shown.len() {
         return Ok(None);
     }
     let Ok(reference) = block_on(ws.store_original(original)) else {
@@ -216,7 +215,7 @@ mod tests {
             "test b ... fAiLeD\n",
         ];
         let text = format!("{}{}{}", filler("a"), errors.concat(), filler("b"));
-        let cut = cut(&text, PLACEHOLDER);
+        let cut = cut(&text, REFERENCE_PLACEHOLDER);
         assert!(cut.len() < text.len() / 2);
         for line in errors {
             assert!(cut.contains(line), "{line}");
