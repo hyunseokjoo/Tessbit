@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
+use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
@@ -110,12 +110,10 @@ fn cargo_test_is_rewritten_once_and_keeps_its_exit_code_and_one_record() {
     sandbox.tessbit(&["init"], b"");
     let bin = sandbox.0.join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(
-        bin.join("cargo"),
+    write_script(
+        &bin.join("cargo"),
         "#!/bin/sh\nfor i in 1 2 3 4 5; do echo '   Compiling demo v0.1.0'; done\necho 'test result: FAILED. 0 passed; 1 failed'\necho 'error: test failed' >&2\nexit 101\n",
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let ran = Command::new(&shell)
         .args(["-lc", command])
         .env_clear()

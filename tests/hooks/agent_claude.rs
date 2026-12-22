@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -23,12 +24,10 @@ impl Sandbox {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         let fake = root.join("bin/claude");
-        fs::write(
+        write_script(
             &fake,
-            format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
+        );
         Self(root)
     }
 
