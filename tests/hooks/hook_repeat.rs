@@ -366,8 +366,7 @@ fn output_larger_than_the_agent_shows_inline_is_neither_indexed_nor_referenced()
     let (original, range) = sandbox.run(Some("s1"), "sed -n '400,520p' F");
     assert_eq!(range, original);
     let (original, again) = sandbox.run(Some("s1"), "cat F");
-    assert!(markers(&again).is_empty());
-    assert_eq!(sandbox.recall(&again), original);
+    assert_eq!(again, original);
 }
 
 #[test]

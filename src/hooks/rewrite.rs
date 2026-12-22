@@ -1,8 +1,7 @@
 use super::Agent;
 use super::route::{Route, route};
 use super::shared::quote;
-use super::shell::{Stage, parse, program};
-use crate::trailer::{RELAY, STATUS};
+use super::shell::{parse, program};
 use tessbit::MAX_LABEL;
 
 const SHELL_STATE: &[&str] = &[
@@ -72,33 +71,33 @@ pub(crate) fn rewrite(
                 continue;
             };
             let (start, last) = (pipeline[0].start, pipeline.last()?);
-            let cap = store && matches!(route, Route::Filter(_)) && !timed(&pipeline[0]);
-            let (open, close) = if pipeline.len() > 1 {
-                (if cap { "{ " } else { "" }, String::new())
+            let merge = if pipeline.len() > 1 {
+                ""
             } else if pipefail_ok {
                 if !pipefail_set {
                     inserts.push((script.starts[index], PIPEFAIL.into()));
                     pipefail_set = true;
                 }
-                wrap_single_pipeline(last, stem, agent, cap)
+                match agent {
+                    Agent::Claude if !last.redirected => " 2>&1",
+                    _ => "",
+                }
             } else {
                 continue;
             };
-            let mut filter = match route {
+            let filter = match route {
                 Route::Summarize(kind) => {
-                    format!("{stem}summarize --store {} --pipeline", kind.name())
+                    format!("summarize --store {} --pipeline", kind.name())
                 }
-                Route::Filter(mode) => format!("{stem}filter --mode {} --pipeline", mode.name()),
+                Route::Filter(mode) => {
+                    let flags = session
+                        .filter(|_| store)
+                        .map(|id| session_flags(agent, id, &command[start..last.end]))
+                        .unwrap_or_default();
+                    format!("filter --mode {} --pipeline{flags}", mode.name())
+                }
             };
-            if cap {
-                if let Some(id) = session {
-                    filter.push_str(&session_flags(agent, id, &command[start..last.end]));
-                }
-                filter.push_str(" --cap");
-            }
-            let status = if cap { STATUS } else { "" };
-            inserts.push((start, open.into()));
-            inserts.push((last.end, format!("{close}{status}{filter}")));
+            inserts.push((last.end, format!("{merge}{stem}{filter}")));
         }
     }
     if inserts.is_empty() {
@@ -110,12 +109,6 @@ pub(crate) fn rewrite(
         false if session.is_some() => rewrite(command, stem, agent, store, None),
         false => None,
     }
-}
-
-fn timed(stage: &Stage) -> bool {
-    program(&stage.words).is_some_and(|(_, args)| {
-        stage.words[..stage.words.len() - 1 - args.len()].contains(&"time")
-    })
 }
 
 fn session_flags(agent: Agent, id: &str, pipeline: &str) -> String {
@@ -130,31 +123,6 @@ fn session_flags(agent: Agent, id: &str, pipeline: &str) -> String {
         }
         Agent::Codex => session,
     }
-}
-
-fn wrap_single_pipeline(
-    stage: &Stage,
-    stem: &str,
-    agent: Agent,
-    cap: bool,
-) -> (&'static str, String) {
-    let relay = cap && agent == Agent::Claude;
-    let open = if relay {
-        "{ { { "
-    } else if cap {
-        "{ "
-    } else {
-        ""
-    };
-    let mut close = String::new();
-    if agent == Agent::Claude && !stage.redirected {
-        close.push_str(" 2>&1");
-    }
-    if relay {
-        let exe = stem.trim_start_matches([' ', '|']);
-        close.push_str(&format!(" 1>&3 3>&-; }} | ( {exe}{RELAY}"));
-    }
-    (open, close)
 }
 
 fn splice(command: &str, mut inserts: Vec<(usize, String)>) -> String {
@@ -188,8 +156,6 @@ mod tests {
     fn f(mode: &str) -> String {
         format!("{STEM}filter --mode {mode} --pipeline")
     }
-
-    const R: &str = r" 1>&3 3>&-; } | ( /opt/tessbit filter --stderr --pipeline || { cat; printf '\036tessbit-stderr\n'; } ); } 3>&1";
 
     fn s(kind: &str) -> String {
         format!("{STEM}summarize --store {kind} --pipeline")
@@ -432,7 +398,7 @@ mod tests {
         assert_eq!(
             stored("cd /r && git status && git diff", Agent::Claude).unwrap(),
             format!(
-                "set -o pipefail; cd /r && {{ {{ {{ git status 2>&1{R}{STATUS}{} --cap && git diff 2>&1{}",
+                "set -o pipefail; cd /r && git status 2>&1{} && git diff 2>&1{}",
                 f("git-status"),
                 s("diff")
             )
@@ -451,10 +417,7 @@ mod tests {
         );
         assert_eq!(
             stored("cat a; ls -la", Agent::Claude).unwrap(),
-            format!(
-                "cat a; set -o pipefail; {{ {{ {{ ls -la 2>&1{R}{STATUS}{} --cap",
-                f("ls-long")
-            )
+            format!("cat a; set -o pipefail; ls -la 2>&1{}", f("ls-long"))
         );
         assert_eq!(stored("git log --oneline; cat a", Agent::Claude), None);
         assert_eq!(stored("git diff --stat; cat a", Agent::Claude), None);
@@ -480,14 +443,14 @@ mod tests {
         assert_eq!(
             session("sed -n '1,9p' F", Agent::Claude, true).unwrap(),
             format!(
-                r"set -o pipefail; {{ {{ {{ sed -n '1,9p' F 2>&1{R}{STATUS}{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F' --cap",
+                r"set -o pipefail; sed -n '1,9p' F 2>&1{} --session claude:s1 --label 'sed -n '\''1,9p'\'' F'",
                 f("logs")
             )
         );
         assert_eq!(
             session("cd /r && grep -n x a | head -3", Agent::Claude, true).unwrap(),
             format!(
-                "cd /r && {{ grep -n x a | head -3{STATUS}{} --session claude:s1 --label 'grep -n x a | head -3' --cap",
+                "cd /r && grep -n x a | head -3{} --session claude:s1 --label 'grep -n x a | head -3'",
                 f("matches")
             )
         );
@@ -503,14 +466,14 @@ mod tests {
         assert_eq!(
             session("rg -n x src", Agent::Codex, true).unwrap(),
             format!(
-                "set -o pipefail; {{ rg -n x src{STATUS}{} --session codex:s1 --cap",
+                "set -o pipefail; rg -n x src{} --session codex:s1",
                 f("matches")
             )
         );
         let long = format!("cat {}", "a".repeat(200));
         let label = session(&long, Agent::Claude, true).unwrap();
         assert!(
-            label.ends_with(&format!(" --label '{}' --cap", &long[..120])),
+            label.ends_with(&format!(" --label '{}'", &long[..120])),
             "{label}"
         );
         let huge = format!("cat {}", "a".repeat(MAX_COMMAND - 80));
@@ -521,14 +484,50 @@ mod tests {
     }
 
     #[test]
-    fn timed_segments_are_not_grouped_for_the_cap() {
-        for command in ["time cat a", "A=1 time cat a", "time grep x a | head -3"] {
-            let stored = rewrite(command, STEM, Agent::Claude, true, None).unwrap();
-            assert!(
-                !stored.contains("--cap") && !stored.contains('{'),
-                "{stored}"
-            );
+    fn rewritten_commands_stay_plain_segments_that_keep_every_original_one() {
+        let words = |command: &str, plain: bool| -> Vec<Vec<String>> {
+            let script = parse(command).unwrap_or_else(|| panic!("{command}"));
+            assert!(script.plain || !plain, "{command}");
+            let stages = script.lists.iter().flatten().flatten();
+            stages
+                .map(|stage| stage.words.iter().map(|w| w.to_string()).collect())
+                .collect()
+        };
+        let mut checked = 0;
+        for command in [
+            "ls -la",
+            "ls -la | head -3",
+            "echo hi && ls -la",
+            "echo hi; ls -la",
+            "ls -la; echo hi",
+            "ls -la || git status",
+            "git log -3",
+            "echo hi && git log -3",
+            "grep -rn 'a b' src | grep -v x | tail -n 5; git diff; find . -name x",
+            "cargo test",
+            "time ls -la",
+            "sed -n '1,9p' F",
+            "git status 2>&1",
+        ] {
+            for agent in [Agent::Claude, Agent::Codex] {
+                for (store, session) in [
+                    (false, None),
+                    (false, Some("s1")),
+                    (true, None),
+                    (true, Some("s1/a1")),
+                ] {
+                    let Some(out) = rewrite(command, STEM, agent, store, session) else {
+                        continue;
+                    };
+                    let codex = agent == Agent::Codex;
+                    let mut kept = words(&out, codex);
+                    kept.retain(|w| w[0] != "/opt/tessbit" && w[..] != ["set", "-o", "pipefail"]);
+                    assert_eq!(kept, words(command, codex), "{out}");
+                    checked += 1;
+                }
+            }
         }
+        assert!(checked >= 80, "{checked}");
     }
 
     #[test]
