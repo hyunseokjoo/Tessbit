@@ -1,5 +1,6 @@
 mod filters;
 mod gateway;
+mod git_root;
 mod memory;
 mod original;
 mod recall;
@@ -17,9 +18,7 @@ use sqlx_core::{
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::OnceLock,
     time::Duration,
 };
@@ -68,7 +67,7 @@ impl Workspace {
 
     fn scope_root(&self) -> &Path {
         self.worktree
-            .get_or_init(|| worktree_root(&self.cwd))
+            .get_or_init(|| git_root::worktree_root(&self.cwd))
             .as_deref()
             .unwrap_or(&self.cwd)
     }
@@ -85,11 +84,9 @@ impl Workspace {
         self.project.get_or_init(|| {
             let scope_root = self.scope_root();
             let worktree = self.worktree.get().unwrap().as_deref();
-            let common_dir = worktree.and_then(verified_common_dir);
-            let verified = common_dir.is_some()
-                || (worktree.is_none()
-                    && !has_git_marker(&self.cwd)
-                    && git_output(&self.cwd, &["rev-parse", "--git-dir"]).is_none());
+            let common_dir = worktree.and_then(git_root::verified_common_dir);
+            let verified =
+                common_dir.is_some() || (worktree.is_none() && git_root::outside_git(&self.cwd));
             let id = match common_dir {
                 Some(dir) => hash_path(b"tessbit:project:git\0", &dir),
                 None => hash_path(b"tessbit:project:directory\0", scope_root),
@@ -117,6 +114,23 @@ impl Workspace {
     }
 
     async fn register(&self, initialize: bool) -> Result<()> {
+        self.create_db_file()?;
+        let mut conn = self.connect().await?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        migrate(&mut tx).await?;
+        self.bind_project(&mut tx).await?;
+        if initialize {
+            query("UPDATE scope SET initialized = 1 WHERE id = ?")
+                .bind(self.scope_id())
+                .execute(&mut *tx)
+                .await?;
+            self.ensure_default_memory_space(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    fn create_db_file(&self) -> Result<()> {
         let mut dir = fs::DirBuilder::new();
         let mut file = fs::OpenOptions::new();
         #[cfg(unix)]
@@ -130,67 +144,62 @@ impl Workspace {
             .create(true)
             .truncate(false)
             .open(&self.db)?;
+        Ok(())
+    }
 
-        let mut conn = self.connect().await?;
-        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-        let current = version(&mut tx).await?;
-        for sql in &MIGRATIONS[current..] {
-            raw_sql(*sql).execute(&mut *tx).await?;
-        }
+    async fn bind_project(&self, conn: &mut SqliteConnection) -> Result<()> {
         query("INSERT INTO scope(id, initialized) VALUES (?, 0) ON CONFLICT(id) DO NOTHING")
             .bind(self.scope_id())
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
-        let (project, verified) = self.project();
-        if *verified {
-            query("INSERT INTO project(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
-                .bind(project)
-                .execute(&mut *tx)
-                .await?;
-            query(
-                "INSERT INTO scope_project(scope_id, project_id) VALUES (?, ?)
-                 ON CONFLICT(scope_id) DO UPDATE SET project_id = excluded.project_id
-                 WHERE NOT (SELECT initialized FROM scope WHERE id = excluded.scope_id)",
-            )
-            .bind(self.scope_id())
+        let Some(project) = self.verified_project() else {
+            return Ok(());
+        };
+        query("INSERT INTO project(id) VALUES (?) ON CONFLICT(id) DO NOTHING")
             .bind(project)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
-            let stored: String =
-                query_scalar("SELECT project_id FROM scope_project WHERE scope_id = ?")
-                    .bind(self.scope_id())
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if &stored != project {
-                return Err("scope already belongs to another project".into());
-            }
-        }
-        if initialize {
-            query("UPDATE scope SET initialized = 1 WHERE id = ?")
+        query(
+            "INSERT INTO scope_project(scope_id, project_id) VALUES (?, ?)
+             ON CONFLICT(scope_id) DO UPDATE SET project_id = excluded.project_id
+             WHERE NOT (SELECT initialized FROM scope WHERE id = excluded.scope_id)",
+        )
+        .bind(self.scope_id())
+        .bind(project)
+        .execute(&mut *conn)
+        .await?;
+        let stored: String =
+            query_scalar("SELECT project_id FROM scope_project WHERE scope_id = ?")
                 .bind(self.scope_id())
-                .execute(&mut *tx)
+                .fetch_one(&mut *conn)
                 .await?;
+        if stored != project {
+            return Err("scope already belongs to another project".into());
         }
-        if *verified && initialize {
-            query(
-                "INSERT INTO memory_space(project_id, name) VALUES (?, 'default')
-                 ON CONFLICT(project_id, name) DO NOTHING",
-            )
-            .bind(project)
-            .execute(&mut *tx)
-            .await?;
-            query(
-                "INSERT INTO scope_memory_space(scope_id, project_id, space_id)
-                 SELECT ?, project_id, id FROM memory_space
-                 WHERE project_id = ? AND name = 'default'
-                 ON CONFLICT(scope_id) DO NOTHING",
-            )
-            .bind(self.scope_id())
-            .bind(project)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn ensure_default_memory_space(&self, conn: &mut SqliteConnection) -> Result<()> {
+        let Some(project) = self.verified_project() else {
+            return Ok(());
+        };
+        query(
+            "INSERT INTO memory_space(project_id, name) VALUES (?, 'default')
+             ON CONFLICT(project_id, name) DO NOTHING",
+        )
+        .bind(project)
+        .execute(&mut *conn)
+        .await?;
+        query(
+            "INSERT INTO scope_memory_space(scope_id, project_id, space_id)
+             SELECT ?, project_id, id FROM memory_space
+             WHERE project_id = ? AND name = 'default'
+             ON CONFLICT(scope_id) DO NOTHING",
+        )
+        .bind(self.scope_id())
+        .bind(project)
+        .execute(&mut *conn)
+        .await?;
         Ok(())
     }
 
@@ -248,15 +257,6 @@ impl Workspace {
     }
 }
 
-fn has_git_marker(cwd: &Path) -> bool {
-    cwd.ancestors().any(|dir| {
-        !matches!(
-            dir.join(".git").symlink_metadata(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound
-        )
-    })
-}
-
 fn hash_path(namespace: &[u8], path: &Path) -> String {
     let mut hash = Sha256::new();
     hash.update(namespace);
@@ -264,173 +264,12 @@ fn hash_path(namespace: &[u8], path: &Path) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let mut git = Command::new("git");
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            git.env_remove(name);
-        }
+async fn migrate(conn: &mut SqliteConnection) -> Result<()> {
+    let current = version(conn).await?;
+    for sql in &MIGRATIONS[current..] {
+        raw_sql(*sql).execute(&mut *conn).await?;
     }
-    let output = git
-        .current_dir(cwd)
-        .args(args)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output.status.success().then_some(output.stdout)
-}
-
-fn worktree_root(cwd: &Path) -> Option<PathBuf> {
-    let (root, marker) = cwd.ancestors().find_map(|dir| {
-        let marker = dir.join(".git");
-        match marker.symlink_metadata() {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            _ => Some((dir, marker)),
-        }
-    })?;
-    match plain_git_dir(&marker) {
-        Some(git_dir) if !cwd.starts_with(&git_dir) => Some(root.to_path_buf()),
-        _ => git_worktree_root(cwd),
-    }
-}
-
-fn plain_git_dir(marker: &Path) -> Option<PathBuf> {
-    let kind = marker.symlink_metadata().ok()?.file_type();
-    let git_dir = if kind.is_dir() {
-        marker.to_path_buf()
-    } else if kind.is_file() {
-        let text = fs::read_to_string(marker).ok()?;
-        let path = text.strip_prefix("gitdir: ")?.strip_suffix('\n')?;
-        marker.parent()?.join(path).canonicalize().ok()?
-    } else {
-        return None;
-    };
-    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(text) => git_dir.join(text.strip_suffix('\n')?).canonicalize().ok()?,
-        Err(_) => git_dir.clone(),
-    };
-    let config = fs::read_to_string(common_dir.join("config")).ok()?;
-    let plain = git_dir.join("HEAD").is_file()
-        && common_dir.join("objects").is_dir()
-        && !config.lines().any(changes_layout)
-        && !git_dir.join("config.worktree").exists();
-    plain.then_some(git_dir)
-}
-
-fn changes_layout(line: &str) -> bool {
-    let line = line.trim().to_ascii_lowercase();
-    if line.starts_with("[include") {
-        return true;
-    }
-    if line.starts_with(['[', '#', ';']) || line.is_empty() {
-        return false;
-    }
-    let (key, value) = line.split_once('=').unwrap_or((&line, "true"));
-    match key.trim() {
-        "worktree" | "worktreeconfig" => true,
-        "bare" => !matches!(value.trim(), "false" | "no" | "off" | "0"),
-        _ => false,
-    }
-}
-
-fn git_worktree_root(cwd: &Path) -> Option<PathBuf> {
-    let output = git_output(cwd, &["rev-parse", "--is-inside-work-tree", "--show-cdup"])?;
-    let mut lines = std::str::from_utf8(&output).ok()?.lines();
-    if lines.next()? != "true" {
-        return None;
-    }
-    let path_to_root = lines.next()?;
-    let root = cwd.join(path_to_root).canonicalize().ok()?;
-    for dir in cwd.ancestors() {
-        if dir == root {
-            return Some(root);
-        }
-        match dir.join(".git").symlink_metadata() {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn verified_common_dir(root: &Path) -> Option<PathBuf> {
-    let marker = root.join(".git");
-    let kind = marker.symlink_metadata().ok()?.file_type();
-    let git_dir = git_directory(root, "--git-dir")?;
-    let common_dir = git_directory(root, "--git-common-dir")?;
-
-    let verified = if kind.is_dir() {
-        git_dir == common_dir && marker.canonicalize().ok()? == git_dir
-    } else if !kind.is_file() {
-        return None;
-    } else if git_dir == common_dir {
-        configured_worktree_root(root, &git_dir)? == root
-    } else {
-        registered_worktree_root(&common_dir, &git_dir)? == root
-    };
-    verified.then_some(common_dir)
-}
-
-fn git_directory(root: &Path, option: &str) -> Option<PathBuf> {
-    let output = git_output(root, &["rev-parse", "--path-format=absolute", option])?;
-    parse_git_path(&output)?.canonicalize().ok()
-}
-
-fn configured_worktree_root(root: &Path, git_dir: &Path) -> Option<PathBuf> {
-    let output = git_output(
-        root,
-        &[
-            "config",
-            "--local",
-            "--no-includes",
-            "--get",
-            "core.worktree",
-        ],
-    )?;
-    let configured_path = parse_git_path(&output)?;
-    git_dir.join(configured_path).canonicalize().ok()
-}
-
-fn registered_worktree_root(common_dir: &Path, git_dir: &Path) -> Option<PathBuf> {
-    let registry = common_dir.join("worktrees").canonicalize().ok()?;
-    if git_dir.parent()? != registry {
-        return None;
-    }
-
-    let backlink = read_backlink(&git_dir.join("gitdir"))?;
-    let marker = git_dir.join(parse_git_path(&backlink)?);
-    if marker.file_name()? != ".git" || !marker.symlink_metadata().ok()?.is_file() {
-        return None;
-    }
-    marker.parent()?.canonicalize().ok()
-}
-
-fn parse_git_path(bytes: &[u8]) -> Option<PathBuf> {
-    let bytes = bytes.strip_suffix(b"\n")?;
-    #[cfg(unix)]
-    {
-        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-        Some(PathBuf::from(OsStr::from_bytes(bytes)))
-    }
-    #[cfg(not(unix))]
-    {
-        Some(PathBuf::from(std::str::from_utf8(bytes).ok()?))
-    }
-}
-
-fn read_backlink(path: &Path) -> Option<Vec<u8>> {
-    const MAX_BYTES: u64 = 64 * 1024;
-    let metadata = path.symlink_metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
+    Ok(())
 }
 
 async fn version(conn: &mut SqliteConnection) -> Result<usize> {
@@ -444,98 +283,6 @@ async fn version(conn: &mut SqliteConnection) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn disk_worktree_root_matches_git_for_checkouts_worktrees_and_fallbacks() {
-        let root = std::env::temp_dir().join(format!("tessbit-root-oracle-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
-        let git = |dir: &str, args: &[&str]| {
-            let out = Command::new("git")
-                .current_dir(root.join(dir))
-                .args(["-c", "user.name=T", "-c", "user.email=t@example.test"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-        };
-        for dir in ["main/sub", "plain", "bare.git"] {
-            fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        git("main", &["init", "--quiet"]);
-        git(
-            "main",
-            &["commit", "--quiet", "--allow-empty", "-m", "init"],
-        );
-        git(
-            "main",
-            &["worktree", "add", "--quiet", "-b", "linked", "../linked"],
-        );
-        fs::create_dir(root.join("linked/sub")).unwrap();
-        git("bare.git", &["init", "--quiet", "--bare"]);
-        git("main", &["branch", "my-worktree-branch"]);
-        git(
-            "main",
-            &["config", "branch.my-worktree-branch.remote", "origin"],
-        );
-        let cases = [
-            ("main", Some("main")),
-            ("main/sub", Some("main")),
-            ("linked", Some("linked")),
-            ("linked/sub", Some("linked")),
-            ("main/.git", None),
-            ("main/.git/worktrees/linked", None),
-            ("bare.git", None),
-            ("plain", None),
-        ];
-        for (dir, expected) in cases {
-            let cwd = root.join(dir).canonicalize().unwrap();
-            let disk = worktree_root(&cwd);
-            assert_eq!(disk, git_worktree_root(&cwd), "{dir}");
-            assert_eq!(disk, expected.map(|e| root.join(e)), "{dir}");
-        }
-        for marker in ["main/.git", "linked/.git"] {
-            assert!(
-                plain_git_dir(&root.join(marker)).is_some(),
-                "{marker} uses git"
-            );
-        }
-        for line in [
-            "bare=true",
-            "\tbare = yes",
-            "bare",
-            "worktree = ../x",
-            "[includeIf \"gitdir:x\"]",
-        ] {
-            assert!(changes_layout(line), "{line}");
-        }
-        for line in [
-            "bare = false",
-            "[branch \"worktree\"]",
-            "remote = worktree",
-            "# worktree",
-        ] {
-            assert!(!changes_layout(line), "{line}");
-        }
-        git("main", &["config", "core.bare", "true"]);
-        assert!(plain_git_dir(&root.join("main/.git")).is_none());
-        let cwd = root.join("main/sub");
-        assert_eq!(worktree_root(&cwd), git_worktree_root(&cwd));
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn read_backlink_accepts_64_kib_and_rejects_one_byte_more() {
-        let dir = std::env::temp_dir().join(format!("tessbit-backlink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("gitdir");
-        fs::write(&path, vec![b'x'; 64 * 1024]).unwrap();
-        assert_eq!(read_backlink(&path).map(|b| b.len()), Some(64 * 1024));
-        fs::write(&path, vec![b'x'; 64 * 1024 + 1]).unwrap();
-        assert_eq!(read_backlink(&path), None);
-        fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn future_schema_is_untouched() {
