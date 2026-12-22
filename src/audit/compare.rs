@@ -1,4 +1,7 @@
-use super::{Reader, Tally, WEIGHTS, paths, percent, rows, seconds};
+use super::{
+    Reader, Tally, WEIGHTS, percent, seconds,
+    transcript::{paths, rows},
+};
 use crate::installs::{self, Entry, Hook};
 use serde::Serialize;
 use std::{

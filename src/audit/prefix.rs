@@ -1,4 +1,7 @@
-use super::{blocks, percent, text};
+use super::{
+    percent,
+    transcript::{blocks, text},
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
