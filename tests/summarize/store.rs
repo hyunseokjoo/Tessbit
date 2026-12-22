@@ -152,6 +152,39 @@ fn a_recall_command_in_the_body_is_not_the_footer_reference() {
 }
 
 #[test]
+fn json_without_a_store_keeps_every_value_and_the_smaller_output() {
+    let fixture = Fixture::new();
+    let item = r#"{"name":"sample","sha":"0123456789abcdef","owner":{"login":"sample","id":7}}"#;
+    let row = format!(r#"{{"first":{item},"second":{item},"third":{item}}}"#);
+    let args = ["summarize", "--store", "json"];
+    let same = r#"{"$same":"/first"}"#;
+    let folded = format!(r#"{{"first":{item},"second":{same},"third":{same}}}"#);
+    let out = fixture.ok("a", &args, row.as_bytes());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), folded);
+    assert!(out.stderr.is_empty());
+
+    let noisy = format!("{}{row}\n", "same line\n".repeat(400));
+    let logs = fixture.ok("a", &["filter", "--mode", "logs"], noisy.as_bytes());
+    let out = fixture.ok("a", &args, noisy.as_bytes());
+    assert_eq!(out.stdout, logs.stdout);
+
+    let long = format!(
+        "[{row},\"{}\",\"{}\"]",
+        "long text ".repeat(90),
+        "more text ".repeat(90)
+    );
+    let out = fixture.ok("a", &args, long.as_bytes());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        long.replace(&row, &folded.replace("/first", "/0/first"))
+    );
+    assert_eq!(
+        out.stderr,
+        b"tessbit: original storage unavailable; returned summary-json output\n"
+    );
+}
+
+#[test]
 fn store_flags_are_exact() {
     let fixture = Fixture::new();
     for args in [

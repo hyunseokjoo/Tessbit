@@ -58,8 +58,10 @@ lets the hook store originals. This section calls that the hook's `--store`.
 
    `tessbit summarize --store` goes through `summarize::stored` instead. It
    stores the original and prints the summary, or runs the `logs` or `diff`
-   filter if the summary is not smaller or the original cannot be stored. Storing
-   originals and finding repeats both need `tessbit init` in that project.
+   filter if the summary is not smaller or the original cannot be stored. For
+   `json`, repeated values still fold without a stored original if that is
+   smaller. Storing originals and finding repeats both need `tessbit init` in
+   that project.
 4. **`store/filters.rs` records the call**, and `tessbit stats` reads it back.
    `tessbit filter --pipeline` records only calls whose output got smaller.
 5. **After the command runs.** `hooks::claude::run` gets the `PostToolUse` event.

@@ -18,7 +18,7 @@ pub fn summarize(kind: Kind, file: OsString, out: &mut impl Write) -> Result<()>
 pub fn store(kind: Kind, pipeline: bool, mut out: &mut impl Write) -> Result<()> {
     let mut input = stage_input(pipeline);
     let ws = workspace().ok();
-    let fallback = kind.fallback().name();
+    let mut unsaved = false;
     let (name, filtered) = crate::summarize::stored(
         kind,
         &mut input,
@@ -26,14 +26,17 @@ pub fn store(kind: Kind, pipeline: bool, mut out: &mut impl Write) -> Result<()>
         |bytes| match ws.as_ref().map(|ws| block_on(ws.store_original(bytes))) {
             Some(Ok(reference)) => Some(reference),
             _ => {
-                warn(format_args!(
-                    "tessbit: original storage unavailable; returned {fallback} output"
-                ));
+                unsaved = true;
                 None
             }
         },
         |mode, input, out| filter(mode, input, out).map_err(io::Error::other),
     )?;
+    if unsaved {
+        warn(format_args!(
+            "tessbit: original storage unavailable; returned {name} output"
+        ));
+    }
     finish_stage(out)?;
     if let Some(ws) = &ws
         && let Err(err) = block_on(ws.record_as(&name, filtered))
