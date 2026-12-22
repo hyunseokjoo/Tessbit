@@ -2,7 +2,7 @@ use super::{Reader, Tally, WEIGHTS, paths, percent, rows, seconds};
 use crate::installs::{self, Entry, Hook};
 use serde::Serialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -212,31 +212,89 @@ fn side(part: &Part, from: i64, to: i64, state: Option<&Entry>) -> Side {
     }
 }
 
+fn lineage(path: &Path) -> (Option<i64>, PathBuf, Option<PathBuf>) {
+    let mut start = None;
+    let mut meta = None;
+    for row in rows(path, &mut 0) {
+        if row["type"] == "session_meta" {
+            meta = Some(row["payload"].clone());
+        }
+        start = seconds(row["timestamp"].as_str());
+        if start.is_some() {
+            break;
+        }
+    }
+    let (id, parent) = match &meta {
+        Some(payload) => (
+            payload["id"].as_str().map(PathBuf::from),
+            payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"]
+                .as_str()
+                .map(PathBuf::from),
+        ),
+        None => (
+            Some(path.with_extension("")),
+            (path.parent().and_then(Path::file_name) == Some("subagents".as_ref()))
+                .then(|| path.parent()?.parent().map(Path::to_path_buf))
+                .flatten(),
+        ),
+    };
+    (start, id.unwrap_or_else(|| path.to_owned()), parent)
+}
+
 fn split(paths: &BTreeSet<PathBuf>, read: Reader, bounds: [i64; 3]) -> [Part; 2] {
+    let files: Vec<_> = paths.iter().map(|path| (path, lineage(path))).collect();
+    let parents: HashMap<PathBuf, PathBuf> = files
+        .iter()
+        .filter_map(|(_, (_, id, parent))| Some((id.clone(), parent.clone()?)))
+        .collect();
+    let root = |id: &PathBuf| {
+        let mut id = id.clone();
+        for _ in 0..files.len() {
+            match parents.get(&id) {
+                Some(parent) => id = parent.clone(),
+                None => break,
+            }
+        }
+        id
+    };
+    let mut sessions: BTreeMap<PathBuf, (Option<i64>, Vec<&PathBuf>)> = BTreeMap::new();
+    for (path, (start, id, parent)) in &files {
+        let session = sessions.entry(root(id)).or_default();
+        session.1.push(path);
+        if parent.is_none() || session.0.is_none() {
+            session.0 = start.or(session.0);
+        }
+    }
     let mut parts = [Part::default(), Part::default()];
     let mut unparsed = 0;
     let recent = SystemTime::now() - OPEN;
-    for path in paths {
-        let start = rows(path, &mut 0).find_map(|row| seconds(row["timestamp"].as_str()));
+    for (start, members) in sessions.into_values() {
         let Some(start) = start.filter(|&s| bounds[0] <= s && s < bounds[2]) else {
             continue;
         };
         let side = usize::from(start >= bounds[1]);
         let part = &mut parts[side];
-        let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
-        if modified.is_some_and(|m| m > recent) {
+        let modified: Vec<_> = members
+            .iter()
+            .filter_map(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
+            .collect();
+        if modified.iter().any(|&m| m > recent) {
             part.open += 1;
             continue;
         }
         let end = modified
-            .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64);
+            .iter()
+            .filter_map(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .max();
         if end.is_some_and(|end| end >= bounds[side + 1]) {
             part.spanning += 1;
             continue;
         }
         let before = (part.tally.contexts.len(), units(&part.tally)[4]);
-        read(path, &mut part.tally, &mut unparsed);
+        for path in members {
+            read(path, &mut part.tally, &mut unparsed);
+        }
         part.sessions.push((
             (part.tally.contexts.len() - before.0) as u64,
             units(&part.tally)[4] - before.1,
@@ -938,5 +996,128 @@ mod tests {
         assert_eq!(row(&claude["per_call"], "weighted")["change_percent"], 0.0);
         assert!(text.contains(", 5 spanning sessions left out"), "{text}");
         assert!(goal(&text).ends_with(", not met"), "{text}");
+    }
+
+    const T: i64 = 1_797_000_000;
+
+    fn timed(path: &Path, rows: &[Value], end: i64) {
+        write(path, rows);
+        touch(
+            path,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(end as u64),
+        );
+    }
+
+    fn leaked(name: &str, subagents: usize) -> Value {
+        let home = Home(std::env::temp_dir().join(format!(
+            "tessbit-compare-leak-{name}-{}",
+            std::process::id()
+        )));
+        let _ = fs::remove_dir_all(&home.0);
+        let at = |t: i64| super::utc(t).replace('Z', ":00Z");
+        let claude = home.0.join(".claude/projects/p");
+        let codex = home.0.join(".codex/sessions/2026/12");
+        let session = |id: &str,
+                       parent: Option<&str>,
+                       start: i64,
+                       calls: i64,
+                       tokens: u64,
+                       end: i64| {
+            let ids = |n: i64| format!("{id}-{n}");
+            let claude_rows: Vec<Value> = (0..calls)
+                .map(|i| {
+                    json!({"type": "assistant", "timestamp": at(start + 60 * i),
+                    "message": {"id": ids(i), "content": [], "usage": {"input_tokens": tokens}}})
+                })
+                .collect();
+            let source = match parent {
+                Some(parent) => {
+                    json!({"subagent": {"thread_spawn": {"parent_thread_id": parent, "depth": 1}}})
+                }
+                None => json!("cli"),
+            };
+            let codex_rows: Vec<Value> = std::iter::once(json!({"type": "session_meta",
+                    "timestamp": at(start), "payload": {"id": id, "source": source}}))
+            .chain((0..calls).map(|i| {
+                json!({"type": "token_usage_record",
+                    "timestamp": at(start + 60 * i),
+                    "payload": {"response_id": ids(i), "usage": {"input_tokens": tokens}}})
+            }))
+            .collect();
+            let claude_path = match parent {
+                Some(parent) => claude.join(format!("{parent}/subagents/{id}.jsonl")),
+                None => claude.join(format!("{id}.jsonl")),
+            };
+            timed(&claude_path, &claude_rows, end);
+            timed(&codex.join(format!("rollout-{id}.jsonl")), &codex_rows, end);
+        };
+        for i in 0..10 {
+            session(&format!("b{i}"), None, T - 86_400, 5, 1000, T - 86_000);
+            session(&format!("a{i}"), None, T + 3600, 5, 1000, T + 4000);
+        }
+        session("long", None, T - 3600, 50, 1000, T + 7200);
+        for i in 0..subagents {
+            session(&format!("x{i}"), Some("long"), T + 3600, 5, 300, T + 4000);
+        }
+        let entry = |at: i64, commit: &str| {
+            json!({"at": at, "event": "hook claude", "version": "0.1.0", "commit": commit,
+                "claude": {"store": true}, "codex": {"store": true}})
+        };
+        write(
+            &home.0.join(".tessbit/installs.jsonl"),
+            &[entry(T - 9 * 86_400, "aaaa1111"), entry(T, "bbbb2222")],
+        );
+        compare(&home, "bbbb2222")
+    }
+
+    #[test]
+    fn subagents_of_a_spanning_session_are_left_out_with_it() {
+        let report = leaked("subagents", 10);
+        for provider in report["providers"].as_array().unwrap() {
+            let name = &provider["provider"];
+            assert_eq!(provider["notes"], json!([]), "{name}");
+            assert_eq!(
+                (
+                    &provider["before"]["sessions"],
+                    &provider["after"]["sessions"]
+                ),
+                (&json!(10), &json!(10)),
+                "{name}"
+            );
+            assert_eq!(provider["before"]["spanning_sessions"], 1, "{name}");
+            assert_eq!(
+                provider["after"]["calls"], 50,
+                "{name}: {}",
+                provider["goal"]
+            );
+            assert_eq!(provider["goal"]["change_percent"], 0.0, "{name}");
+            assert_eq!(provider["goal"]["verdict"], "not_met", "{name}");
+        }
+    }
+
+    #[test]
+    fn the_goal_is_the_per_call_change_with_a_95_percent_interval() {
+        let (claude, text) = verdict(
+            "interval",
+            Case {
+                before: SPREAD.repeat(2),
+                after: [&SPREAD[..13], &SPREAD[..13], &SPREAD[..4]].concat(),
+                after_cost: 90,
+                ..Case::default()
+            },
+        );
+        let goal = &claude["goal"];
+        let per_call = row(&claude["per_call"], "weighted")["change_percent"].clone();
+        let per_session = row(&claude["per_session"], "weighted")["change_percent"].clone();
+        assert_eq!(goal["change_percent"], per_call, "{text}");
+        let change = per_call.as_f64().unwrap();
+        assert!((-20.0..-19.0).contains(&change), "{text}");
+        assert!(per_session.as_f64().unwrap() < -50.0, "{text}");
+        let [low, high] = [0, 1].map(|i| goal["interval_percent"][i].as_f64().unwrap());
+        assert!(
+            low < -25.0 && low < change && change < high && high > -10.0,
+            "{text}"
+        );
+        assert_eq!(goal["verdict"], "not_met", "{text}");
     }
 }

@@ -314,11 +314,14 @@ characters or more) or a version, which picks the first line with it, or a time:
 Unix seconds, an RFC 3339 time, or a `YYYY-MM-DD` date taken as UTC midnight.
 The before side runs from the previous line in the history to the basis. The
 after side runs from the basis to the next line. Before the first line, the
-state is `unknown`. Each session goes to the side its first timestamp falls on,
-since an agent loads its hooks when a session starts. A reinstall swaps the
-binary under sessions already open, so a session whose file was modified after
-the end of its side ran partly on the next build and is left out as spanning.
-Session files modified in the last hour are left out as still open. Each side
+state is `unknown`. A session is the main transcript together with its
+subagent transcripts: Claude Code's `<session>/subagents/*.jsonl`, and Codex
+rollouts whose `parent_thread_id` leads back to it. Each session goes to the
+side its main transcript's first timestamp falls on, since an agent loads its
+hooks when a session starts. A reinstall swaps the binary under sessions already
+open, so a session with any file modified after the end of its side ran partly
+on the next build and is left out as spanning, subagents included. A session
+with any file modified in the last hour is left out as still open. Each side
 shows how many it left out. Both checks read the file's modified time, so copy
 logs with `cp -p` before you compare them elsewhere.
 
@@ -335,3 +338,10 @@ same state. The last lines compare the change in weighted tokens per API call
 with the goal of -10%, with a 95% interval from 1000 resamples of the sessions
 on each side. The verdict is `met` only when the whole interval is at or below
 -10%, and `not met` otherwise. With any note the verdict is `held` instead.
+The resamples draw whole sessions, subagents included.
+
+Give the after side two days or more. Long sessions cost more per call, and a
+short after side holds only short sessions, so the change leans toward the
+goal with no real effect. With a 12-day before side, simulated runs with no
+effect gave a false `met` in 13 to 21% of cases for a half-day after side, 6 to
+8% for one day, 1 to 3% for two days, and 0.2% or less from four days.
