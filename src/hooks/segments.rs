@@ -1,4 +1,5 @@
 use super::shared::quote;
+use crate::trailer::{RELAY, STATUS};
 use tessbit::Mode;
 
 const SHELL_BUILTINS: &[&str] = &[
@@ -55,11 +56,6 @@ const RESERVED: &[&str] = &[
 ];
 
 const PIPEFAIL: &str = "set -o pipefail; ";
-
-const STATUS: &str = r"; printf '\n\036tessbit-exit:%d\n' $?; }";
-
-const RELAY: &str =
-    r"filter --stderr --pipeline || { cat; printf '\036tessbit-stderr\n'; } ); } 3>&1";
 
 const MAX_COMMAND: usize = 10_000;
 

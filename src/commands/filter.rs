@@ -1,5 +1,8 @@
 use super::{stage_input, warn, workspace};
-use crate::summarize::Summary;
+use crate::{
+    summarize::Summary,
+    trailer::{self, Ending, STDERR, Trailed},
+};
 use futures_executor::block_on;
 use std::io::{self, Read, Write};
 use tessbit::{FilterEngine, Filtered, Mode, Result, Workspace};
@@ -10,27 +13,7 @@ const LIMIT: u64 = 8 * 1024 * 1024;
 const MAX_CHARS: usize = 8_000;
 const KEEP_CHARS: usize = 3_800;
 const PLACEHOLDER: &str = "orig_000000000000";
-const EXIT: &[u8] = b"\n\x1etessbit-exit:";
-const MAX_TRAILER: usize = STDERR.len() + EXIT.len() + 4;
-const STDERR: &[u8] = b"\x1etessbit-stderr\n";
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
-
-fn exit_status(bytes: &mut Vec<u8>) -> Option<(u8, bool)> {
-    let at = bytes.windows(EXIT.len()).rposition(|w| w == EXIT)?;
-    let rest = &bytes[at + EXIT.len()..];
-    let end = rest.iter().position(|&b| b == b'\n')?;
-    let digits = &rest[..end];
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let code = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    bytes.drain(at..at + EXIT.len() + end + 1);
-    let marked = bytes[..at].ends_with(STDERR);
-    if marked {
-        bytes.drain(at - STDERR.len()..at);
-    }
-    Some((code, marked))
-}
 
 pub fn relay(out: &mut impl Write) -> Result<()> {
     #[cfg(unix)]
@@ -44,40 +27,6 @@ pub fn relay(out: &mut impl Write) -> Result<()> {
         crate::pipeline::drain_in_background();
     }
     Ok(())
-}
-
-struct Trailed<R> {
-    inner: R,
-    held: Vec<u8>,
-    ended: bool,
-    status: Option<u8>,
-}
-
-impl<R: Read> Read for Trailed<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            let keep = if self.ended { 0 } else { MAX_TRAILER };
-            if self.held.len() > keep {
-                let n = (self.held.len() - keep).min(buf.len());
-                buf[..n].copy_from_slice(&self.held[..n]);
-                self.held.drain(..n);
-                return Ok(n);
-            }
-            if self.ended {
-                return Ok(0);
-            }
-            let mut chunk = [0; 64 * 1024];
-            match self.inner.read(&mut chunk) {
-                Ok(0) => {
-                    self.status = exit_status(&mut self.held).map(|(code, _)| code);
-                    self.ended = true;
-                }
-                Ok(n) => self.held.extend_from_slice(&chunk[..n]),
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err),
-            }
-        }
-    }
 }
 
 #[derive(Default)]
@@ -245,23 +194,19 @@ pub fn filter(
         if bytes.len() as u64 > LIMIT {
             let input = io::Cursor::new(bytes).chain(input);
             if cap {
-                let mut input = Trailed {
-                    inner: input,
-                    held: Vec::new(),
-                    ended: false,
-                    status: None,
-                };
+                let mut input = Trailed::new(input);
                 let filtered = super::filter(mode, &mut input, &mut *out)?;
-                status = input.status.unwrap_or(0);
+                status = input.status();
                 (mode.name(), filtered)
             } else {
                 (mode.name(), super::filter(mode, input, &mut *out)?)
             }
         } else {
-            let trailer = if cap { exit_status(&mut bytes) } else { None };
-            status = trailer.map_or(0, |(code, _)| code);
-            let clean =
-                trailer == Some((0, false)) && !bytes.windows(STDERR.len()).any(|w| w == STDERR);
+            let ending = match cap {
+                true => trailer::strip(&mut bytes),
+                false => Ending::default(),
+            };
+            status = ending.status;
             let ws = workspace().ok();
             let mut shown = Vec::new();
             let repeated = match (&ws, &session) {
@@ -274,7 +219,7 @@ pub fn filter(
                 Some(filtered) => (REPEAT, filtered),
                 None => (mode.name(), super::filter(mode, &bytes[..], &mut shown)?),
             };
-            let capped = match (clean, &ws) {
+            let capped = match (ending.clean, &ws) {
                 (true, Some(ws)) => capped(ws, &bytes, &shown, &mut *out)?,
                 _ => None,
             };

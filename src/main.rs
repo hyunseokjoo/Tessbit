@@ -8,6 +8,7 @@ mod installs;
 mod pipeline;
 mod report;
 mod summarize;
+mod trailer;
 
 use std::{env, process::ExitCode};
 
