@@ -467,3 +467,49 @@ fn output_written_before_a_background_child_is_kept_whole() {
     assert_eq!(output.stdout, "retrying connection ×3\n".as_bytes());
     assert_eq!(output.status.code(), Some(3));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_writes_the_input_itself_can_pause() {
+    const WRITER: &str = r#"
+        use Socket;
+        my ($r, $w);
+        if (shift eq "pipe") { pipe($r, $w) } else { socketpair($r, $w, AF_UNIX, SOCK_STREAM, 0) }
+        if (!fork) { close $w; open(STDIN, "<&", $r); exec @ARGV }
+        close $r;
+        syswrite $w, "first\n";
+        select(undef, undef, undef, 0.6);
+        syswrite $w, "second\n";
+        close $w;
+        wait;
+        exit($? >> 8);
+    "#;
+    let sandbox = Sandbox::new();
+    sandbox.invoke(&["--version"], b"");
+    let tessbit = env!("CARGO_BIN_EXE_tessbit");
+    let direct = [tessbit, "filter", "--pipeline"];
+    let nested = [
+        "/bin/sh",
+        "-c",
+        "\"$0\" filter --pipeline; exit $?",
+        tessbit,
+    ];
+    for (kind, args) in [
+        ("pipe", &direct[..]),
+        ("pipe", &nested[..]),
+        ("socket", &direct[..]),
+    ] {
+        let output = Command::new("perl")
+            .args(["-e", WRITER, kind])
+            .args(args)
+            .env_clear()
+            .env("HOME", &sandbox.home)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&sandbox.project)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout, "first\nsecond\n", "{kind} {args:?}");
+        assert_eq!(output.status.code(), Some(0), "{kind} {args:?}");
+    }
+}
