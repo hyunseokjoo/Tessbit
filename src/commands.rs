@@ -9,18 +9,15 @@ mod run;
 mod stats;
 mod summarize;
 
-pub use filter::{CAP, REPEAT, capped, repeated};
-
-use crate::cli::{self, Command};
-use futures_executor::block_on;
+use crate::{
+    cli::{self, Command},
+    shrink::{self, policy},
+};
 use std::{
     env,
     io::{self, Read, Write},
 };
-use tessbit::{
-    Filtered, Mode, Result, Workspace,
-    bit_policy::{BitPolicy, Toggle},
-};
+use tessbit::{Filtered, Mode, Result, Workspace, bit_policy::Toggle};
 
 fn home() -> Result<std::path::PathBuf> {
     Ok(
@@ -34,37 +31,9 @@ fn workspace() -> Result<Workspace> {
     Workspace::new(&env::current_dir()?, &home()?)
 }
 
-static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn stage_input(pipeline: bool) -> Box<dyn Read> {
-    crate::outlive_interrupts();
-    QUIET.store(pipeline, std::sync::atomic::Ordering::Relaxed);
-    match pipeline {
-        #[cfg(unix)]
-        true => Box::new(crate::pipeline::StageInput::new()),
-        _ => Box::new(io::stdin().lock()),
-    }
-}
-
-fn warn(message: std::fmt::Arguments) {
-    if !QUIET.load(std::sync::atomic::Ordering::Relaxed) {
-        let _ = writeln!(io::stderr().lock(), "{message}");
-    }
-}
-
-pub fn policy(ws: &Workspace) -> BitPolicy {
-    block_on(ws.bit_policy()).unwrap_or_else(|err| {
-        warn(format_args!("tessbit: bit policy unavailable: {err}"));
-        BitPolicy::default()
-    })
-}
-
-fn filter(mode: Mode, input: impl Read, mut out: impl Write) -> Result<Filtered> {
-    let policy = match Toggle::for_mode(mode) {
-        None => BitPolicy::default(),
-        Some(_) => workspace().map(|ws| policy(&ws)).unwrap_or_default(),
-    };
-    Ok(policy.filter_with(mode, input, &mut out, tessbit::filter)?)
+fn filter(mode: Mode, input: impl Read, out: impl Write) -> Result<Filtered> {
+    let ws = Toggle::for_mode(mode).and_then(|_| workspace().ok());
+    Ok(shrink::filter(ws.as_ref(), mode, input, out)?)
 }
 
 pub fn run(command: Command) -> Result<u8> {

@@ -15,7 +15,7 @@ use std::{
     ffi::OsStr,
     io::{self, Read, Write},
 };
-use tessbit::{Bit, FilterEngine, Filtered, Mode};
+use tessbit::{FilterEngine, Filtered, Mode};
 
 const LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -180,14 +180,6 @@ pub fn run(
 
 const PLACEHOLDER: &str = "tessbit recall orig_000000000000";
 
-pub(crate) struct Summary<'a>(pub(crate) &'a [u8]);
-
-impl Bit for Summary<'_> {
-    fn filter(&self, _: &[u8], output: &mut dyn Write) -> io::Result<()> {
-        output.write_all(self.0)
-    }
-}
-
 pub fn stored(
     kind: Kind,
     input: &mut dyn Read,
@@ -206,8 +198,7 @@ pub fn stored(
         && let Some(at) = summary.rfind(PLACEHOLDER)
     {
         summary.replace_range(at + 15..at + PLACEHOLDER.len(), &reference);
-        let filtered =
-            FilterEngine::new(&[&Summary(summary.as_bytes())]).filter(&bytes[..], output)?;
+        let filtered = FilterEngine::replace(&bytes, summary.as_bytes(), output)?;
         return Ok((name, filtered));
     }
     let filtered = fallback(mode, &mut io::Cursor::new(bytes).chain(input), output)?;
