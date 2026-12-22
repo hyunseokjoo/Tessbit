@@ -1,4 +1,4 @@
-use crate::hooks::install::Agent;
+use crate::hooks::Agent;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

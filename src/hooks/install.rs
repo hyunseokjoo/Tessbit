@@ -1,5 +1,6 @@
 mod settings;
 
+use super::Agent;
 use serde_json::{Value, json, value::RawValue};
 use settings::{array, raw, read_settings, same, serialize, set_array, write_atomically};
 use std::{
@@ -8,35 +9,7 @@ use std::{
     process::Command,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Agent {
-    Claude,
-    Codex,
-}
-
 impl Agent {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-        }
-    }
-
     fn min_version(self) -> [u32; 3] {
         match self {
             Self::Claude => [2, 1, 121],

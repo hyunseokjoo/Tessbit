@@ -1,6 +1,6 @@
 use super::{home, workspace};
 use crate::{
-    hooks::{self, install::Agent},
+    hooks::{self, Agent},
     installs,
 };
 use std::io::{self, Write};
