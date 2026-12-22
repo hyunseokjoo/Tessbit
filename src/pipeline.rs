@@ -11,7 +11,7 @@ pub fn stage_input(pipeline: bool) -> Box<dyn Read> {
     QUIET.store(pipeline, Ordering::Relaxed);
     match pipeline {
         #[cfg(unix)]
-        true => Box::new(unix::StageInput::new()),
+        true if unix::stdin_pipe().is_some() => Box::new(unix::StageInput::new()),
         _ => Box::new(io::stdin().lock()),
     }
 }
@@ -160,8 +160,10 @@ mod unix {
             return true;
         };
         sibling_alive()
-            || iter::successors(Some(unsafe { libc::getppid() }), |&pid| parent_of(pid))
-                .any(|pid| writes_to(pid, &pipe))
+            || iter::successors(Some(unsafe { libc::getppid() }), |&pid| {
+                parent_of(pid).filter(|&up| up > 0)
+            })
+            .any(|pid| writes_to(pid, &pipe))
     }
 
     #[cfg(target_os = "macos")]
@@ -186,7 +188,7 @@ mod unix {
     }
 
     #[cfg(target_os = "macos")]
-    fn stdin_pipe() -> Option<u64> {
+    pub fn stdin_pipe() -> Option<u64> {
         pipe_fd(unsafe { libc::getpid() }, libc::STDIN_FILENO).map(|info| info.peer)
     }
 
@@ -206,7 +208,7 @@ mod unix {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn stdin_pipe() -> Option<PathBuf> {
+    pub fn stdin_pipe() -> Option<PathBuf> {
         std::fs::read_link("/proc/self/fd/0")
             .ok()
             .filter(|target| target.to_string_lossy().starts_with("pipe:"))
