@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
+use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
@@ -26,8 +26,7 @@ impl Sandbox {
         }
         let root = root.canonicalize().unwrap();
         let claude = root.join("bin/claude");
-        fs::write(&claude, "#!/bin/sh\necho '2.1.352 (Claude Code)'\n").unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&claude, "#!/bin/sh\necho '2.1.352 (Claude Code)'\n");
         let sandbox = Self(root);
         for dir in ["a", "b"] {
             sandbox.run(dir, "git", &["init", "--quiet"], b"");

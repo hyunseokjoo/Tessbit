@@ -1,5 +1,3 @@
-//! Run after TB-15 and the run CLI are registered in an integration copy.
-//! Every child, cwd, HOME, and database below is synthetic and disposable.
 #![cfg(unix)]
 
 use std::{
@@ -11,6 +9,9 @@ use std::{
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
 };
+
+#[path = "common/script.rs"]
+mod script;
 
 struct Sandbox {
     root: PathBuf,
@@ -67,8 +68,7 @@ impl Sandbox {
 
     fn script(&self, body: &str) -> PathBuf {
         let path = self.root.join("synthetic child ; literal");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        script::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 

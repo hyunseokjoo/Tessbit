@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use crate::script::write_script;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -22,8 +23,7 @@ impl Sandbox {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         let fake = root.join("bin/codex");
-        fs::write(&fake, format!("#!/bin/sh\necho 'codex-cli {version}'\n")).unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&fake, &format!("#!/bin/sh\necho 'codex-cli {version}'\n"));
         Self(root)
     }
 
