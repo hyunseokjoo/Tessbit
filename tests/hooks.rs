@@ -16,3 +16,6 @@ mod hook_repeat;
 mod hook_segments;
 #[path = "hooks/hook_uninit.rs"]
 mod hook_uninit;
+#[cfg(unix)]
+#[path = "common/script.rs"]
+mod script;

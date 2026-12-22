@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
+use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
@@ -59,9 +59,10 @@ impl Sandbox {
     }
 
     fn script(&self, name: &str, body: &str) {
-        let path = self.0.join("project").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(
+            &self.0.join("project").join(name),
+            &format!("#!/bin/sh\n{body}"),
+        );
     }
 
     fn rewrite(&self, command: &str) -> String {
@@ -444,12 +445,10 @@ fn codex_segments_pass_stdout_stderr_and_the_exit_code_through() {
         })
         .collect();
     fs::write(sandbox.0.join("project/F"), &text).unwrap();
-    fs::write(
-        bin.join("rg"),
+    write_script(
+        &bin.join("rg"),
         "#!/bin/sh\ncat F\necho 'rg: note: skipped one file' >&2\nexit 2\n",
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("rg"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     for shell in shells() {
         let rewritten = sandbox.rewrite("rg -n value F");
         assert!(rewritten.contains(" --session codex:"), "{rewritten}");

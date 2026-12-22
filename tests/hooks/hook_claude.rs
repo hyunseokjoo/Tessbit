@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -277,16 +279,13 @@ fn every_command_line_reaches_claude_code_exactly_as_written() {
 #[cfg(unix)]
 #[test]
 fn a_failing_command_keeps_its_exit_code_and_is_counted_once() {
-    use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
     sandbox.invoke(&["init"], b"");
     let script = sandbox.project.join("flaky.sh");
-    fs::write(
+    write_script(
         &script,
         "#!/bin/sh\nfor i in $(seq 30); do echo retrying connection to db; done\necho \"done $1\"\necho boom >&2\nexit 3\n",
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let (ran, _) = pipeline(&sandbox, "/bin/bash", "./flaky.sh \"a b\"");
     assert_eq!(ran.status.code(), Some(3));
     assert_eq!(
@@ -310,15 +309,13 @@ fn a_failing_command_keeps_its_exit_code_and_is_counted_once() {
 #[cfg(unix)]
 #[test]
 fn a_signalled_pipeline_still_delivers_filtered_output() {
-    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    use std::os::unix::process::CommandExt;
     let sandbox = Sandbox::new();
     let script = sandbox.project.join("hang.sh");
-    fs::write(
+    write_script(
         &script,
         "#!/bin/sh\necho retrying\necho retrying\necho retrying\nexec sleep 30\n",
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let command = format!(
         "set -o pipefail; ./hang.sh 2>&1 | {} filter --mode logs --pipeline",
         env!("CARGO_BIN_EXE_tessbit")
@@ -349,14 +346,6 @@ fn a_signalled_pipeline_still_delivers_filtered_output() {
     let output = finish(child);
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "retrying ×3\n");
     assert!(!output.status.success());
-}
-
-#[cfg(unix)]
-fn script(dir: &std::path::Path, name: &str, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    fs::write(&path, body).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[cfg(unix)]
@@ -402,9 +391,8 @@ fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time
 #[test]
 fn a_background_child_does_not_hold_the_call_open() {
     let sandbox = Sandbox::new();
-    script(
-        &sandbox.project,
-        "bgsrv.sh",
+    write_script(
+        &sandbox.project.join("bgsrv.sh"),
         "#!/bin/sh\n(sleep 1; while :; do echo tick; sleep 0.1; done) &\necho \"pid=$!\"\necho 'server started'\nexit 5\n",
     );
     for shell in ["/bin/bash", "/bin/zsh"] {
@@ -432,9 +420,8 @@ fn a_background_child_does_not_hold_the_call_open() {
 #[test]
 fn stdout_and_stderr_keep_their_order() {
     let sandbox = Sandbox::new();
-    script(
-        &sandbox.project,
-        "mixed.sh",
+    write_script(
+        &sandbox.project.join("mixed.sh"),
         "#!/bin/sh\necho 1; echo 2 >&2; echo 3; echo 4 >&2; echo 5\nexit 4\n",
     );
     let (output, _) = pipeline(&sandbox, "/bin/bash", "./mixed.sh");
@@ -446,9 +433,8 @@ fn stdout_and_stderr_keep_their_order() {
 #[test]
 fn a_chatty_background_child_does_not_hold_the_call_open() {
     let sandbox = Sandbox::new();
-    script(
-        &sandbox.project,
-        "chatty.sh",
+    write_script(
+        &sandbox.project.join("chatty.sh"),
         "#!/bin/sh\n(while :; do echo tick; sleep 0.05; done) &\necho \"pid=$!\"\nsleep 0.3\necho started\n",
     );
     let (output, elapsed) = pipeline(&sandbox, "/bin/bash", "./chatty.sh");
@@ -473,9 +459,8 @@ fn an_unusable_store_adds_nothing_to_a_wrapped_result() {
     let sandbox = Sandbox::new();
     sandbox.invoke(&["init"], b"");
     fs::write(sandbox.home.join(".tessbit/tessbit.db"), b"corrupt").unwrap();
-    script(
-        &sandbox.project,
-        "rep.sh",
+    write_script(
+        &sandbox.project.join("rep.sh"),
         "#!/bin/sh\nfor i in 1 2 3; do echo retrying connection; done\nexit 2\n",
     );
     let (output, _) = pipeline(&sandbox, "/bin/bash", "./rep.sh");
@@ -492,9 +477,8 @@ fn an_unusable_store_adds_nothing_to_a_wrapped_result() {
 #[test]
 fn output_written_before_a_background_child_is_kept_whole() {
     let sandbox = Sandbox::new();
-    script(
-        &sandbox.project,
-        "bgrep.sh",
+    write_script(
+        &sandbox.project.join("bgrep.sh"),
         "#!/bin/sh\nfor i in 1 2 3; do echo retrying connection; done\nsleep 1 &\nexit 3\n",
     );
     let (output, _) = pipeline(&sandbox, "/bin/bash", "./bgrep.sh");
