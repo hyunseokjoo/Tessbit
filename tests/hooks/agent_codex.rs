@@ -337,3 +337,26 @@ fn a_prerelease_version_is_accepted() {
     sandbox.ok(&["init", "--agent", "codex"]);
     assert!(sandbox.hooks().exists());
 }
+
+#[test]
+fn init_and_detach_recover_after_a_failed_record_write() {
+    let sandbox = Sandbox::new("0.179.0");
+    fs::write(sandbox.hooks(), USER_HOOKS).unwrap();
+    let agents = sandbox.path("home/.tessbit/agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o555)).unwrap();
+    let output = sandbox.tessbit_with(&["init", "--agent", "codex"], &[]);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!output.status.success());
+    let after_failure = sandbox.read("home/.codex/hooks.json");
+
+    sandbox.ok(&["init", "--agent", "codex"]);
+    assert_eq!(sandbox.read("home/.codex/hooks.json"), registered());
+    let removed = sandbox.ok(&["detach", "--agent", "codex"]);
+    assert!(removed.contains("Removed 1 Codex entries"), "{removed}");
+    let after: serde_json::Value =
+        serde_json::from_str(&sandbox.read("home/.codex/hooks.json")).unwrap();
+    let before: serde_json::Value = serde_json::from_str(USER_HOOKS).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(after_failure, USER_HOOKS);
+}

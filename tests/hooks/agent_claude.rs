@@ -442,3 +442,47 @@ fn hook_registration_hook_runs_and_bit_changes_are_written_to_the_install_histor
     }
     assert!(entries[2]["scope"].as_str().is_some_and(|s| s.len() == 64));
 }
+
+#[test]
+fn init_and_detach_recover_after_a_failed_record_write() {
+    let sandbox = Sandbox::new("2.1.352");
+    fs::write(sandbox.settings(), USER_SETTINGS).unwrap();
+    let agents = sandbox.0.join("home/.tessbit/agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o555)).unwrap();
+    let output = sandbox.tessbit(&["init", "--agent", "claude"]);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!output.status.success());
+    let after_failure = fs::read_to_string(sandbox.settings()).unwrap();
+
+    sandbox.ok(&["init", "--agent", "claude"]);
+    assert_eq!(sandbox.json()["hooks"]["PostToolUse"], json!([ours().0]));
+    let removed = sandbox.ok(&["detach", "--agent", "claude"]);
+    assert!(removed.contains("Removed 4 "), "{removed}");
+    assert_eq!(
+        sandbox.json(),
+        serde_json::from_str::<Value>(USER_SETTINGS).unwrap()
+    );
+    assert_eq!(after_failure, USER_SETTINGS);
+}
+
+#[test]
+fn a_failed_settings_write_keeps_the_earlier_record() {
+    let sandbox = Sandbox::new("2.1.352");
+    fs::write(sandbox.settings(), USER_SETTINGS).unwrap();
+    sandbox.ok(&["init", "--agent", "claude"]);
+    let record = sandbox.0.join("home/.tessbit/agents/claude.json");
+    let before = fs::read_to_string(&record).unwrap();
+    let dir = sandbox.0.join("home/.claude");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let output = sandbox.tessbit(&["init", "--agent", "claude", "--store"]);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+    let removed = sandbox.ok(&["detach", "--agent", "claude"]);
+    assert!(removed.contains("Removed 4 "), "{removed}");
+    assert_eq!(
+        sandbox.json(),
+        serde_json::from_str::<Value>(USER_SETTINGS).unwrap()
+    );
+}
