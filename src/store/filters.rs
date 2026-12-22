@@ -4,7 +4,7 @@ use crate::{
     Report, Result, ScopeStats, Unmeasured,
 };
 use sqlx_core::{connection::Connection, query::query, row::Row};
-use sqlx_sqlite::SqliteConnection;
+use sqlx_sqlite::{SqliteConnection, SqliteRow};
 use std::{collections::BTreeMap, time::Duration};
 
 impl Workspace {
@@ -99,10 +99,7 @@ impl Workspace {
             schema_version: 1,
             scope_id: self.scope_id().to_owned(),
             daily,
-            total: FilterStats {
-                mode: "all".into(),
-                ..Default::default()
-            },
+            total: all_modes(),
             filters: Vec::new(),
             measurements: Vec::new(),
             usage: Vec::new(),
@@ -127,62 +124,134 @@ impl Workspace {
         .bind(self.verified_project())
         .fetch_all(&mut *tx)
         .await?;
-        let mut filters = BTreeMap::new();
-        let mut measurements = BTreeMap::new();
-        let mut scopes = BTreeMap::new();
-        for row in rows {
-            let day: Option<String> = row.try_get("day")?;
-            let scope_id: String = row.try_get("scope_id")?;
-            let project_id: Option<String> = row.try_get("project_id")?;
-            let mode: String = row.try_get("mode")?;
-            let bytes = ByteCounts {
+        let mut totals = Totals::new();
+        for row in &rows {
+            totals.add(FilterCall::read(row)?)?;
+        }
+        totals.write_to(&mut report);
+        report.usage = self.usage(&mut tx, daily, all).await?;
+        tx.commit().await?;
+        Ok(report)
+    }
+}
+
+struct FilterCall {
+    day: Option<String>,
+    scope_id: String,
+    project_id: Option<String>,
+    mode: String,
+    bytes: ByteCounts,
+    measured: Option<Measured>,
+}
+
+struct Measured {
+    tokenizer: String,
+    version: String,
+    tokens: Optimization,
+}
+
+impl FilterCall {
+    fn read(row: &SqliteRow) -> Result<Self> {
+        Ok(Self {
+            day: row.try_get("day")?,
+            scope_id: row.try_get("scope_id")?,
+            project_id: row.try_get("project_id")?,
+            mode: row.try_get("mode")?,
+            bytes: ByteCounts {
                 input_bytes: row.try_get("input_bytes")?,
                 output_bytes: row.try_get("output_bytes")?,
-            };
-            let measurement = row
-                .try_get::<Option<u64>, _>("input_tokens")?
-                .zip(row.try_get::<Option<u64>, _>("output_tokens")?)
-                .map(|(input_tokens, output_tokens)| Optimization {
-                    input_tokens,
-                    output_tokens,
-                });
-            if let Some(measurement) = measurement {
-                let tokenizer: String = row.try_get("tokenizer")?;
-                let version: String = row.try_get("tokenizer_version")?;
-                measurements
-                    .entry((day.clone(), mode.clone(), tokenizer, version))
-                    .or_insert_with(OptimizationStats::default)
-                    .add(Some(measurement));
-            }
-            let group = filters
-                .entry((day.clone(), mode.clone()))
+            },
+            measured: Measured::read(row)?,
+        })
+    }
+
+    fn add_to(&self, stats: &mut FilterStats) -> Result<()> {
+        stats.add(1, self.bytes)?;
+        stats
+            .tokens
+            .add(self.measured.as_ref().map(|measured| measured.tokens));
+        Ok(())
+    }
+}
+
+impl Measured {
+    fn read(row: &SqliteRow) -> Result<Option<Self>> {
+        let input: Option<u64> = row.try_get("input_tokens")?;
+        let output: Option<u64> = row.try_get("output_tokens")?;
+        let Some((input_tokens, output_tokens)) = input.zip(output) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            tokenizer: row.try_get("tokenizer")?,
+            version: row.try_get("tokenizer_version")?,
+            tokens: Optimization {
+                input_tokens,
+                output_tokens,
+            },
+        }))
+    }
+}
+
+struct Totals {
+    total: FilterStats,
+    filters: BTreeMap<(Option<String>, String), FilterStats>,
+    measurements: BTreeMap<(Option<String>, String, String, String), OptimizationStats>,
+    scopes: BTreeMap<String, ScopeStats>,
+}
+
+impl Totals {
+    fn new() -> Self {
+        Self {
+            total: all_modes(),
+            filters: BTreeMap::new(),
+            measurements: BTreeMap::new(),
+            scopes: BTreeMap::new(),
+        }
+    }
+
+    fn add(&mut self, call: FilterCall) -> Result<()> {
+        if let Some(measured) = &call.measured {
+            self.measurements
+                .entry((
+                    call.day.clone(),
+                    call.mode.clone(),
+                    measured.tokenizer.clone(),
+                    measured.version.clone(),
+                ))
+                .or_default()
+                .add(Some(measured.tokens));
+        }
+        call.add_to(
+            self.filters
+                .entry((call.day.clone(), call.mode.clone()))
                 .or_insert_with(|| FilterStats {
-                    day,
-                    mode,
+                    day: call.day.clone(),
+                    mode: call.mode.clone(),
                     ..Default::default()
-                });
-            group.add(1, bytes)?;
-            group.tokens.add(measurement);
-            let scope = scopes
-                .entry(scope_id.clone())
+                }),
+        )?;
+        call.add_to(
+            &mut self
+                .scopes
+                .entry(call.scope_id.clone())
                 .or_insert_with(|| ScopeStats {
-                    scope_id,
-                    project_id,
-                    total: FilterStats {
-                        mode: "all".into(),
-                        ..Default::default()
-                    },
-                });
-            scope.total.add(1, bytes)?;
-            scope.total.tokens.add(measurement);
-            report.total.add(1, bytes)?;
-            report.total.tokens.add(measurement);
+                    scope_id: call.scope_id.clone(),
+                    project_id: call.project_id.clone(),
+                    total: all_modes(),
+                })
+                .total,
+        )?;
+        call.add_to(&mut self.total)
+    }
+
+    fn write_to(self, report: &mut Report) {
+        report.total = self.total;
+        report.filters = self.filters.into_values().collect();
+        if let Some(scopes) = &mut report.scopes {
+            *scopes = self.scopes.into_values().collect();
         }
-        report.filters = filters.into_values().collect();
-        if all {
-            report.scopes = Some(scopes.into_values().collect());
-        }
-        report.measurements = measurements
+        report.measurements = self
+            .measurements
             .into_iter()
             .map(
                 |((day, mode, tokenizer, tokenizer_version), tokens)| MeasurementStats {
@@ -194,8 +263,12 @@ impl Workspace {
                 },
             )
             .collect();
-        report.usage = self.usage(&mut tx, daily, all).await?;
-        tx.commit().await?;
-        Ok(report)
+    }
+}
+
+fn all_modes() -> FilterStats {
+    FilterStats {
+        mode: "all".into(),
+        ..Default::default()
     }
 }
