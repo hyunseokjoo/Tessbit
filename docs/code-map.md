@@ -36,13 +36,10 @@ command that Claude Code checks and runs is always the one the model wrote.
    `BashOutput::parse` skips images, results that Claude Code saved to a file, commands
    that already pipe into Tessbit, and, with the hook's `--store`, `tessbit recall`.
 2. **`shrink::shrink` shortens the output**, always with the `logs` mode.
-   `tessbit bit disable` can turn that mode off. The hook's `--store` turns on two more
-   steps:
-   1. `repeated` runs first. It replaces lines this session has already seen with a
-      reference (`store/repeat.rs`). It needs a valid session ID.
-   2. `capped` runs last. It stores the original (`store/original.rs`) and cuts output
-      that is still over 8,000 characters, unless the command was interrupted. Claude
-      Code puts stderr in the same text, so the hook cannot tell the two apart.
+   `tessbit bit disable` can turn that mode off. With the hook's `--store` and a valid
+   session ID, `repeated` runs first. It replaces lines this session has already seen
+   with a reference (`store/repeat.rs`). The hook never cuts long output. Claude Code
+   puts stderr in the same text, so a cut could omit an error line.
 3. **`write_replacement` returns the shorter text**, and `shrink::record` records the
    call in `store/filters.rs`. `tessbit stats` reads it back. If the result is not
    shorter, the hook prints nothing and records nothing.
@@ -99,7 +96,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 |------|-------|----------------|-------------|
 | `main.rs` | bin | Binary entry: parse arguments, print usage, map the result to an exit code | `main` |
 | `commands.rs` | bin | Command dispatch and helpers several commands share: `workspace`, `home`, `policy`, `filter`, `stage_input`, `warn` | `commands::run(Command)` |
-| `commands/filter.rs` | bin | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`), `filter --stderr` (`relay`), and the repeat and cap steps the Claude hook shares | `filter::filter`, `filter::repeated`, `filter::capped` |
+| `commands/filter.rs` | bin | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`), `filter --stderr` (`relay`), and reading the trailer | `filter::filter` |
 | `commands/summarize.rs` | bin | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
 | `commands/run.rs` | bin | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
 | `commands/stats.rs` | bin | `tessbit stats` (text or JSON via `report/`), `status`, `usage import` | `stats::stats` |
@@ -173,8 +170,8 @@ Some values are repeated in several files. Change every place in the row.
 |-------|-------|------------|
 | Largest input held in memory. Larger input is streamed or passed through | 8 MiB | `MAX_INPUT` in `bits/mod.rs` and `bits/diff.rs`; `LIMIT` in `commands/filter.rs`, `commands/run.rs`, and `summarize/mod.rs` |
 | Largest hook event. Larger events are ignored | 8 MiB | `MAX_EVENT_BYTES` in `hooks/shared.rs` |
-| Longest filtered output that is not cut | 8,000 characters | `MAX_CHARS` in `commands/filter.rs` |
-| Kept at each end of a cut output, besides lines that match `ERRORS` | Up to 3,800 characters | `KEEP_CHARS` in `commands/filter.rs` |
+| Longest output that `tessbit filter --cap` does not cut | 8,000 characters | `MAX_CHARS` in `shrink.rs` |
+| Kept at each end of a cut output, besides lines that match `ERRORS` | Up to 3,800 characters | `KEEP_CHARS` in `shrink.rs` |
 | Longest rewritten command | 10,000 bytes | `MAX_COMMAND` in `hooks/rewrite.rs` |
 | Command label kept with an output | 120 bytes | `MAX_LABEL` in `store/repeat.rs` |
 | Shortest repeat that becomes a reference, and the window used to find it | 12 lines, 6 lines | `MIN_LINES`, `WINDOW` in `store/repeat.rs` |

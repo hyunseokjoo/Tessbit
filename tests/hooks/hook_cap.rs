@@ -97,16 +97,12 @@ impl Sandbox {
         self.command(shell).args(["-c", command]).output().unwrap()
     }
 
-    fn post(&self, stdout: &str, stderr: &str) -> Option<String> {
-        self.post_with(stdout, stderr, false)
-    }
-
-    fn post_with(&self, stdout: &str, stderr: &str, interrupted: bool) -> Option<String> {
+    fn post(&self, stdout: &str) -> Option<String> {
         static SESSION: AtomicU32 = AtomicU32::new(0);
         let event = json!({
             "session_id": format!("p{}", SESSION.fetch_add(1, Ordering::Relaxed)), "hook_event_name": "PostToolUse", "tool_name": "Bash",
             "tool_input": {"command": "cat a; cat F"},
-            "tool_response": {"stdout": stdout, "stderr": stderr, "interrupted": interrupted, "isImage": false}
+            "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}
         });
         let out = self.tessbit(
             &["hook", "claude", "--store"],
@@ -277,7 +273,7 @@ fn without_storage_the_long_output_is_returned_whole() {
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     assert!(ran.stderr.is_empty(), "{ran:?}");
     assert_eq!(ran.stdout, text.as_bytes());
-    assert_eq!(sandbox.post(&text, ""), None);
+    assert_eq!(sandbox.post(&text), None);
 }
 
 #[test]
@@ -309,13 +305,18 @@ fn a_missing_or_malformed_status_trailer_means_no_cut() {
 }
 
 #[test]
-fn post_tool_use_cuts_long_stdout_only_without_stderr() {
+fn post_tool_use_shows_every_line_of_a_long_result() {
     let sandbox = Sandbox::new(true);
-    let text = source(600);
-    let cut = sandbox.post(&text, "").unwrap();
-    assert!(cut.len() < 8_200);
-    assert_eq!(sandbox.recall(cut.as_bytes()), text.as_bytes());
-    assert_eq!(sandbox.post(&text, "warning: something\n"), None);
+    let lines = source(600);
+    let middle = lines.match_indices('\n').nth(299).unwrap().0 + 1;
+    let text = format!(
+        "{}cp: b.txt: Permission denied\n{}",
+        &lines[..middle],
+        &lines[middle..]
+    );
+    assert_eq!(sandbox.post(&text), None);
+    let folded = sandbox.post(&format!("{}{text}", "retrying\n".repeat(40)));
+    assert_eq!(folded.unwrap(), format!("retrying ×40\n{text}"));
 }
 
 #[test]
@@ -462,14 +463,6 @@ fn codex_segments_pass_stdout_stderr_and_the_exit_code_through() {
         assert_eq!(ran.stderr, b"rg: note: skipped one file\n", "{shell}");
         assert_eq!(ran.stdout, text.as_bytes(), "{shell}");
     }
-}
-
-#[test]
-fn post_tool_use_does_not_cut_an_interrupted_result() {
-    let sandbox = Sandbox::new(true);
-    let text = source(600);
-    assert_eq!(sandbox.post_with(&text, "", true), None);
-    assert!(sandbox.post_with(&text, "", false).is_some());
 }
 
 #[test]

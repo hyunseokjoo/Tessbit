@@ -5,7 +5,6 @@ const RESERVED: &[&str] = &[
 
 pub(super) struct Stage<'a> {
     pub(super) words: Vec<&'a str>,
-    pub(super) redirected: bool,
     pub(super) start: usize,
     pub(super) end: usize,
 }
@@ -39,7 +38,6 @@ pub(super) fn parse(command: &str) -> Option<Script<'_>> {
             Token::Word(word, at) => {
                 let stage = stage.get_or_insert(Stage {
                     words: Vec::new(),
-                    redirected: false,
                     start: at,
                     end: at,
                 });
@@ -52,7 +50,6 @@ pub(super) fn parse(command: &str) -> Option<Script<'_>> {
             }
             Token::Redirect(at) => {
                 let stage = stage.as_mut()?;
-                stage.redirected = true;
                 stage.end = at;
             }
             Token::Pipe | Token::AndOr | Token::End(_) => {

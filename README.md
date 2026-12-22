@@ -239,11 +239,9 @@ shows a preview, the hook leaves the result alone. The Codex hook adds only
 `set -o pipefail;` and `| tessbit …` to a command, so Codex can still read it segment by
 segment.
 
-With `tessbit init --agent claude --store`, a result still over 8,000 characters after
-the lossless modes keeps its first and last lines plus every line naming an error,
-fatal, panicked or failed, with one `… N lines omitted, restore: tessbit recall <ref>`
-line per gap. It is cut only when the command was not interrupted and the original was
-stored. Claude Code puts stderr in the same output, so a cut can also omit stderr lines.
+With `tessbit init --agent claude --store`, lines that the session has already seen
+become a one-line reference to the stored original. A long result is never cut, because
+Claude Code puts stderr in the same output and the hook cannot tell which lines matter.
 With `tessbit init --agent codex --store`, the hook keeps the original output of each
 summarized segment. `tessbit run --store -- <program>` does the same for one command.
 

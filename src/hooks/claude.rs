@@ -15,7 +15,6 @@ struct BashOutput {
     fields: BTreeMap<String, Box<RawValue>>,
     session: Option<String>,
     command: Option<String>,
-    cap: bool,
 }
 
 impl BashOutput {
@@ -31,8 +30,8 @@ impl BashOutput {
         }
         let response: Object = event.field("tool_response")?;
         let stdout = response.field::<String>("stdout")?;
-        let stderr = response.field::<String>("stderr")?;
-        let interrupted = response.field::<bool>("interrupted")?;
+        response.field::<String>("stderr")?;
+        response.field::<bool>("interrupted")?;
         let persisted = response.field::<String>("persistedOutputPath").is_some();
         if persisted || response.field::<bool>("isImage")? || stdout.contains('\0') {
             return None;
@@ -42,7 +41,6 @@ impl BashOutput {
             fields: response.0,
             session: session(&event).filter(|_| store),
             command,
-            cap: store && stderr.is_empty() && !interrupted,
         })
     }
 
@@ -106,7 +104,7 @@ pub fn run(
         session.as_deref(),
         response.command.as_deref(),
         response.stdout.as_bytes(),
-        response.cap,
+        false,
         &mut shown,
     )?;
     if response.write_replacement(shown, output)? {
