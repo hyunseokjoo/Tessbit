@@ -58,11 +58,14 @@ mod unix {
     use std::{
         fs::File,
         io::{self, Read},
+        iter,
         mem::ManuallyDrop,
         os::fd::FromRawFd,
         sync::atomic::{AtomicBool, Ordering},
         time::{Duration, Instant},
     };
+    #[cfg(not(target_os = "macos"))]
+    use std::{os::unix::fs::MetadataExt, path::PathBuf};
 
     const CHECK_EVERY: Duration = Duration::from_millis(100);
     const BACKLOG_CAP: usize = 1 << 20;
@@ -127,7 +130,7 @@ mod unix {
                 }
                 if self.checked.elapsed() >= CHECK_EVERY {
                     self.checked = Instant::now();
-                    if !sibling_alive() {
+                    if !writer_alive() {
                         self.backlog = Some(BACKLOG_CAP);
                         continue;
                     }
@@ -150,6 +153,73 @@ mod unix {
                 libc::_exit(0);
             }
         }
+    }
+
+    fn writer_alive() -> bool {
+        let Some(pipe) = stdin_pipe() else {
+            return true;
+        };
+        sibling_alive()
+            || iter::successors(Some(unsafe { libc::getppid() }), |&pid| parent_of(pid))
+                .any(|pid| writes_to(pid, &pipe))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    struct PipeFd {
+        file: [u64; 3],
+        stat: libc::vinfo_stat,
+        handle: u64,
+        peer: u64,
+        status: [libc::c_int; 2],
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pipe_fd(pid: libc::pid_t, fd: libc::c_int) -> Option<PipeFd> {
+        const PROC_PIDFDPIPEINFO: libc::c_int = 6;
+        let mut info: PipeFd = unsafe { std::mem::zeroed() };
+        let size = size_of::<PipeFd>() as libc::c_int;
+        let written = unsafe {
+            libc::proc_pidfdinfo(pid, fd, PROC_PIDFDPIPEINFO, (&raw mut info).cast(), size)
+        };
+        (written == size).then_some(info)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stdin_pipe() -> Option<u64> {
+        pipe_fd(unsafe { libc::getpid() }, libc::STDIN_FILENO).map(|info| info.peer)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn writes_to(pid: libc::pid_t, pipe: &u64) -> bool {
+        let list = |buf: *mut libc::c_void, size| unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, buf, size)
+        };
+        let size = list(std::ptr::null_mut(), 0).max(0);
+        let mut fds: Vec<libc::proc_fdinfo> =
+            Vec::with_capacity(size as usize / size_of::<libc::proc_fdinfo>());
+        let written = list(fds.as_mut_ptr().cast(), size).max(0) as usize;
+        unsafe { fds.set_len(written / size_of::<libc::proc_fdinfo>()) };
+        fds.iter()
+            .filter_map(|fd| pipe_fd(pid, fd.proc_fd))
+            .any(|info| info.handle == *pipe)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn stdin_pipe() -> Option<PathBuf> {
+        std::fs::read_link("/proc/self/fd/0")
+            .ok()
+            .filter(|target| target.to_string_lossy().starts_with("pipe:"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn writes_to(pid: libc::pid_t, pipe: &PathBuf) -> bool {
+        std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
+            fds.flatten().any(|fd| {
+                fd.metadata().is_ok_and(|link| link.mode() & 0o200 != 0)
+                    && std::fs::read_link(fd.path()).is_ok_and(|target| target == *pipe)
+            })
+        })
     }
 
     fn sibling_alive() -> bool {
