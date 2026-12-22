@@ -1,8 +1,12 @@
 use super::route::{Route, route};
 use super::shell::{parse, program};
 
-const SHELL_STATE: &[&str] = &[
-    ".", "emulate", "eval", "set", "setopt", "shopt", "source", "unsetopt",
+const PROGRAMS: &[&str] = &[
+    "awk", "cargo", "cat", "cd", "cp", "cut", "diff", "echo", "egrep", "fd", "fdfind", "fgrep",
+    "find", "gh", "git", "grep", "head", "jest", "jq", "ls", "make", "mkdir", "mv", "nice", "node",
+    "nohup", "npm", "npx", "printf", "pwd", "pytest", "python", "python3", "rg", "rm", "sed",
+    "sort", "stat", "tail", "timeout", "touch", "tr", "tree", "true", "tsc", "uniq", "vitest",
+    "wc",
 ];
 
 const PIPEFAIL: &str = "set -o pipefail; ";
@@ -23,35 +27,80 @@ pub(crate) fn recalls(command: &str) -> bool {
     })
 }
 
+fn splits(command: &str) -> bool {
+    let mut rest = command;
+    let mut in_command = false;
+    loop {
+        rest = rest.trim_start_matches(' ');
+        if rest.is_empty() {
+            return in_command;
+        }
+        let operator = ["&&", "||", ";", "|"]
+            .iter()
+            .find_map(|o| rest.strip_prefix(o));
+        if let Some(after) = operator {
+            if !in_command {
+                return false;
+            }
+            in_command = false;
+            rest = after;
+            continue;
+        }
+        let Some(len) = literal(rest) else {
+            return false;
+        };
+        if !in_command && !runs(&rest[..len]) {
+            return false;
+        }
+        in_command = true;
+        rest = &rest[len..];
+    }
+}
+
+fn literal(text: &str) -> Option<usize> {
+    if text.starts_with('=') {
+        return None;
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_./+-@%:,=".contains(c);
+    let bare = text.find(|c| !plain(c)).unwrap_or(text.len());
+    let quoted = match text[bare..].chars().next() {
+        Some(quote @ ('\'' | '"')) => {
+            let inside = text[bare + 1..].split_once(quote)?.0;
+            let kept = |b: u8| {
+                matches!(b, b' '..=b'~') && (quote == '\'' || !matches!(b, b'$' | b'`' | b'\\'))
+            };
+            if inside.is_empty() || !inside.bytes().all(kept) {
+                return None;
+            }
+            inside.len() + 2
+        }
+        _ => 0,
+    };
+    let len = bare + quoted;
+    let ends = text[len..].is_empty() || text[len..].starts_with([' ', ';', '&', '|']);
+    (len > 0 && ends).then_some(len)
+}
+
+fn runs(name: &str) -> bool {
+    PROGRAMS.contains(&name)
+        || name.contains('/')
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || "_./".contains(c))
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+}
+
 pub(crate) fn rewrite(
     command: &str,
     stem: &str,
     store: bool,
     session: Option<&str>,
 ) -> Option<String> {
-    let lower = command.to_ascii_lowercase();
-    if command.contains(stem.trim_start())
-        || (store && recalls(command))
-        || command.split('$').skip(1).any(|rest| {
-            let rest = rest.trim_start_matches(['=', '~', '^', '#', '+']);
-            ["?", "_", "status"]
-                .iter()
-                .any(|name| rest.starts_with(name))
-        })
-        || ["pipestatus", "pipefail", "shellopts"]
-            .iter()
-            .any(|name| lower.contains(name))
-    {
+    if !splits(command) || (store && recalls(command)) {
         return None;
     }
     let script = parse(command)?;
-    if !script.plain {
-        return None;
-    }
     let stages = || script.lists.iter().flatten().flatten();
-    if stages().any(|stage| program(&stage.words).is_some_and(|(p, _)| SHELL_STATE.contains(&p))) {
-        return None;
-    }
     let single = stages().count() == 1;
     let last_piped = script
         .lists
@@ -110,7 +159,7 @@ fn splice(command: &str, mut inserts: Vec<(usize, String)>) -> String {
         out.push_str(text);
         copied = *at;
     }
-    out.push_str(command[copied..].trim_end());
+    out.push_str(&command[copied..]);
     out
 }
 
@@ -320,9 +369,9 @@ mod tests {
             )
         );
         assert_eq!(
-            plain("grep -n 'é|ü' \"ö;\" dir/ü").unwrap(),
+            plain("grep -n '(a|b)' \"c;\" dir/d").unwrap(),
             format!(
-                "set -o pipefail; grep -n 'é|ü' \"ö;\" dir/ü{}",
+                "set -o pipefail; grep -n '(a|b)' \"c;\" dir/d{}",
                 f("matches")
             )
         );
@@ -450,7 +499,7 @@ mod tests {
             "echo hi && git log -3",
             "grep -rn 'a b' src | grep -v x | tail -n 5; git diff; find . -name x",
             "cargo test",
-            "time ls -la",
+            "timeout 5 ls -la",
         ] {
             for (store, session) in [
                 (false, None),
@@ -461,7 +510,7 @@ mod tests {
                 let Some(out) = rewrite(command, STEM, store, session) else {
                     continue;
                 };
-                assert!(parse(&out).is_some_and(|script| script.plain), "{out}");
+                assert!(splits(&out.replace(PIPEFAIL, "")), "{out}");
                 let mut left = out.replace(PIPEFAIL, "");
                 while let Some(at) = left.find(STEM) {
                     let tail = &left[at..];
@@ -482,13 +531,16 @@ mod tests {
     #[test]
     fn recall_is_left_alone_only_when_storage_is_on() {
         for command in [
-            "tessbit recall orig_20df74c78bf3 && ls",
+            "./tessbit recall orig_20df74c78bf3 && ls",
             "cd /r && ls && /usr/local/bin/tessbit recall orig_20df74c78bf3",
         ] {
             assert_eq!(rewrite(command, STEM, true, None), None, "{command:?}");
             assert!(plain(command).is_some(), "{command:?}");
         }
-        for command in ["rg -n tessbit recall src", "mytessbit recall orig_x && ls"] {
+        for command in [
+            "rg -n tessbit recall src",
+            "./mytessbit recall orig_x && ls",
+        ] {
             assert!(rewrite(command, STEM, true, None).is_some(), "{command:?}");
             assert!(plain(command).is_some(), "{command:?}");
         }

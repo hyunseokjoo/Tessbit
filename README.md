@@ -236,8 +236,14 @@ The Claude Code hook never changes a command. It shortens the result after the c
 succeeds. Claude Code gives the hook no way to replace the output of a command that
 failed, so that output stays whole. When Claude Code saves a long output to a file and
 shows a preview, the hook leaves the result alone. The Codex hook adds only
-`set -o pipefail;` and `| tessbit …` to a command, so Codex can still read it segment by
-segment.
+`set -o pipefail;` and `| tessbit …` to a command and keeps every other byte, so Codex can
+still read it segment by segment. It changes only printable ASCII commands made of known
+program names or paths, plain or quoted words, and `&&`, `||`, `;` or `|`. Every other command runs
+as written.
+
+Known limit in Codex: an allow rule for a command does not cover the `set` and `tessbit`
+that the hook adds, so the changed command runs inside the sandbox, and with the
+`untrusted` approval policy Codex asks first.
 
 With `tessbit init --agent claude --store`, lines that the session has already seen
 become a one-line reference to the stored original. A long result is never cut, because

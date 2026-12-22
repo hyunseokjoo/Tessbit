@@ -54,8 +54,10 @@ Codex has no step after the command.
 
 1. **Before the command runs**, `hooks::codex::run` reads the event, and
    `rewrite::rewrite` adds Tessbit to the end of each pipeline it recognizes. It
-   rewrites commands only if the login shell is bash or zsh, and it refuses scripts
-   with `2>&1`, `$VAR`, or more than one line. A command without a pipe is left alone
+   rewrites commands only if the login shell is bash or zsh and `rewrite::splits` accepts
+   the command. That is an allowlist: printable ASCII, a program in `PROGRAMS` or a path,
+   words that are plain characters with at most one quoted string at the end, and the
+   operators `&&`, `||`, `;` and `|`. The rewrite only inserts text. A command without a pipe is left alone
    if a pipeline with a pipe comes later in the script or is in the same `&&` or `||`
    chain. `route::summary` and `route::mode` choose what to add:
    - `tessbit summarize --store <kind> --pipeline`, only with the hook's `--store` and a
