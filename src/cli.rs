@@ -164,7 +164,14 @@ fn parse_audit(flags: &[OsString]) -> Result<Command, ()> {
         match flag.to_str() {
             Some("--json") if !json => json = true,
             Some("--compare") if compare.is_none() => {
-                compare = Some(flags.next().and_then(|v| v.to_str()).ok_or(())?.to_owned())
+                compare = Some(
+                    flags
+                        .next()
+                        .and_then(|v| v.to_str())
+                        .filter(|v| !v.starts_with("--"))
+                        .ok_or(())?
+                        .to_owned(),
+                )
             }
             Some("--days") if days.is_none() => {
                 days = Some(
@@ -411,7 +418,6 @@ mod tests {
             ("audit", audit(14, false, None)),
             ("audit --days 3", audit(3, false, None)),
             ("audit --compare v1.2.3", audit(14, false, Some("v1.2.3"))),
-            ("audit --compare --json", audit(14, false, Some("--json"))),
             (
                 "audit --compare 2026-12-20T00:00:00Z --json --days 3",
                 audit(3, true, Some("2026-12-20T00:00:00Z")),
@@ -438,6 +444,17 @@ mod tests {
             (
                 "filter --cap --label text --session claude:1 --pipeline --mode logs",
                 session(Some("text"), true, true),
+            ),
+            (
+                "filter --session --store",
+                Command::Filter {
+                    mode: Mode::Pass,
+                    store: false,
+                    pipeline: false,
+                    session: Some("--store".into()),
+                    label: None,
+                    cap: false,
+                },
             ),
             ("filter --stderr --pipeline", Command::Relay),
             ("recall ref", Command::Recall("ref".into())),
@@ -491,10 +508,12 @@ mod tests {
             "init extra",
             "init --agent",
             "init --agent unknown",
+            "init --x claude",
             "init --agent claude --store --store",
             "init --store --agent claude",
             "detach",
             "detach --agent unknown",
+            "detach --x claude",
             "detach --agent claude --store",
             "status extra",
             "memory",
@@ -518,6 +537,7 @@ mod tests {
             "audit --days 3 --days 4",
             "audit --days -1",
             "audit --compare a --json --compare b",
+            "audit --compare --json",
             "bit",
             "bit enable",
             "bit toggle compression.logs",
@@ -565,6 +585,7 @@ mod tests {
             "summarize --store pytest --pipeline --pipeline",
             "gateway --listen",
             "gateway --listen localhost",
+            "gateway --x 127.0.0.1:0",
             "gateway --listen 127.0.0.1:8080 extra",
         ] {
             assert_eq!(parse_line(line), Err(()), "{line}");
@@ -604,6 +625,7 @@ mod tests {
             "bit enable RAW",
             "filter --session RAW",
             "recall RAW",
+            "forget RAW",
             "hook RAW",
             "summarize RAW --keep new.log",
             "summarize --store RAW",
