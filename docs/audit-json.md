@@ -233,3 +233,27 @@ file:
 
 Fields: `calls`, `tokens` (cache writes) and `cost_percent` (writes weighted
 as in table 1, over its weighted total).
+
+## Compare
+
+`tessbit audit --compare <basis> --json [--days N]` emits a different object,
+one per run. Only files modified within the window are opened. Every call in a
+session counts toward the side where the session's first timestamp falls.
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Integer `1`. |
+| `days` | The look-back window in days. |
+| `basis` | `arg` (the basis as given) and `at` (Unix seconds it resolved to). |
+| `providers` | One object per source, in order `claude`, `codex`. |
+
+Each provider has these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | `claude` or `codex`. |
+| `before`, `after` | The two sides. `from` and `to` are Unix seconds, `null` for an open end. `state` is the line from `~/.tessbit/installs.jsonl` in effect (`at`, `event`, `version`, `commit`, `claude`, `codex`, and `scope` for a bit change), `null` when unknown. `claude` and `codex` are `{"store": bool}` or `null` when that hook is not registered. `sessions` counts main sessions with at least one call; a session is a main transcript with its subagent transcripts (Claude `<session>/subagents/*.jsonl`, Codex rollouts whose `parent_thread_id` leads back to it) and sits on the side of the main transcript's first timestamp; `open_sessions` counts sessions with any file modified in the last hour, which are left out as still open; `spanning_sessions` counts sessions with any file modified at or after the end of the side, which are left out because they ran past it; subagent calls count toward `calls` but not `sessions`. `tool_results` counts tool results. |
+| `per_call`, `per_session` | Five rows, `kind` `input`, `cache_read`, `cache_write` (5 minute and 1 hour), `output` and `weighted` (token kinds times the weights of table 1). Each row has `before` and `after` means and `change_percent`, `(after - before) / before × 100`. `change_percent` is `null` when either side has no calls or sessions, or the before mean is 0. |
+| `tool_results` | Row `all`, then up to 15 commands by lifetime tokens on both sides, labelled as in table 3. Fields: `before_results`, `after_results`, `before_tokens` and `after_tokens` (mean tokens per result), `before_lifetime` and `after_lifetime` (mean lifetime tokens per result), `tokens_change_percent` and `lifetime_change_percent` (`null` when either side has no results for that command). |
+| `notes` | `small_sample` when either side has fewer than 10 sessions. `work_mix_differs` when the total variation distance between the shares of tool results by command is above 0.25. `same_state` when both sides have the same `version`, `commit`, `claude`, `codex` and `scope`. |
+| `goal` | `metric` `weighted_per_call`, `target_percent` `-10`, `change_percent` (the `weighted` row of `per_call`), `interval_percent` (`[low, high]`, the 2.5th and 97.5th percentiles of `change_percent` over 1000 resamples of each side's sessions, subagents included, with replacement, `null` when there is no change), `progress_percent` (`change_percent / target_percent × 100`, `null` when there is no change), and `verdict`: `met` when `high` is at or below the target, `not_met` otherwise, `held` when `notes` is not empty, `null` when there is no change. |

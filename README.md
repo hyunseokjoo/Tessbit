@@ -297,3 +297,51 @@ or stored; transcripts are read in place and no network request is made. API
 calls are deduplicated by message or response ID. Lines, tool results and
 calls it cannot count are reported as skipped. The JSON form is described in
 [docs/audit-json.md](docs/audit-json.md).
+
+### Before and after an install
+
+Tessbit appends one line to `~/.tessbit/installs.jsonl` when you run
+`init --agent`, `detach --agent` or `bit enable|disable`. A hook appends one
+when it runs from a binary built from a different commit than the last line, so
+a reinstall is recorded the first time the new binary runs. Each line holds the
+time, the version, the build commit, the Claude Code and Codex hooks (with
+`--store` or not) and, for a bit change, the scope. A hook writes nothing when
+`~/.tessbit` does not exist.
+
+`tessbit audit --compare <basis> [--days N] [--json]` compares the sessions
+before and after one point in that history. The basis is a commit prefix (four
+characters or more) or a version, which picks the first line with it, or a time:
+Unix seconds, an RFC 3339 time, or a `YYYY-MM-DD` date taken as UTC midnight.
+The before side runs from the previous line in the history to the basis. The
+after side runs from the basis to the next line. Before the first line, the
+state is `unknown`. A session is the main transcript together with its
+subagent transcripts: Claude Code's `<session>/subagents/*.jsonl`, and Codex
+rollouts whose `parent_thread_id` leads back to it. Each session goes to the
+side its main transcript's first timestamp falls on, since an agent loads its
+hooks when a session starts. A reinstall swaps the binary under sessions already
+open, so a session with any file modified after the end of its side ran partly
+on the next build and is left out as spanning, subagents included. A session
+with any file modified in the last hour is left out as still open. Each side
+shows how many it left out. Both checks read the file's modified time, so copy
+logs with `cp -p` before you compare them elsewhere.
+
+For each side it prints the install state and the sample size (sessions, API
+calls, tool results). Then it prints tokens per API call and per session
+(input, cache read, cache write, output, and the weighted total from the cost
+share table), and tokens and lifetime per tool result for each command. It
+notes `small_sample` when a side has fewer than 10 sessions, and
+`work_mix_differs` when the shares of tool results by command differ by more
+than 25% (total variation distance), and `same_state` when both sides ran the
+same version, commit, hooks and bits. A build with uncommitted changes records
+its commit as `<sha>-dirty`, so two dirty builds of the same commit count as the
+same state. The last lines compare the change in weighted tokens per API call
+with the goal of -10%, with a 95% interval from 1000 resamples of the sessions
+on each side. The verdict is `met` only when the whole interval is at or below
+-10%, and `not met` otherwise. With any note the verdict is `held` instead.
+The resamples draw whole sessions, subagents included.
+
+Give the after side two days or more. Long sessions cost more per call, and a
+short after side holds only short sessions, so the change leans toward the
+goal with no real effect. With a 12-day before side, simulated runs with no
+effect gave a false `met` in 13 to 21% of cases for a half-day after side, 6 to
+8% for one day, 1 to 3% for two days, and 0.2% or less from four days.

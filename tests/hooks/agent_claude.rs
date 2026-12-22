@@ -405,3 +405,40 @@ fn registering_from_another_path_replaces_the_old_entries() {
     assert!(removed.contains("Removed 4 "), "{removed}");
     assert_eq!(sandbox.json(), json!({}));
 }
+
+#[test]
+fn hook_registration_hook_runs_and_bit_changes_are_written_to_the_install_history() {
+    let sandbox = Sandbox::new("2.1.200");
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
+    sandbox.ok(&["hook", "claude"]);
+    sandbox.ok(&["hook", "codex"]);
+    sandbox.ok(&["hook", "codex"]);
+    sandbox.ok(&["bit", "disable", "compression.logs"]);
+    sandbox.ok(&["detach", "--agent", "claude"]);
+    let history = fs::read_to_string(sandbox.0.join("home/.tessbit/installs.jsonl")).unwrap();
+    let entries: Vec<Value> = history
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let states: Vec<(&str, &Value, &Value)> = entries
+        .iter()
+        .map(|e| (e["event"].as_str().unwrap(), &e["claude"], &e["codex"]))
+        .collect();
+    let (on, off) = (json!({"store": true}), json!({"store": false}));
+    assert_eq!(
+        states,
+        [
+            ("init claude", &on, &Value::Null),
+            ("hook codex", &on, &off),
+            ("bit disable compression.logs", &on, &off),
+            ("detach claude", &Value::Null, &off),
+        ]
+    );
+    for entry in &entries {
+        assert_eq!(entry["version"], env!("CARGO_PKG_VERSION"));
+        assert!(!entry["commit"].as_str().unwrap().is_empty(), "{entry}");
+        assert!(entry["at"].as_i64().unwrap() > 1_700_000_000, "{entry}");
+    }
+    assert!(entries[2]["scope"].as_str().is_some_and(|s| s.len() == 64));
+}
