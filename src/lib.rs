@@ -1,5 +1,4 @@
 mod bits;
-#[path = "report/metrics.rs"]
 mod metrics;
 mod store;
 mod tokens;
