@@ -3,7 +3,7 @@ use std::{
     fs,
     io::Write,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -330,7 +330,7 @@ fn a_signalled_pipeline_still_delivers_filtered_output() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
-    let output = child.wait_with_output().unwrap();
+    let output = finish(child);
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "retrying ×3\n");
     assert!(!output.status.success());
 }
@@ -344,9 +344,23 @@ fn script(dir: &std::path::Path, name: &str, body: &str) {
 }
 
 #[cfg(unix)]
+fn finish(mut child: Child) -> Output {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            panic!("timed out: {:?}", child.wait_with_output());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(unix)]
 fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time::Duration) {
+    use std::os::unix::process::CommandExt;
     let started = std::time::Instant::now();
-    let output = Command::new(shell)
+    let child = Command::new(shell)
         .args([
             "-c",
             &format!(
@@ -359,8 +373,12 @@ fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time
         .env("PATH", "/usr/bin:/bin")
         .current_dir(&sandbox.project)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
         .unwrap();
+    let output = finish(child);
     (output, started.elapsed())
 }
 
@@ -466,4 +484,63 @@ fn output_written_before_a_background_child_is_kept_whole() {
     let (output, _) = pipeline(&sandbox, "/bin/bash", "./bgrep.sh");
     assert_eq!(output.stdout, "retrying connection ×3\n".as_bytes());
     assert_eq!(output.status.code(), Some(3));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_writes_the_input_itself_can_pause() {
+    use std::os::unix::process::CommandExt;
+    const WRITER: &str = r#"
+        use Socket;
+        use POSIX "mkfifo";
+        my ($r, $w);
+        my $kind = shift;
+        if ($kind eq "pipe") { pipe($r, $w) }
+        elsif ($kind eq "socket") { socketpair($r, $w, AF_UNIX, SOCK_STREAM, 0) }
+        else { mkfifo("fifo", 0600) or die }
+        if (!fork) {
+            if ($r) { close $w; open(STDIN, "<&", $r) } else { open(STDIN, "<", "fifo") }
+            exec @ARGV;
+        }
+        if ($r) { close $r } else { open($w, ">", "fifo") }
+        syswrite $w, "first\n";
+        select(undef, undef, undef, 0.6);
+        syswrite $w, "second\n";
+        close $w;
+        wait;
+        exit($? >> 8);
+    "#;
+    let sandbox = Sandbox::new();
+    sandbox.invoke(&["--version"], b"");
+    let tessbit = env!("CARGO_BIN_EXE_tessbit");
+    let direct = [tessbit, "filter", "--pipeline"];
+    let nested = [
+        "/bin/sh",
+        "-c",
+        "\"$0\" filter --pipeline; exit $?",
+        tessbit,
+    ];
+    for (kind, args) in [
+        ("pipe", &direct[..]),
+        ("pipe", &nested[..]),
+        ("socket", &direct[..]),
+        ("fifo", &direct[..]),
+    ] {
+        let child = Command::new("perl")
+            .args(["-e", WRITER, kind])
+            .args(args)
+            .env_clear()
+            .env("HOME", &sandbox.home)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&sandbox.project)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let output = finish(child);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout, "first\nsecond\n", "{kind} {args:?}");
+        assert_eq!(output.status.code(), Some(0), "{kind} {args:?}");
+    }
 }
