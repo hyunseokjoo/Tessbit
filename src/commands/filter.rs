@@ -1,8 +1,5 @@
 use super::{stage_input, warn, workspace};
-use crate::{
-    summarize::Summary,
-    trailer::{self, Ending, STDERR, Trailed},
-};
+use crate::trailer::{self, Ending, STDERR, Trailed};
 use futures_executor::block_on;
 use std::io::{self, Read, Write};
 use tessbit::{FilterEngine, Filtered, Mode, Result, Workspace};
@@ -125,9 +122,7 @@ pub fn capped(
         return Ok(None);
     };
     let cut = cut(text, &reference);
-    FilterEngine::new(&[&Summary(cut.as_bytes())])
-        .filter(original, out)
-        .map(Some)
+    FilterEngine::replace(original, cut.as_bytes(), out).map(Some)
 }
 
 pub fn repeated(
@@ -153,7 +148,7 @@ pub fn repeated(
         return Ok(None);
     };
     let candidate = shorter(&replaced)?;
-    let filtered = FilterEngine::new(&[&Summary(&candidate)]).filter(input, &mut *out)?;
+    let filtered = FilterEngine::replace(input, &candidate, &mut *out)?;
     Ok(Some(filtered))
 }
 

@@ -1,22 +1,7 @@
-//! Ordered Bit composition with a single final-output decision.
 use super::{Bit, ByteCounts, Filtered, MAX_INPUT, OutputGuard, spool::Spool};
 use crate::{Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, count_tokens};
 use std::io::{self, Read, Seek, Write};
 
-/// Runs the supplied Bits in order. Only the original and final candidate are
-/// guarded and measured; intermediate expansions are allowed.
-///
-/// An empty list streams without buffering or loading the tokenizer. Large
-/// inputs use anonymous temporary files and bounded copy buffers; if temporary
-/// storage fails, the complete original is emitted instead.
-///
-/// ```
-/// use tessbit::{Bit, FilterEngine, JsonBit, LogBit};
-/// let bits: &[&dyn Bit] = &[&LogBit, &JsonBit];
-/// let mut output = Vec::new();
-/// FilterEngine::new(bits).filter(&b"[ 1, 2 ]"[..], &mut output).unwrap();
-/// assert_eq!(output, b"[1,2]");
-/// ```
 pub struct FilterEngine<'a> {
     bits: &'a [&'a dyn Bit],
     guard: OutputGuard,
@@ -35,7 +20,6 @@ impl<'a> FilterEngine<'a> {
         self
     }
 
-    /// Returns counts only after all selected bytes and the final flush succeed.
     pub fn filter(&self, input: impl Read, output: impl Write) -> io::Result<Filtered> {
         let mut result = self.filter_with_counter(input, output, count_tokens)?;
         if result.tokens.is_ok() {
@@ -44,9 +28,10 @@ impl<'a> FilterEngine<'a> {
         Ok(result)
     }
 
-    /// Injects an exact whole-text counter without assigning a tokenizer identity.
-    /// The token guard counts before selecting output. The diagnostic byte guard
-    /// preserves the legacy contract of counting only after successful output.
+    pub fn replace(original: &[u8], shown: &[u8], output: impl Write) -> io::Result<Filtered> {
+        FilterEngine::new(&[&Prepared(shown)]).filter(original, output)
+    }
+
     pub fn filter_with_counter(
         &self,
         input: impl Read,
@@ -139,10 +124,14 @@ impl<'a> FilterEngine<'a> {
             }
             if original.write_all(&chunk[..n]).is_err() {
                 original.rewind()?;
-                // A failed append may have partially written the current chunk.
-                copy_exact(&mut original.take(size), &mut output, size)?;
+                let before_failed_chunk = size;
+                copy_exact(
+                    &mut original.take(before_failed_chunk),
+                    &mut output,
+                    before_failed_chunk,
+                )?;
                 output.write_all(&chunk[..n])?;
-                let n = size + n as u64 + io::copy(&mut input, &mut output)?;
+                let n = before_failed_chunk + n as u64 + io::copy(&mut input, &mut output)?;
                 return finish(output, n, n, Err(Unmeasured::InputTooLarge));
             }
             size += n as u64;
@@ -156,18 +145,16 @@ impl<'a> FilterEngine<'a> {
             source.rewind()?;
             let mut target = StorageWriter {
                 spool: &mut next,
-                failed: false,
+                storage_failed: false,
             };
             let result = bit.filter_large(source, &mut target);
-            if target.failed {
+            if target.storage_failed {
                 return replay(original, output, size);
             }
             result?;
             candidate = Some(next);
         }
         let candidate = candidate.unwrap();
-        // Both guards enforce the byte ceiling when exact token counting is
-        // unavailable. This also covers a single large custom Bit.
         let selected = if candidate.len <= size {
             candidate
         } else {
@@ -178,6 +165,14 @@ impl<'a> FilterEngine<'a> {
         selected.rewind()?;
         copy_exact(&mut selected, &mut output, output_size)?;
         finish(output, size, output_size, Err(Unmeasured::InputTooLarge))
+    }
+}
+
+struct Prepared<'a>(&'a [u8]);
+
+impl Bit for Prepared<'_> {
+    fn filter(&self, _: &[u8], output: &mut dyn Write) -> io::Result<()> {
+        output.write_all(self.0)
     }
 }
 
@@ -225,25 +220,40 @@ fn replay(mut original: Spool, mut output: impl Write, size: u64) -> io::Result<
     finish(output, size, size, Err(Unmeasured::InputTooLarge))
 }
 
-/// Distinguishes temporary-storage failures from errors raised by a custom Bit.
 struct StorageWriter<'a> {
     spool: &'a mut Spool,
-    failed: bool,
+    storage_failed: bool,
 }
 
 impl Write for StorageWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let result = self.spool.write(buf);
-        self.failed |= result
+        self.storage_failed |= result
             .as_ref()
             .is_err_and(|error| error.kind() != io::ErrorKind::Interrupted);
         result
     }
     fn flush(&mut self) -> io::Result<()> {
         let result = self.spool.flush();
-        self.failed |= result
+        self.storage_failed |= result
             .as_ref()
             .is_err_and(|error| error.kind() != io::ErrorKind::Interrupted);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{JsonBit, LogBit};
+
+    #[test]
+    fn listed_bits_shrink_json_after_the_log_bit() {
+        let bits: &[&dyn Bit] = &[&LogBit, &JsonBit];
+        let mut output = Vec::new();
+        FilterEngine::new(bits)
+            .filter(&b"[ 1, 2 ]"[..], &mut output)
+            .unwrap();
+        assert_eq!(output, b"[1,2]");
     }
 }
