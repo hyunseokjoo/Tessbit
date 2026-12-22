@@ -13,7 +13,6 @@ impl super::Bit for DiffBit {
     }
 }
 
-const MAX_INPUT: usize = 8 * 1024 * 1024;
 const NO_NEWLINE: &str = "\\ No newline at end of file";
 const ADDED_HEAD: usize = 6;
 const ADDED_TAIL: usize = 2;
@@ -49,7 +48,7 @@ pub fn summary(text: &str) -> Option<(String, usize)> {
 }
 
 fn unsupported(text: &str) -> bool {
-    text.len() > MAX_INPUT
+    text.len() as u64 > super::MAX_INPUT
         || text
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')

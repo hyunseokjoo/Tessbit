@@ -88,7 +88,7 @@ impl Mode {
     }
 }
 
-const MAX_INPUT: u64 = 8 * 1024 * 1024;
+pub const MAX_INPUT: u64 = 8 * 1024 * 1024;
 
 pub trait Bit {
     fn filter(&self, input: &[u8], output: &mut dyn Write) -> io::Result<()>;
