@@ -1,63 +1,225 @@
 # Tessbit code map: where things live
 
-Every command starts in `src/main.rs`: `cli::parse` turns the arguments into a
-`cli::Command`, and `commands::run` in `src/commands.rs` dispatches it to one file
-per command group in `src/commands/`. `run`, `hook`, `summarize`, `gateway`,
-`audit` and `init/detach --agent` call into their own module below. `init`, `status`,
-`stats`, `usage import`, `recall`, `bit` and `memory …` are a few lines that call
-`Workspace` methods in `store/`.
-The library crate (`src/lib.rs`) holds what commands share: filters, the
-workspace database, token counting, and stats types.
+Tessbit is one Cargo package with two crates: a binary (`src/main.rs`) and a
+library (`src/lib.rs`). This map says what to read first, follows one Bash call
+through the code, and then lists every source file.
+
+## What to read first
+
+1. `src/main.rs`: `cli::parse` turns the arguments into a `cli::Command`, and
+   `commands::run` runs it.
+2. `src/cli.rs`: the `Command` enum lists everything the program can do.
+3. `src/commands.rs`: `run` sends each `Command` to a file in `src/commands/`.
+4. `src/bits/mod.rs`: `Mode` names the filters, and `mode_bits` lists the Bits
+   that each mode runs.
+5. `src/bits/engine.rs`: `FilterEngine` runs the Bits and returns the original
+   if the result is larger.
+6. `src/hooks/claude.rs`, then `src/hooks/segments.rs`: how a Bash command is
+   rewritten to pass through Tessbit.
+7. `src/commands/filter.rs`: what the rewritten command runs.
+8. `src/store.rs`: `Workspace`, the SQLite database behind statistics, stored
+   originals, and memory.
+
+## How one Bash call passes through
+
+This is the path for Claude Code. `tessbit init --agent claude` registers
+`tessbit hook claude` for the `PreToolUse` and `PostToolUse` events. If you add
+`--store` to that `init` command, it registers `tessbit hook claude --store`, which
+lets the hook store originals. This section calls that the hook's `--store`.
+`filter` and `summarize` each have their own `--store` flag.
+
+1. **Before the command runs.** `hooks::claude::run` reads the `PreToolUse`
+   event, and `segments::rewrite` adds Tessbit to the end of each pipeline it
+   recognizes. A command without a pipe is left alone if a pipeline with a pipe
+   comes later in the script or is in the same `&&` or `||` chain. Some commands are
+   never rewritten, such as background commands and ones that read `$?`. For those
+   checks, see the start of `wrap` in `hooks/claude.rs` and of `segments::rewrite`.
+   A command it does not recognize gets the `logs` mode, but only if it is the whole
+   script and has no pipe. `segments::summary` and `segments::mode` choose what to
+   add:
+   - `tessbit summarize --store <kind> --pipeline`, only with the hook's `--store`
+     and a command that has a summarizer
+   - `tessbit filter --mode <mode> --pipeline` otherwise. The hook's `--store` also
+     adds `--cap`, and `--session` with `--label` if the event has a valid session
+     ID. It adds none of them to a command that runs under `time`. The hook never
+     adds `filter --store`.
+2. **The shell runs the rewritten command.** With `--cap`, the shell adds the
+   [trailer](#shell-trailer) after the output.
+3. **`tessbit filter` shrinks the output** in `commands::filter::filter`. The
+   mode's Bits run, unless `tessbit bit disable` turned off the `logs` or `json`
+   mode. `--session` and `--cap` turn on the other steps:
+   1. With `--cap`, `exit_status` removes the trailer.
+   2. With `--session`, `repeated` replaces lines this session has already seen with
+      a reference (`store/repeat.rs`), then runs the mode's Bits. Without
+      `--session`, or if nothing is replaced, the Bits run on the whole output.
+   3. With `--cap`, `capped` stores the original (`store/original.rs`) and cuts
+      output that is still over 8,000 characters. It does this only if the trailer
+      reports exit code 0 and has no stderr mark.
+
+   `tessbit summarize --store` goes through `summarize::stored` instead. It
+   stores the original and prints the summary, or runs the `logs` or `diff`
+   filter if the summary is not smaller or the original cannot be stored. Storing
+   originals and finding repeats both need `tessbit init` in that project.
+4. **`store/filters.rs` records the call**, and `tessbit stats` reads it back.
+   `tessbit filter --pipeline` records only calls whose output got smaller.
+5. **After the command runs.** `hooks::claude::run` gets the `PostToolUse` event.
+   If the command was not rewritten, `BashOutput` applies the same steps to its
+   stdout, always with the `logs` mode. There is no trailer here. The hook's
+   `--store` turns on the repeat step, and the cap if the command wrote nothing to
+   stderr and was not interrupted.
+
+Codex takes the same path with these differences:
+
+- It has no `PostToolUse` step.
+- `--session` comes without `--label`.
+- `hooks/codex.rs` rewrites commands only if the login shell is bash or zsh.
+- `segments::rewrite` refuses some scripts that it accepts for Claude Code, such as
+  ones with `2>&1`, `$VAR`, or more than one line.
+- A command that is not recognized is left alone. The exception is a plain
+  `cargo test` when the hook runs without its `--store`
+  (`tessbit hook codex --store`). It gets the `logs` mode.
+
+## Binary and library
+
+`main.rs` and `lib.rs` each declare their own modules, but the files sit side by
+side in `src/`. The binary uses the library through `tessbit::`. The library
+cannot use binary modules.
+
+| Crate | Modules | What belongs here |
+|-------|---------|-------------------|
+| Binary (`main.rs`) | `audit`, `cli`, `commands`, `gateway`, `hooks`, `installs`, `pipeline` (Unix), `report`, `summarize` | Commands, agent hooks, and output |
+| Library (`lib.rs`) | `bits`, `metrics`, `store`, `tokens` | Filters, the database, statistics types, and token counting. Tests, benches, and examples use these too |
+
+`tests/gateway.rs` also compiles `src/gateway.rs`, through `#[path]`. The `#[path]`
+attributes inside `gateway.rs` let that second build find `src/gateway/`.
 
 ## Source (`src/`)
 
-| Path | Responsibility | Entry point |
-|------|----------------|-------------|
-| `main.rs` | Binary entry: parse arguments, print usage, map the result to an exit code | `main` |
-| `commands.rs` | Command dispatch and helpers several commands share: `workspace`, `home`, `policy`, `filter`, `stage_input`, `warn` | `commands::run(Command)` |
-| `commands/filter.rs` | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`) and the 8,000-character cap the Claude hook shares | `filter::filter`, `filter::capped` |
-| `commands/summarize.rs` | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
-| `commands/run.rs` | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
-| `commands/stats.rs` | `tessbit stats` (text or JSON via `report/`), `status`, `usage import` | `stats::stats` |
-| `commands/audit.rs` | `tessbit audit` entry: passes the home and `CLAUDE_CONFIG_DIR` to `audit.rs` | `audit::audit` |
-| `commands/memory.rs` | `tessbit memory add/search/switch/pin/unpin/preview`, `recall`, `forget` | `memory::add` |
-| `commands/bit.rs` | `tessbit bit enable\|disable` | `bit::bit` |
-| `commands/init.rs` | `tessbit init`, `init --agent`, `detach --agent` | `init::init_agent` |
-| `commands/hook.rs` | `tessbit hook claude\|codex` | `hook::claude`, `hook::codex` |
-| `commands/gateway.rs` | `tessbit gateway` entry | `gateway::gateway` |
-| `cli.rs` | Argument parsing into `Command` | `cli::parse` |
-| `lib.rs` | Public library API (re-exports) | — |
-| `bits/` | Generic line filters ("Bits") used by `tessbit filter --mode <mode>` | `Mode::ALL`, `bits::filter` |
-| `bits/mod.rs` | `Mode` registry, `Bit` trait, `OutputGuard` | `Mode::ALL`, `Mode::parse` |
-| `bits/engine.rs` | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
-| `bits/spool.rs` | Bounded temporary storage for large input | — |
-| `bits/policy.rs` | Per-scope on/off switch for each Bit (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
-| `bits/<name>.rs` | One filter each: `diff`, `git_branch`, `git_status`, `json`, `logs` (+ `logs/large.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
-| `summarize/` | Per-tool summarizers for `tessbit summarize <kind> --keep <file>` | `summarize::run` |
-| `summarize/<tool>.rs` | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
-| `pipeline.rs` | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
-| `hooks.rs` | Declares the hook modules below | — |
-| `hooks/shared.rs` | Helpers every hook module uses: event reading, Bash event parsing, shell quoting of the tessbit path | `shared::bash_event`, `shared::shell_path` |
-| `hooks/claude.rs` | `tessbit hook claude`: Claude Code Bash hook adapter | `hooks::claude::run` |
-| `hooks/codex.rs` | `tessbit hook codex`: Codex PreToolUse adapter | `hooks::codex::run` |
-| `hooks/segments.rs` | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
-| `hooks/install.rs` | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
-| `gateway.rs` | `tessbit gateway`: loopback HTTP proxy to one model provider | `gateway::run` |
-| `gateway/connection.rs` | One client connection: local authentication gate, then the chunked relay of the provider response | `serve_connection` |
-| `gateway/provider.rs` | Provider endpoint validation and upstream request construction | `ModelProvider::prepare` |
-| `gateway/transport.rs` | Upstream HTTPS client | `Transport::exchange` |
-| `gateway/sse.rs` | Watches relayed SSE for first output text | `FirstText::feed` |
-| `gateway/tls_tests.rs` | TLS tests for `transport.rs` (test-only) | — |
-| `store.rs` | `Workspace`: SQLite path, migrations, scope/project ids | `Workspace::new`, `init` |
-| `store/*.rs` | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `recall` (`recall`), `repeat` (`filter --session`), `sessions` | `impl Workspace` methods |
-| `store/NNN_*.sql` | Schema migrations, applied in number order | — |
-| `tokens.rs` | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
-| `tokens/vocabulary.rs` | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
-| `report.rs` | Declares the binary's report modules below | — |
-| `report/metrics.rs` | Stats and usage report types (library, re-exported as `tessbit::Report` and friends) | `Report` |
-| `report/text.rs` | Text rendering of `tessbit stats` | `text::stats` |
-| `report/json.rs` | The `tessbit stats --json` shape ([stats JSON](stats-json.md)) | `json::write_stats_json` |
-| `audit.rs` | `tessbit audit`: token cost breakdown from local Claude Code and Codex transcripts | `audit::run` |
+| Path | Crate | Responsibility | Entry point |
+|------|-------|----------------|-------------|
+| `main.rs` | bin | Binary entry: parse arguments, print usage, map the result to an exit code | `main` |
+| `commands.rs` | bin | Command dispatch and helpers several commands share: `workspace`, `home`, `policy`, `filter`, `stage_input`, `warn` | `commands::run(Command)` |
+| `commands/filter.rs` | bin | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`), `filter --stderr` (`relay`), and the repeat and cap steps the Claude hook shares | `filter::filter`, `filter::repeated`, `filter::capped` |
+| `commands/summarize.rs` | bin | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
+| `commands/run.rs` | bin | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
+| `commands/stats.rs` | bin | `tessbit stats` (text or JSON via `report/`), `status`, `usage import` | `stats::stats` |
+| `commands/audit.rs` | bin | `tessbit audit` entry: passes the home and `CLAUDE_CONFIG_DIR` to `audit.rs` | `audit::audit` |
+| `commands/memory.rs` | bin | `tessbit memory add/search/switch/pin/unpin/preview`, `recall`, `forget` | `memory::add` |
+| `commands/bit.rs` | bin | `tessbit bit enable\|disable` | `bit::bit` |
+| `commands/init.rs` | bin | `tessbit init`, `init --agent`, `detach --agent` | `init::init_agent` |
+| `commands/hook.rs` | bin | `tessbit hook claude\|codex` | `hook::claude`, `hook::codex` |
+| `commands/gateway.rs` | bin | `tessbit gateway` entry | `gateway::gateway` |
+| `cli.rs` | bin | Argument parsing into `Command` | `cli::parse` |
+| `lib.rs` | lib | Public library API (re-exports) | — |
+| `bits/` | lib | Generic line filters ("Bits") used by `tessbit filter --mode <mode>` | `Mode::ALL`, `bits::filter` |
+| `bits/mod.rs` | lib | `Mode` registry, `Bit` trait, `OutputGuard` | `Mode::ALL`, `Mode::parse` |
+| `bits/engine.rs` | lib | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
+| `bits/spool.rs` | lib | Bounded temporary storage for large input | — |
+| `bits/policy.rs` | lib | `Toggle` and `BitPolicy`, the on/off switch for the `logs` and `json` modes (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
+| `bits/<name>.rs` | lib | One filter each: `diff`, `git_branch`, `git_push`, `git_status`, `json`, `logs` (+ `logs/large.rs` and its tests, `logs/large/tests.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
+| `summarize/mod.rs` | bin | `Kind` registry, and the two ways to keep the original: `--keep <file>` and `--store` | `summarize::run`, `summarize::stored` |
+| `summarize/<tool>.rs` | bin | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh` (`gh-list`), `gh_checks`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
+| `pipeline.rs` | bin | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
+| `hooks.rs` | bin | Declares the hook modules below | — |
+| `hooks/shared.rs` | bin | Helpers every hook module uses: event reading, Bash event parsing, shell quoting of the tessbit path | `shared::bash_event`, `shared::shell_path` |
+| `hooks/claude.rs` | bin | `tessbit hook claude`: Claude Code Bash hook adapter | `hooks::claude::run` |
+| `hooks/codex.rs` | bin | `tessbit hook codex`: Codex PreToolUse adapter | `hooks::codex::run` |
+| `hooks/segments.rs` | bin | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
+| `hooks/install.rs` | bin | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
+| `hooks/install/settings.rs` | bin | Read, edit, and atomically write the agent's settings JSON, keeping its key order | `read_settings`, `write_atomically` |
+| `installs.rs` | bin | `~/.tessbit/installs.jsonl`: when hooks and Bits changed, read by `tessbit audit --compare` | `installs::hook_changed`, `installs::read` |
+| `gateway.rs` | bin | `tessbit gateway`: loopback HTTP proxy to one model provider | `gateway::run` |
+| `gateway/connection.rs` | bin | One client connection: local authentication gate, then the chunked relay of the provider response | `serve_connection` |
+| `gateway/provider.rs` | bin | Provider endpoint validation and upstream request construction | `ModelProvider::prepare` |
+| `gateway/transport.rs` | bin | Upstream HTTPS client | `Transport::exchange` |
+| `gateway/sse.rs` | bin | Watches relayed SSE for first output text | `FirstText::feed` |
+| `gateway/tls_tests.rs` | bin | TLS tests for `transport.rs` (test-only) | — |
+| `store.rs` | lib | `Workspace`: SQLite path, migrations, scope/project ids | `Workspace::new`, `init` |
+| `store/git_root.rs` | lib | Finds the git worktree root that identifies a scope and its project | `worktree_root`, `verified_common_dir` |
+| `store/*.rs` | lib | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `policy` (`bit`), `recall` (`recall`, `forget`), `repeat` (`filter --session`), `sessions` | `impl Workspace` methods |
+| `store/NNN_*.sql` | lib | Schema migrations, applied in number order. Each one is also listed in `MIGRATIONS` in `store.rs` | — |
+| `tokens.rs` | lib | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
+| `tokens/vocabulary.rs` | lib | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
+| `metrics.rs` | lib | Stats and usage report types (re-exported as `tessbit::Report` and friends) | `Report` |
+| `report.rs` | bin | Declares the binary's report modules below | — |
+| `report/text.rs` | bin | Text rendering of `tessbit stats` | `text::stats` |
+| `report/json.rs` | bin | The `tessbit stats --json` shape ([stats JSON](stats-json.md)) | `json::write_stats_json` |
+| `audit.rs` | bin | `tessbit audit`: token cost breakdown from local Claude Code and Codex transcripts | `audit::run` |
+| `audit/prefix.rs` | bin | What the first request of a session is made of | `Composition::report` |
+| `audit/longctx.rs` | bin | Cost of long contexts and compactions | `LongContext::report` |
+| `audit/compare.rs` | bin | `tessbit audit --compare`: usage before and after an install change | `compare::run` |
+
+## Shell trailer
+
+A pipe carries only stdout, so with `--cap` the rewritten command writes up to two
+marks into the output. Both start with the byte `0x1e`, written `\036` in the shell and
+`\x1e` in Rust.
+
+| Mark | Meaning | Written by | Read by |
+|------|---------|------------|---------|
+| `tessbit-exit:<code>` | The command's exit code. `tessbit filter` exits with it | `STATUS` in `hooks/segments.rs` | `EXIT` and `exit_status` in `commands/filter.rs` |
+| `tessbit-stderr` | The command wrote to stderr, so its output is not cut. Claude Code only, and only for a command without a pipe | `relay` in `commands/filter.rs`, run as `tessbit filter --stderr`. `RELAY` in `hooks/segments.rs` starts it and writes the mark itself if `relay` fails | `STDERR` and `exit_status` in `commands/filter.rs` |
+
+If you change a mark, change both files. For input over 8 MiB, `Trailed` removes
+the trailer while streaming, and nothing is cut.
+
+## Limits and constants
+
+Some values are repeated in several files. Change every place in the row.
+
+| Limit | Value | Defined in |
+|-------|-------|------------|
+| Largest input held in memory. Larger input is streamed or passed through | 8 MiB | `MAX_INPUT` in `bits/mod.rs` and `bits/diff.rs`; `LIMIT` in `commands/filter.rs`, `commands/run.rs`, and `summarize/mod.rs` |
+| Largest hook event. Larger events are ignored | 8 MiB | `MAX_EVENT_BYTES` in `hooks/shared.rs` |
+| Longest filtered output that is not cut | 8,000 characters | `MAX_CHARS` in `commands/filter.rs` |
+| Kept at each end of a cut output, besides lines that match `ERRORS` | Up to 3,800 characters | `KEEP_CHARS` in `commands/filter.rs` |
+| Longest rewritten command | 10,000 bytes | `MAX_COMMAND` in `hooks/segments.rs` |
+| Command label kept with an output | 120 bytes | `LABEL` in `hooks/segments.rs`, `MAX_LABEL` in `store/repeat.rs` |
+| Shortest repeat that becomes a reference, and the window used to find it | 12 lines, 6 lines | `MIN_LINES`, `WINDOW` in `store/repeat.rs` |
+| Largest output checked for repeats | 30,000 bytes | `MAX_SHOWN` in `store/repeat.rs` |
+| Earlier outputs compared per session | 20 | `RECENT` in `store/repeat.rs` |
+| Shortest repeated block the `logs` mode folds | 6 lines and 120 non-space characters | `MIN_FOLD_LINES`, `MIN_FOLD_CHARS` in `bits/logs.rs` |
+| Stored originals kept per scope | 256, and 64 MiB compressed | `KEEP_ORIGINALS`, `KEEP_COMPRESSED_BYTES` in `store/original.rs` |
+| Length of a reference such as `orig_000000000000` | 17 characters | `SHORT_REFERENCE` in `store/original.rs`. Placeholders of the same length are in `commands/filter.rs`, `commands/run.rs`, `summarize/mod.rs`, and `store/repeat.rs` |
+| Longest token span that is counted | 64 KiB | `MAX_TOKEN_SPAN_BYTES` in `tokens.rs` |
+
+## Which tests cover what
+
+Many source files also have unit tests in the same file. Paths in the second
+column are under `tests/`. Commands that only call `Workspace` are tested with the
+`store/` file they call.
+
+| Source | Tests |
+|--------|-------|
+| `cli.rs`, `main.rs` | `cli.rs` |
+| `commands/filter.rs` | `hooks/hook_cap.rs`, `hooks/hook_repeat.rs`, `store/store_original.rs` |
+| `commands/run.rs` | `run.rs`, `run_recall.rs` |
+| `commands/summarize.rs`, `summarize/mod.rs` | `summarize/store.rs`, `hooks/hook_recall.rs` |
+| `summarize/<tool>.rs` | `summarize/<tool>.rs`, except `cargo` in `summarize/build.rs`, `git_show` in `summarize/show.rs`, and `gh_checks` in `summarize/gh.rs` |
+| `bits/engine.rs` | `bits/bit_engine.rs`, `bits/filter_tokens.rs` |
+| `bits/policy.rs`, `store/policy.rs` | `bits/bit_policy.rs` |
+| `bits/logs/large.rs`, `bits/spool.rs` | `bits/large_logs.rs` |
+| `bits/mod.rs`, `bits/json.rs`, `bits/logs.rs` | `cli.rs` |
+| Other `bits/<name>.rs` | `bits/<name>.rs` |
+| `tokens.rs` | `bits/filter_tokens.rs` |
+| `hooks/claude.rs`, `pipeline.rs` | `hooks/hook_claude.rs` |
+| `hooks/codex.rs` | `hooks/hook_codex.rs` |
+| `commands/hook.rs`, `hooks/shared.rs` | `hooks/hook_claude.rs`, `hooks/hook_codex.rs` |
+| `hooks/segments.rs` | `hooks/hook_segments.rs` |
+| `commands/init.rs`, `hooks/install.rs`, `hooks/install/settings.rs` | `hooks/agent_claude.rs`, `hooks/agent_codex.rs` |
+| `store.rs`, `store/git_root.rs` | `store/migrations.rs`, `store/project_scope.rs`, `store/workspace/identity.rs`, `hooks/hook_uninit.rs`, `pr32_regressions.rs` |
+| `store/filters.rs` | `store/workspace/measurements.rs`, `report/token_report.rs`, `report/report_bytes.rs` |
+| `store/usage.rs` | `store/workspace/usage_import.rs`, `pr32_regressions.rs` |
+| `store/memory.rs` | `store/memory_delivery.rs`, `store/memory_notes.rs`, `store/memory_search.rs`, `store/memory_spaces.rs` |
+| `store/original.rs`, `store/recall.rs` | `store/store_original.rs`, `store/recall.rs` |
+| `store/repeat.rs` | `hooks/hook_repeat.rs` |
+| `store/sessions.rs` | `store/local_sessions.rs` |
+| `store/gateway.rs` | `gateway/forwarding.rs` |
+| `metrics.rs`, `report/text.rs`, `report/json.rs` | `report/token_report.rs`, `report/report_bytes.rs`, `report/stats_display.rs`, `report/stats_json.rs` |
+| `commands/audit.rs`, `audit.rs`, `audit/prefix.rs`, `audit/longctx.rs` | `audit.rs` |
+| `audit/compare.rs` | Unit tests in the same file only |
+| `installs.rs` | `hooks/agent_claude.rs` |
+| `commands/gateway.rs`, `gateway.rs`, `gateway/*.rs` | `gateway/*.rs` |
 
 ## Outside `src/`
 
@@ -69,8 +231,15 @@ workspace database, token counting, and stats types.
 | `tests/fixtures/` | Recorded tool output |
 | `benches/filters.rs` | `cargo bench` throughput for filters |
 | `benchmarks/` | Token comparison against rtk (`compare.py`, `corpus.py`, `RESULTS.md`) |
-| `examples/` | Offline filter and task-cost evaluations |
+| `examples/` | Offline filter and task-cost evaluations, and the token counter `benchmarks/` uses (`replay_counts.rs`) |
+| `build.rs` | Sets `TESSBIT_COMMIT`, the commit built into the binary |
 | `assets/` | Embedded tokenizer ranks ([how to regenerate](tokenizer-ranks.md)) |
 | `npm/`, `pyproject.toml`, `scripts/` | npm and Python wheel packaging |
 | `.github/workflows/ci.yml` | CI checks |
-| `docs/` | This map, [Gateway](GATEWAY.md), [stats JSON](stats-json.md), [audit JSON](audit-json.md) |
+| `docs/` | This map, [Gateway](GATEWAY.md), [stats JSON](stats-json.md), [audit JSON](audit-json.md), [tokenizer ranks](tokenizer-ranks.md) |
+
+## Adding a document
+
+`.gitignore` ignores `/docs/`, so Git does not show a new file there. Add it by
+its exact name with `git add -f docs/<name>.md`. Files that are already tracked
+need no flag.
