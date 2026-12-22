@@ -37,22 +37,26 @@ pub enum Kind {
 }
 
 impl Kind {
+    const ALL: [Self; 13] = [
+        Self::CargoBuild,
+        Self::CargoTest,
+        Self::Pytest,
+        Self::Diff,
+        Self::Logs,
+        Self::Json,
+        Self::Vitest,
+        Self::Tsc,
+        Self::GhList,
+        Self::GhChecks,
+        Self::GitLog,
+        Self::GitShow,
+        Self::Jest,
+    ];
+
     pub fn parse(name: &str) -> Option<Self> {
         match name {
-            "cargo-build" | "cargo-check" | "cargo-clippy" => Some(Self::CargoBuild),
-            "cargo-test" => Some(Self::CargoTest),
-            "pytest" => Some(Self::Pytest),
-            "diff" => Some(Self::Diff),
-            "logs" => Some(Self::Logs),
-            "json" => Some(Self::Json),
-            "vitest" => Some(Self::Vitest),
-            "tsc" => Some(Self::Tsc),
-            "gh-list" => Some(Self::GhList),
-            "gh-checks" => Some(Self::GhChecks),
-            "git-log" => Some(Self::GitLog),
-            "git-show" => Some(Self::GitShow),
-            "jest" => Some(Self::Jest),
-            _ => None,
+            "cargo-check" | "cargo-clippy" => Some(Self::CargoBuild),
+            _ => Self::ALL.into_iter().find(|kind| kind.name() == name),
         }
     }
 
