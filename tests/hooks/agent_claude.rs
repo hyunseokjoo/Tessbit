@@ -378,7 +378,12 @@ fn a_new_settings_file_is_private() {
 fn registering_from_another_path_replaces_the_old_entries() {
     let sandbox = Sandbox::new("2.1.121");
     let old = sandbox.0.join("bin/old-tessbit");
-    fs::copy(env!("CARGO_BIN_EXE_tessbit"), &old).unwrap();
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_tessbit"))
+        .arg(&old)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     let output = Command::new(&old)
         .args(["init", "--agent", "claude"])
         .env_clear()
