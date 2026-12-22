@@ -6,6 +6,7 @@ mod hooks;
 mod installs;
 mod pipeline;
 mod report;
+mod shrink;
 mod summarize;
 mod trailer;
 

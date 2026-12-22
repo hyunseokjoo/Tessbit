@@ -1,6 +1,6 @@
 use super::segments::{self, Agent};
 use super::shared::{Object, bash_event, read, session};
-use futures_executor::block_on;
+use crate::shrink;
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
@@ -145,49 +145,19 @@ pub fn run(
     let Some(response) = BashOutput::parse(&bytes, &stem, store) else {
         return Ok(());
     };
-    let mut shown = Vec::new();
     let session = response.session.as_ref().map(|id| format!("claude:{id}"));
-    let repeated = match session {
-        Some(session) => crate::commands::repeated(
-            workspace,
-            Mode::Logs,
-            &session,
-            response.command.as_deref(),
-            response.stdout.as_bytes(),
-            &mut shown,
-        )?,
-        None => None,
-    };
-    let (name, measured) = match repeated {
-        Some(measured) => (crate::commands::REPEAT, measured),
-        None => (
-            Mode::Logs.name(),
-            crate::commands::policy(workspace).filter_with(
-                Mode::Logs,
-                response.stdout.as_bytes(),
-                &mut shown,
-                tessbit::filter,
-            )?,
-        ),
-    };
-    let mut capped = Vec::new();
-    let (name, measured, shown) = match response.cap {
-        true => match crate::commands::capped(
-            workspace,
-            response.stdout.as_bytes(),
-            &shown,
-            &mut capped,
-        )? {
-            Some(measured) => (crate::commands::CAP, measured, capped),
-            None => (name, measured, shown),
-        },
-        false => (name, measured, shown),
-    };
+    let mut shown = Vec::new();
+    let (name, measured) = shrink::shrink(
+        Some(workspace),
+        Mode::Logs,
+        session.as_deref(),
+        response.command.as_deref(),
+        response.stdout.as_bytes(),
+        response.cap,
+        &mut shown,
+    )?;
     if response.write_replacement(shown, output)? {
-        let recorded = match Mode::parse(name) {
-            Some(mode) => block_on(workspace.record_reduction(mode, measured)),
-            None => block_on(workspace.record_as(name, measured)),
-        };
+        let recorded = shrink::record(workspace, name, measured, true);
         if let Err(err) = recorded {
             eprintln!("tessbit: statistics unavailable: {err}");
         }
