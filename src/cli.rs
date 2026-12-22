@@ -286,4 +286,275 @@ mod tests {
     fn reject_unknown_mode() {
         assert!(parse(["filter", "--mode", "raw"].into_iter().map(Into::into)).is_err());
     }
+
+    fn parse_line(line: &str) -> Result<Command, ()> {
+        parse(line.split_whitespace().map(Into::into))
+    }
+
+    #[test]
+    fn every_usage_form_parses() {
+        let stats = |daily, json, all| Command::Stats { daily, json, all };
+        let audit = |days, json, compare: Option<&str>| Command::Audit {
+            days,
+            json,
+            compare: compare.map(Into::into),
+        };
+        let filter = |mode, store, pipeline, cap| Command::Filter {
+            mode,
+            store,
+            pipeline,
+            session: None,
+            label: None,
+            cap,
+        };
+        let session = |label: Option<&str>, pipeline, cap| Command::Filter {
+            mode: Mode::Logs,
+            store: false,
+            pipeline,
+            session: Some("claude:1".into()),
+            label: label.map(Into::into),
+            cap,
+        };
+        let run = |args: &[&str], store| Command::Run {
+            program: "cargo".into(),
+            args: args.iter().map(Into::into).collect(),
+            store,
+        };
+        let bit = |enabled| Command::Bit {
+            name: "compression.logs".into(),
+            enabled,
+        };
+        let summarize_store = |kind, pipeline| Command::SummarizeStore { kind, pipeline };
+        use summarize::Kind;
+        for (line, expected) in [
+            ("--version", Command::Version),
+            ("init", Command::Init),
+            (
+                "init --agent claude",
+                Command::InitAgent(Agent::Claude, false),
+            ),
+            (
+                "init --agent codex --store",
+                Command::InitAgent(Agent::Codex, true),
+            ),
+            ("detach --agent claude", Command::DetachAgent(Agent::Claude)),
+            ("detach --agent codex", Command::DetachAgent(Agent::Codex)),
+            ("status", Command::Status),
+            ("memory add", Command::MemoryAdd),
+            ("memory search query", Command::MemorySearch("query".into())),
+            ("memory switch name", Command::MemorySwitch("name".into())),
+            ("memory pin 7", Command::MemoryPin(7)),
+            ("memory pin -7", Command::MemoryPin(-7)),
+            ("memory unpin", Command::MemoryUnpin),
+            ("memory preview", Command::MemoryPreview),
+            ("usage import", Command::ImportUsage),
+            ("stats", stats(false, false, false)),
+            ("stats --daily", stats(true, false, false)),
+            ("stats --json", stats(false, true, false)),
+            ("stats --all", stats(false, false, true)),
+            ("stats --all --json --daily", stats(true, true, true)),
+            ("audit", audit(14, false, None)),
+            ("audit --days 3", audit(3, false, None)),
+            ("audit --compare v1.2.3", audit(14, false, Some("v1.2.3"))),
+            ("audit --compare --json", audit(14, false, Some("--json"))),
+            (
+                "audit --compare 2026-12-20T00:00:00Z --json --days 3",
+                audit(3, true, Some("2026-12-20T00:00:00Z")),
+            ),
+            ("bit enable compression.logs", bit(true)),
+            ("bit disable compression.logs", bit(false)),
+            ("filter", filter(Mode::Pass, false, false, false)),
+            (
+                "filter --mode logs",
+                filter(Mode::Logs, false, false, false),
+            ),
+            (
+                "filter --pipeline --store --mode json",
+                filter(Mode::Json, true, true, false),
+            ),
+            (
+                "filter --cap --pipeline",
+                filter(Mode::Pass, false, true, true),
+            ),
+            (
+                "filter --mode logs --session claude:1",
+                session(None, false, false),
+            ),
+            (
+                "filter --cap --label text --session claude:1 --pipeline --mode logs",
+                session(Some("text"), true, true),
+            ),
+            ("filter --stderr --pipeline", Command::Relay),
+            ("recall ref", Command::Recall("ref".into())),
+            ("forget ref", Command::Forget("ref".into())),
+            ("run -- cargo", run(&[], false)),
+            ("run --store -- cargo test", run(&["test"], true)),
+            (
+                "run -- cargo test -- --store",
+                run(&["test", "--", "--store"], false),
+            ),
+            ("hook claude", Command::HookClaude(false)),
+            ("hook claude --store", Command::HookClaude(true)),
+            ("hook codex", Command::HookCodex(false)),
+            ("hook codex --store", Command::HookCodex(true)),
+            (
+                "summarize pytest --keep new.log",
+                Command::Summarize(Kind::Pytest, "new.log".into()),
+            ),
+            (
+                "summarize --store pytest",
+                summarize_store(Kind::Pytest, false),
+            ),
+            (
+                "summarize --store pytest --pipeline",
+                summarize_store(Kind::Pytest, true),
+            ),
+            (
+                "summarize pytest --store",
+                summarize_store(Kind::Pytest, false),
+            ),
+            (
+                "summarize pytest --store --pipeline",
+                summarize_store(Kind::Pytest, true),
+            ),
+            ("gateway", Command::Gateway("127.0.0.1:0".parse().unwrap())),
+            (
+                "gateway --listen 127.0.0.1:8080",
+                Command::Gateway("127.0.0.1:8080".parse().unwrap()),
+            ),
+        ] {
+            assert_eq!(parse_line(line), Ok(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn malformed_requests_are_rejected() {
+        for line in [
+            "",
+            "unknown",
+            "--version extra",
+            "init extra",
+            "init --agent",
+            "init --agent unknown",
+            "init --agent claude --store --store",
+            "init --store --agent claude",
+            "detach",
+            "detach --agent unknown",
+            "detach --agent claude --store",
+            "status extra",
+            "memory",
+            "memory unknown",
+            "memory add extra",
+            "memory search",
+            "memory search two words",
+            "memory switch",
+            "memory pin",
+            "memory pin seven",
+            "memory unpin 7",
+            "memory preview extra",
+            "usage",
+            "usage import extra",
+            "stats --unknown",
+            "stats --daily --daily",
+            "stats --json --json",
+            "stats --all --all",
+            "audit extra",
+            "audit --json --json",
+            "audit --days 3 --days 4",
+            "audit --days -1",
+            "audit --compare a --json --compare b",
+            "bit",
+            "bit enable",
+            "bit toggle compression.logs",
+            "bit enable compression.logs extra",
+            "filter extra",
+            "filter --mode",
+            "filter --mode logs --mode logs",
+            "filter --store --store",
+            "filter --pipeline --pipeline",
+            "filter --cap --cap",
+            "filter --session",
+            "filter --session a --session b",
+            "filter --session a --label b --label c",
+            "filter --session a --label",
+            "filter --label text",
+            "filter --store --session claude:1",
+            "filter --store --cap",
+            "filter --stderr",
+            "filter --pipeline --stderr",
+            "filter --stderr --pipeline --cap",
+            "recall",
+            "recall ref extra",
+            "forget",
+            "forget ref extra",
+            "run",
+            "run cargo",
+            "run --",
+            "run --store --store -- cargo",
+            "run --unknown -- cargo",
+            "hook",
+            "hook unknown",
+            "hook claude --store --store",
+            "hook claude --unknown",
+            "summarize",
+            "summarize pytest",
+            "summarize --keep new.log",
+            "summarize pytest --keep",
+            "summarize unknown --keep new.log",
+            "summarize --store --keep new.log",
+            "summarize --store",
+            "summarize --store unknown",
+            "summarize --store --store pytest",
+            "summarize pytest --store --store",
+            "summarize pytest --pipeline --store",
+            "summarize --store pytest --pipeline --pipeline",
+            "gateway --listen",
+            "gateway --listen localhost",
+            "gateway --listen 127.0.0.1:8080 extra",
+        ] {
+            assert_eq!(parse_line(line), Err(()), "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_paths_and_child_arguments_may_be_non_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = || OsString::from_vec(vec![0xff]);
+        let parse_raw = |line: &str| {
+            parse(
+                line.split_whitespace()
+                    .map(|word| if word == "RAW" { raw() } else { word.into() }),
+            )
+        };
+        assert_eq!(
+            parse_raw("summarize pytest --keep RAW"),
+            Ok(Command::Summarize(summarize::Kind::Pytest, raw()))
+        );
+        assert_eq!(
+            parse_raw("run -- RAW RAW"),
+            Ok(Command::Run {
+                program: raw(),
+                args: vec![raw()],
+                store: false,
+            })
+        );
+        for line in [
+            "RAW",
+            "init --agent RAW",
+            "memory RAW",
+            "memory search RAW",
+            "stats RAW",
+            "audit --compare RAW",
+            "bit enable RAW",
+            "filter --session RAW",
+            "recall RAW",
+            "hook RAW",
+            "summarize RAW --keep new.log",
+            "summarize --store RAW",
+            "gateway --listen RAW",
+        ] {
+            assert_eq!(parse_raw(line), Err(()), "{line}");
+        }
+    }
 }

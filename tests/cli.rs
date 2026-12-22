@@ -91,6 +91,14 @@ fn unknown_mode_prints_only_diagnostics() {
 }
 
 #[test]
+fn every_rejected_request_prints_the_same_usage() {
+    let expected = invoke(&["filter", "--mode", "unknown"], b"");
+    for args in [&[][..], &["help"], &["audit", "--compare"]] {
+        assert_eq!(invoke(args, b""), expected, "{args:?}");
+    }
+}
+
+#[test]
 fn every_listed_mode_parses_back() {
     for mode in tessbit::Mode::ALL {
         assert_eq!(tessbit::Mode::parse(mode.name()), Some(mode));
