@@ -219,6 +219,39 @@ if their own roots stay put. Symlink aliases resolve to the same canonical ident
 No existing records are migrated, merged, or connected by this API; `init` and storage
 continue to use scope IDs.
 
+### Diffs and search results in mixed output
+
+`diff` and `matches` shrink the parts they recognize and keep every other line as is.
+
+- `filter --mode diff` and `summarize diff` handle each file section by itself. Lines before, between and after the sections stay, such as `git status` output, a diffstat or the start of a section that `tail` cut off.
+- When the input ends inside a hunk, at the end of a line, the last section is still shortened. `summarize diff` keeps every line of that hunk and adds `… input ends inside this hunk`. `filter` adds nothing, because the hunk header has the full line counts. When the input ends without a final newline, as `head -c` can leave it, a section whose last hunk is cut stays unchanged.
+- `summarize diff` also keeps every line of a hunk when the line after it starts with a space, `-` or `+`, because the hunk may have been cut and the lines may come from another command. The exception is when the next two lines start with `--- ` and `+++ `, because the next file of a diff starts that way.
+- `summarize diff` and `summarize git-show` can hide output of another command in one case. When a hunk was cut and the output after it exactly fills the line counts in the hunk header, that output looks the same as the rest of the hunk. In `{ git diff | head -n 11; git status --short; }`, two ` M <path>` lines can take the place of the last two context lines. The `[N omitted | …]` line counts the hidden lines and says how to see the original, which has them.
+- `filter --mode matches` groups each block of search results by file. A file with a match such as `12:34:56` in its text keeps its original lines, because the line number is unclear. If no match in the input has a clear line number, all matches are grouped by file as matches without line numbers.
+- `filter` keeps the whole input when a line it would keep could be read as the notation below. Examples are a line that looks like a file path or a `3-5:` range next to grouped matches.
+- A diff made with `--no-prefix` and any output with ANSI colors stay unchanged.
+
+The rules below restore output that `filter` shortened. `filter` does not mark output that it left unchanged. Do not apply the rules if the input already had this form, such as `rg --heading` output or a diff without `diff --git` lines.
+
+To restore the output of `filter --mode diff`, put back the `diff --git a/<path> b/<path>` line of each shortened file section:
+
+1. Find each place where three lines in a row start with `--- `, `+++ ` and `@@ `. The first two must name `a/<path>` and `b/<path>` with the same path, or one of them must be `/dev/null`. Skip a path with a space, a tab, `"` or `\`, because such a section is never shortened.
+2. Skip the place if the last `diff --git` line between it and the place before it is already the line to put back.
+3. Put the line above the `--- ` line. If one or two lines directly above `--- ` start with `new file mode `, `deleted file mode ` or `index `, put it above those.
+
+To restore the output of `filter --mode matches`, first expand the `… N lines:` lines, then read from top to bottom and use the first row that fits. If the input itself had a line that starts with `<number>:`, `<number>-` or `:`, nothing was grouped, so stop after the first step.
+
+| Output | Original |
+| --- | --- |
+| `… 3 lines: <text>{4..6}<text>` | 3 lines with 4, 5 and 6 in place of `{4..6}`. Every range in the line moves by one per line, and `{6..4}` counts down. Numbers with leading zeros keep their width |
+| `12-14:` or `12-14-` alone on a line | The next 3 lines are the texts of lines 12, 13 and 14, each without its number. The last character is the separator, as in the two rows below |
+| `12:<text>` | `<path>:12:<text>`, a match |
+| `12-<text>` | `<path>-12-<text>`, a context line |
+| `:<text>` | `<path>:<text>`, a match without a line number |
+| `--` | The same line. The path still applies |
+| A line without a colon, right above a line that starts with `<number>:`, `<number>-` or `:` | The `<path>` for the lines below it, not a line of the original |
+| Any other line | The same line |
+
 ### JSON summaries
 
 `tessbit summarize json --keep <file>` and `tessbit summarize --store json` shorten JSON such as a `gh api` response. Members stay in input order and the result is still valid JSON, followed by one restore line if values were omitted.
