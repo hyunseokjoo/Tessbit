@@ -137,6 +137,21 @@ fn without_a_store_or_a_gain_the_output_is_the_logs_filter() {
 }
 
 #[test]
+fn a_recall_command_in_the_body_is_not_the_footer_reference() {
+    let fixture = Fixture::new();
+    fixture.ok("a", &["init"], b"");
+    let first = "tessbit recall orig_000000000000";
+    let input = format!("{first}\n{}", "same line\n".repeat(400));
+    let out = fixture.ok("a", &["summarize", "--store", "logs"], input.as_bytes());
+    let text = std::str::from_utf8(&out.stdout).unwrap();
+    assert_eq!(text.lines().next(), Some(first));
+    let reference = reference(&out.stdout);
+    assert_ne!(reference, "orig_000000000000");
+    let back = fixture.ok("a", &["recall", &reference], b"");
+    assert_eq!(back.stdout, input.as_bytes());
+}
+
+#[test]
 fn store_flags_are_exact() {
     let fixture = Fixture::new();
     for args in [
