@@ -11,7 +11,10 @@ mod summarize;
 
 pub use filter::{CAP, REPEAT, capped, repeated};
 
-use crate::cli::{self, Command};
+use crate::{
+    cli::{self, Command},
+    pipeline::warn,
+};
 use futures_executor::block_on;
 use std::{
     env,
@@ -32,24 +35,6 @@ fn home() -> Result<std::path::PathBuf> {
 
 fn workspace() -> Result<Workspace> {
     Workspace::new(&env::current_dir()?, &home()?)
-}
-
-static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn stage_input(pipeline: bool) -> Box<dyn Read> {
-    crate::outlive_interrupts();
-    QUIET.store(pipeline, std::sync::atomic::Ordering::Relaxed);
-    match pipeline {
-        #[cfg(unix)]
-        true => Box::new(crate::pipeline::StageInput::new()),
-        _ => Box::new(io::stdin().lock()),
-    }
-}
-
-fn warn(message: std::fmt::Arguments) {
-    if !QUIET.load(std::sync::atomic::Ordering::Relaxed) {
-        let _ = writeln!(io::stderr().lock(), "{message}");
-    }
 }
 
 pub fn policy(ws: &Workspace) -> BitPolicy {

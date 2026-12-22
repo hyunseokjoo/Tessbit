@@ -1,5 +1,8 @@
-use super::{stage_input, warn, workspace};
-use crate::trailer::{self, Ending, STDERR, Trailed};
+use super::workspace;
+use crate::{
+    pipeline::{finish_stage, nested_stage_input, stage_input, warn},
+    trailer::{self, Ending, STDERR, Trailed},
+};
 use futures_executor::block_on;
 use std::io::{self, Read, Write};
 use tessbit::{FilterEngine, Filtered, Mode, Result, Workspace};
@@ -13,16 +16,11 @@ const PLACEHOLDER: &str = "orig_000000000000";
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
 
 pub fn relay(out: &mut impl Write) -> Result<()> {
-    #[cfg(unix)]
-    crate::pipeline::nest();
-    if io::copy(&mut stage_input(true), out)? > 0 {
+    if io::copy(&mut nested_stage_input(), out)? > 0 {
         out.write_all(STDERR)?;
     }
     out.flush()?;
-    #[cfg(unix)]
-    if crate::pipeline::detached() {
-        crate::pipeline::drain_in_background();
-    }
+    finish_stage(out)?;
     Ok(())
 }
 
@@ -229,11 +227,7 @@ pub fn filter(
     } else {
         (mode.name(), super::filter(mode, input, &mut *out)?)
     };
-    #[cfg(unix)]
-    if crate::pipeline::detached() {
-        out.flush()?;
-        crate::pipeline::drain_in_background();
-    }
+    finish_stage(out)?;
     let recorded = workspace().and_then(|ws| match Mode::parse(name) {
         Some(mode) if pipeline => block_on(ws.record_reduction(mode, filtered)),
         Some(mode) => block_on(ws.record(mode, filtered)),

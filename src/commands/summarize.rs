@@ -1,5 +1,8 @@
-use super::{filter, stage_input, warn, workspace};
-use crate::summarize::Kind;
+use super::{filter, workspace};
+use crate::{
+    pipeline::{finish_stage, stage_input, warn},
+    summarize::Kind,
+};
 use futures_executor::block_on;
 use std::{
     ffi::OsString,
@@ -31,11 +34,7 @@ pub fn store(kind: Kind, pipeline: bool, mut out: &mut impl Write) -> Result<()>
         },
         |mode, input, out| filter(mode, input, out).map_err(io::Error::other),
     )?;
-    #[cfg(unix)]
-    if crate::pipeline::detached() {
-        out.flush()?;
-        crate::pipeline::drain_in_background();
-    }
+    finish_stage(out)?;
     if let Some(ws) = &ws
         && let Err(err) = block_on(ws.record_as(&name, filtered))
     {
