@@ -1,18 +1,71 @@
-//! Recognize a complete verbose pytest run. Do not classify traceback lines as results.
-//! Passing rows, the session header (platform, rootdir, ...), progress
-//! columns and the warnings docs link are dropped; the original is kept.
-//! A long failure block becomes `FAILED id`, `file:line > source` and its first
-//! `E` line; warnings become counts per location and kind. Anything the parser
-//! cannot account for stays verbatim.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    str::Lines,
+};
 
-fn heading(line: &str, title: &str) -> bool {
-    line.starts_with("===") && line.ends_with("===") && line.trim_matches('=').trim() == title
+const SESSION_START: &str = "test session starts";
+const VERBOSE_COLLECTING_PREFIX: &str = "collecting ... ";
+const WARNINGS_DOCS_PREFIX: &str = "-- Docs: https://docs.pytest.org/";
+const WARNING_LOCATION_INDENT: &str = "  ";
+const WARNING_SOURCE_INDENT: &str = "    ";
+
+struct Totals<'a> {
+    counts: &'a str,
+    by_status: [usize; 4],
+    warnings: usize,
 }
 
-/// `(name, status, row without its progress column)`.
-fn row(line: &str) -> Option<(&str, &str, &str)> {
-    let line = match line
+struct Header<'a> {
+    collected: usize,
+    root: Option<&'a str>,
+}
+
+struct Row<'a> {
+    id: &'a str,
+    status: &'a str,
+    without_progress: &'a str,
+}
+
+struct ResultRows<'a> {
+    failed_ids: HashSet<&'a str>,
+    not_passed: Vec<Row<'a>>,
+}
+
+struct Section<'a> {
+    heading: Option<&'a str>,
+    lines: Vec<&'a str>,
+}
+
+struct SingleFrameFailure<'a> {
+    location: &'a str,
+    source: &'a str,
+    errors: Vec<&'a str>,
+}
+
+#[derive(Default)]
+struct RenderedFailures<'a> {
+    collapsed_ids: HashSet<&'a str>,
+    first_errors: HashMap<&'a str, &'a str>,
+}
+
+struct WarningGroup<'a> {
+    location: &'a str,
+    kind: &'a str,
+    count: usize,
+}
+
+fn title(line: &str) -> Option<&str> {
+    (line.starts_with("===") && line.ends_with("===")).then(|| line.trim_matches('=').trim())
+}
+
+fn collected(line: &str) -> Option<&str> {
+    line.strip_prefix(VERBOSE_COLLECTING_PREFIX)
+        .unwrap_or(line)
+        .strip_prefix("collected ")
+}
+
+fn row(line: &str) -> Option<Row<'_>> {
+    let without_progress = match line
         .strip_suffix("%]")
         .and_then(|row| row.rsplit_once(" ["))
     {
@@ -24,45 +77,49 @@ fn row(line: &str) -> Option<(&str, &str, &str)> {
         }
         None => line,
     };
-    // Parametrized ids may contain spaces inside `[...]`, so try every split.
-    // Only SKIPPED and XFAIL may carry a `(reason)`.
-    line.match_indices(' ').find_map(|(at, _)| {
-        let (name, rest) = (&line[..at], &line[at + 1..]);
-        let (status, reason) = rest.split_once(' ').unwrap_or((rest, ""));
-        let (file, test) = name.split_once("::")?;
-        let plain = name.split_once('[').map_or(name, |(plain, _)| plain);
-        (file.ends_with(".py")
-            && !test.is_empty()
-            && !plain.contains(' ')
-            && (plain == name || name.ends_with(']'))
-            && matches!(
-                status,
-                "PASSED" | "FAILED" | "SKIPPED" | "XFAIL" | "XPASS" | "ERROR"
-            )
-            && (reason.is_empty()
-                || matches!(status, "SKIPPED" | "XFAIL")
-                    && reason.starts_with('(')
-                    && reason.ends_with(')')))
-        .then_some((name, status, line))
+    without_progress
+        .match_indices(' ')
+        .find_map(|(space, _)| row_split_at(without_progress, space))
+}
+
+fn row_split_at(line: &str, space: usize) -> Option<Row<'_>> {
+    let (id, rest) = (&line[..space], &line[space + 1..]);
+    let (status, reason) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (file, test) = id.split_once("::")?;
+    let before_parameters = id.split_once('[').map_or(id, |(before, _)| before);
+    let id_is_complete = file.ends_with(".py")
+        && !test.is_empty()
+        && !before_parameters.contains(' ')
+        && (before_parameters == id || id.ends_with(']'));
+    let status_is_known = matches!(
+        status,
+        "PASSED" | "FAILED" | "SKIPPED" | "XFAIL" | "XPASS" | "ERROR"
+    );
+    let status_may_have_reason = matches!(status, "SKIPPED" | "XFAIL");
+    let reason_is_valid = reason.is_empty()
+        || status_may_have_reason && reason.starts_with('(') && reason.ends_with(')');
+    (id_is_complete && status_is_known && reason_is_valid).then_some(Row {
+        id,
+        status,
+        without_progress: line,
     })
 }
 
-/// `(counts, [passed, failed, skipped, xfailed], warnings)`.
-fn totals(line: &str) -> Option<(&str, [usize; 4], usize)> {
+fn totals(line: &str) -> Option<Totals<'_>> {
     let clean = line.trim_matches('=').trim();
     let (counts, elapsed) = clean.rsplit_once(" in ")?;
     if !elapsed.strip_suffix('s')?.parse::<f64>().ok()?.is_finite() {
         return None;
     }
-    let mut counts_by_status = [None; 4];
+    let mut by_status = [None; 4];
     let mut warnings = None;
     for field in counts.split(", ") {
         let (number, label) = field.split_once(' ')?;
         let target = match label {
-            "passed" => &mut counts_by_status[0],
-            "failed" => &mut counts_by_status[1],
-            "skipped" => &mut counts_by_status[2],
-            "xfailed" => &mut counts_by_status[3],
+            "passed" => &mut by_status[0],
+            "failed" => &mut by_status[1],
+            "skipped" => &mut by_status[2],
+            "xfailed" => &mut by_status[3],
             "warning" | "warnings" => &mut warnings,
             _ => return None,
         };
@@ -70,15 +127,14 @@ fn totals(line: &str) -> Option<(&str, [usize; 4], usize)> {
             return None;
         }
     }
-    Some((
+    Some(Totals {
         counts,
-        counts_by_status.map(Option::unwrap_or_default),
-        warnings.unwrap_or_default(),
-    ))
+        by_status: by_status.map(Option::unwrap_or_default),
+        warnings: warnings.unwrap_or_default(),
+    })
 }
 
-/// `path:line` of `path:line: rest`, with `rest`.
-fn location(line: &str) -> Option<(&str, &str)> {
+fn split_location(line: &str) -> Option<(&str, &str)> {
     let (at, rest) = line.split_once(": ")?;
     let (path, number) = at.rsplit_once(':')?;
     (!path.is_empty()
@@ -88,17 +144,13 @@ fn location(line: &str) -> Option<(&str, &str)> {
     .then_some((at, rest))
 }
 
-/// First `E` line of a failure block.
 fn first_error<'a>(block: &[&'a str]) -> Option<&'a str> {
     block
         .iter()
         .find_map(|line| line.strip_prefix("E ").map(str::trim))
 }
 
-/// `(crash location, > source, E lines)` of a single-frame long traceback,
-/// or None for anything else (more frames, captured output, chained
-/// exceptions). The E lines stop before pytest's `assert ...` introspection.
-fn failure<'a>(block: &[&'a str]) -> Option<(&'a str, &'a str, Vec<&'a str>)> {
+fn single_frame_failure<'a>(block: &[&'a str]) -> Option<SingleFrameFailure<'a>> {
     let (mut source, mut errors, mut crash) = (None, Vec::new(), None);
     let mut errors_done = false;
     for &line in block {
@@ -117,7 +169,7 @@ fn failure<'a>(block: &[&'a str]) -> Option<(&'a str, &'a str, Vec<&'a str>)> {
             if source.replace(code.trim()).is_some() {
                 return None;
             }
-        } else if let Some((at, kind)) = location(line) {
+        } else if let Some((at, kind)) = split_location(line) {
             let kind = kind.trim();
             if errors.is_empty() || kind.is_empty() {
                 return None;
@@ -142,39 +194,36 @@ fn failure<'a>(block: &[&'a str]) -> Option<(&'a str, &'a str, Vec<&'a str>)> {
             .starts_with("assert ")
     });
     errors.truncate(introspection.map_or(errors.len(), |at| at.max(1)));
-    // Keep the exception type when the E line does not name it (`assert 2 == 1`).
-    let at = if errors.first()?.starts_with(kind) {
-        at
-    } else {
-        line
-    };
-    Some((at, source?, errors))
+    let error_names_the_exception = errors.first()?.starts_with(kind);
+    Some(SingleFrameFailure {
+        location: if error_names_the_exception { at } else { line },
+        source: source?,
+        errors,
+    })
 }
 
-/// `(location, kind, count)` in first-seen order, when every group is ids, one
-/// `  path:line: Kind: message` line and indented source lines.
-fn warnings<'a>(section: &[&'a str], root: Option<&str>) -> Option<Vec<(&'a str, &'a str, usize)>> {
-    let mut groups: Vec<(&str, &str, usize)> = Vec::new();
+fn single_or_folded_id_count(line: &str) -> usize {
+    line.rsplit_once(": ")
+        .and_then(|(_, n)| n.strip_suffix(" warnings").or(n.strip_suffix(" warning")))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1)
+}
+
+fn warning_groups<'a>(section: &[&'a str], root: Option<&str>) -> Option<Vec<WarningGroup<'a>>> {
+    let mut groups: Vec<WarningGroup> = Vec::new();
     let (mut ids, mut detailed) = (0, false);
     for &line in section {
-        if line.is_empty() || line.starts_with("-- Docs: https://docs.pytest.org/") {
+        if line.is_empty() || line.starts_with(WARNINGS_DOCS_PREFIX) {
             if ids > 0 && !detailed {
                 return None;
             }
             (ids, detailed) = (0, false);
         } else if detailed {
-            // Only source lines may follow; a two-space line would continue a
-            // multi-line message, which stays verbatim.
-            line.starts_with("    ").then_some(())?;
+            line.starts_with(WARNING_SOURCE_INDENT).then_some(())?;
         } else if !line.starts_with(' ') {
-            // pytest folds ten or more ids into `file: N warnings`.
-            ids += line
-                .rsplit_once(": ")
-                .and_then(|(_, n)| n.strip_suffix(" warnings").or(n.strip_suffix(" warning")))
-                .and_then(|n| n.parse::<usize>().ok())
-                .unwrap_or(1);
+            ids += single_or_folded_id_count(line);
         } else {
-            let (at, message) = location(line.strip_prefix("  ")?)?;
+            let (at, message) = split_location(line.strip_prefix(WARNING_LOCATION_INDENT)?)?;
             let (kind, _) = message.split_once(':')?;
             if ids == 0
                 || kind.is_empty()
@@ -185,12 +234,19 @@ fn warnings<'a>(section: &[&'a str], root: Option<&str>) -> Option<Vec<(&'a str,
             {
                 return None;
             }
-            let at = root
+            let location = root
                 .and_then(|root| at.strip_prefix(root)?.strip_prefix('/'))
                 .unwrap_or(at);
-            match groups.iter_mut().find(|(a, k, _)| *a == at && *k == kind) {
-                Some(group) => group.2 += ids,
-                None => groups.push((at, kind, ids)),
+            match groups
+                .iter_mut()
+                .find(|group| group.location == location && group.kind == kind)
+            {
+                Some(group) => group.count += ids,
+                None => groups.push(WarningGroup {
+                    location,
+                    kind,
+                    count: ids,
+                }),
             }
             detailed = true;
         }
@@ -198,27 +254,19 @@ fn warnings<'a>(section: &[&'a str], root: Option<&str>) -> Option<Vec<(&'a str,
     (ids == 0 || detailed).then_some(groups)
 }
 
-pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
-    let mut lines = text.lines();
-    if !heading(lines.next()?, "test session starts") {
-        return None;
-    }
-    let (summary, totals, warned) = totals(lines.next_back()?)?;
-    let [passed, failed, _, _] = totals;
+fn header<'a>(lines: &mut Lines<'a>) -> Option<Header<'a>> {
     let mut root = None;
-    let size = loop {
+    loop {
         let line = lines.next()?;
-        // `pytest -v` prints the collecting prefix even into a pipe.
-        if let Some(collected) = line
-            .strip_prefix("collecting ... ")
-            .unwrap_or(line)
-            .strip_prefix("collected ")
-        {
+        if let Some(collected) = collected(line) {
             let (size, unit) = collected.split_once(' ')?;
             if !matches!(unit, "item" | "items") {
                 return None;
             }
-            break size.parse::<usize>().ok()?;
+            return Some(Header {
+                collected: size.parse().ok()?,
+                root,
+            });
         }
         if let Some(dir) = line.strip_prefix("rootdir: ") {
             root = Some(dir);
@@ -229,189 +277,246 @@ pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
         {
             return None;
         }
-    };
-    if passed == 0
-        || totals
-            .iter()
-            .copied()
-            .try_fold(0usize, usize::checked_add)?
-            != size
-    {
-        return None;
     }
-    let mut failures = HashSet::new();
-    let mut shown_rows = Vec::new();
+}
+
+fn result_rows<'a>(
+    lines: &mut Lines<'a>,
+    collected: usize,
+    expected_by_status: [usize; 4],
+) -> Option<ResultRows<'a>> {
+    let mut failed_ids = HashSet::new();
+    let mut not_passed = Vec::new();
     let mut rows = 0;
-    let mut observed = [0; 4];
-    while rows < size {
+    let mut by_status = [0; 4];
+    while rows < collected {
         let line = lines.next()?;
         if line.is_empty() {
             continue;
         }
-        let (name, status, shown) = row(line)?;
-        let index = match status {
+        let row = row(line)?;
+        let index = match row.status {
             "PASSED" => 0,
-            "FAILED" if failures.insert(name) => 1,
+            "FAILED" if failed_ids.insert(row.id) => 1,
             "SKIPPED" => 2,
             "XFAIL" => 3,
             _ => return None,
         };
-        observed[index] += 1;
-        if index != 0 {
-            shown_rows.push((name, shown));
+        by_status[index] += 1;
+        if row.status != "PASSED" {
+            not_passed.push(row);
         }
         rows += 1;
     }
-    if observed != totals {
-        return None;
+    (by_status == expected_by_status).then_some(ResultRows {
+        failed_ids,
+        not_passed,
+    })
+}
+
+impl<'a> Section<'a> {
+    fn title(&self) -> Option<&'a str> {
+        self.heading.and_then(title)
     }
 
-    // Split the rest into `=== title ===` sections; the first has no title.
-    let mut sections = vec![(None, Vec::new())];
+    fn push_verbatim(&self, output: &mut String) {
+        push_verbatim(output, self.heading.as_slice());
+        push_verbatim(output, &self.lines);
+    }
+}
+
+fn sections<'a>(lines: Lines<'a>) -> Option<Vec<Section<'a>>> {
+    let mut sections = vec![Section {
+        heading: None,
+        lines: Vec::new(),
+    }];
     let mut has_details = false;
     for line in lines {
-        if heading(line, "test session starts")
-            || line
-                .strip_prefix("collecting ... ")
-                .unwrap_or(line)
-                .starts_with("collected ")
-        {
+        if collected(line).is_some() {
             return None;
         }
-        if line.starts_with("===") && line.ends_with("===") {
-            let title = line.trim_matches('=').trim();
-            // A repeated title means captured output printed a heading.
-            if sections
-                .iter()
-                .any(|(seen, _)| seen.is_some_and(|(seen, _)| seen == title))
-            {
+        if let Some(title) = title(line) {
+            let printed_by_captured_output = title == SESSION_START
+                || sections
+                    .iter()
+                    .any(|section| section.title() == Some(title));
+            if printed_by_captured_output {
                 return None;
             }
             has_details |= matches!(title, "FAILURES" | "short test summary info");
-            sections.push((Some((title, line)), Vec::new()));
+            sections.push(Section {
+                heading: Some(line),
+                lines: Vec::new(),
+            });
         } else if !has_details && row(line).is_some() {
             return None;
         } else {
-            sections.last_mut()?.1.push(line);
+            sections.last_mut()?.lines.push(line);
         }
     }
+    Some(sections)
+}
 
-    let verbatim = |output: &mut String, lines: &[&str]| {
-        for line in lines {
-            if !line.is_empty() && !line.starts_with("-- Docs: https://docs.pytest.org/") {
-                output.push_str(line);
-                output.push('\n');
-            }
+fn push_verbatim(output: &mut String, lines: &[&str]) {
+    for line in lines {
+        if !line.is_empty() && !line.starts_with(WARNINGS_DOCS_PREFIX) {
+            output.push_str(line);
+            output.push('\n');
         }
-    };
-    let mut body = String::new();
-    let mut compact = HashSet::new();
-    let mut errors = HashMap::new();
-    let mut has_error = false;
-    let mut counted = None;
-    for (title, section) in &sections {
-        match title.map(|(title, _)| title) {
-            Some("FAILURES") => {
-                has_error |= first_error(section).is_some();
-                // `____ name ____` starts a block; `_ _ _` separates frames.
-                let mut starts: Vec<_> = (0..section.len())
-                    .filter(|&i| section[i].starts_with("__") && section[i].ends_with("__"))
-                    .collect();
-                verbatim(
-                    &mut body,
-                    &section[..*starts.first().unwrap_or(&section.len())],
-                );
-                starts.push(section.len());
-                for pair in starts.windows(2) {
-                    let (header, block) = (section[pair[0]], &section[pair[0] + 1..pair[1]]);
-                    let head = header.trim_matches('_').trim();
-                    let mut ids = failures.iter().filter(|id: &&&str| {
-                        id.split_once("::")
-                            .is_some_and(|(_, test)| test.replace("::", ".") == head)
-                    });
-                    let id = ids.next().filter(|_| ids.next().is_none()).copied();
-                    let error = first_error(block);
-                    match (id, failure(block)) {
-                        (Some(id), Some((at, source, lines))) => {
-                            body.push_str(&format!("FAILED {id}\n{at} > {source}\n"));
-                            for line in &lines {
-                                body.push_str(&format!("E {line}\n"));
-                            }
-                            compact.insert(id);
-                            errors.insert(id, lines[0]);
-                        }
-                        _ => {
-                            verbatim(&mut body, &section[pair[0]..pair[1]]);
-                            if let (Some(id), Some(error)) = (id, error) {
-                                errors.insert(id, error);
-                            }
-                        }
-                    }
-                }
+    }
+}
+
+fn is_failure_block_header(line: &str) -> bool {
+    line.starts_with("__") && line.ends_with("__")
+}
+
+fn only_id_named<'a>(header: &str, failed_ids: &HashSet<&'a str>) -> Option<&'a str> {
+    let name = header.trim_matches('_').trim();
+    let mut ids = failed_ids.iter().filter(|id| {
+        id.split_once("::")
+            .is_some_and(|(_, test)| test.replace("::", ".") == name)
+    });
+    ids.next().filter(|_| ids.next().is_none()).copied()
+}
+
+fn render_failures<'a>(
+    body: &mut String,
+    section: &[&'a str],
+    failed_ids: &HashSet<&'a str>,
+) -> RenderedFailures<'a> {
+    let mut rendered = RenderedFailures::default();
+    let mut starts: Vec<_> = (0..section.len())
+        .filter(|&i| is_failure_block_header(section[i]))
+        .collect();
+    starts.push(section.len());
+    push_verbatim(body, &section[..starts[0]]);
+    for pair in starts.windows(2) {
+        let block = &section[pair[0]..pair[1]];
+        let (header, details) = (block[0], &block[1..]);
+        let id = only_id_named(header, failed_ids);
+        if let (Some(id), Some(failure)) = (id, single_frame_failure(details)) {
+            let SingleFrameFailure {
+                location,
+                source,
+                errors,
+            } = failure;
+            body.push_str(&format!("FAILED {id}\n{location} > {source}\n"));
+            for error in &errors {
+                body.push_str(&format!("E {error}\n"));
             }
-            Some("warnings summary") => match warnings(section, root)
-                .filter(|groups| groups.iter().map(|g| g.2).sum::<usize>() == warned)
-            {
-                Some(groups) => counted = Some(groups),
-                None => verbatim(&mut body, &[&[title.unwrap().1], &section[..]].concat()),
-            },
-            Some("short test summary info") => {
-                for (i, line) in section.iter().enumerate() {
-                    // Drop a one-line `FAILED id - message` when the block above
-                    // already shows that message (pytest may cut it with `...`).
-                    // `-vv` and CI print multi-line messages, blank lines
-                    // included; those stay. pytest puts no blank line between
-                    // entries, so only the next entry or the end closes one.
-                    let single = section.get(i + 1).is_none_or(|next| {
-                        ["FAILED ", "ERROR ", "SKIPPED ", "XFAIL ", "XPASS "]
-                            .iter()
-                            .any(|entry| next.starts_with(entry))
-                    });
-                    let shown = single
-                        && line
-                            .strip_prefix("FAILED ")
-                            .and_then(|s| s.split_once(" - "))
-                            .is_some_and(|(id, message)| {
-                                errors.get(id).is_some_and(|error: &&str| {
-                                    *error == message
-                                        || message
-                                            .strip_suffix("...")
-                                            .is_some_and(|p| error.starts_with(p))
-                                })
-                            });
-                    if !shown {
-                        verbatim(&mut body, &[line]);
-                    }
-                }
-            }
-            _ => {
-                verbatim(
-                    &mut body,
-                    &title.map(|(_, line)| line).into_iter().collect::<Vec<_>>(),
-                );
-                verbatim(&mut body, section);
+            rendered.collapsed_ids.insert(id);
+            rendered.first_errors.insert(id, errors[0]);
+        } else {
+            push_verbatim(body, block);
+            if let (Some(id), Some(error)) = (id, first_error(details)) {
+                rendered.first_errors.insert(id, error);
             }
         }
     }
+    rendered
+}
+
+fn render_warnings(section: &[&str], root: Option<&str>, expected: usize) -> Option<String> {
+    let groups = warning_groups(section, root)?;
+    if groups.iter().map(|group| group.count).sum::<usize>() != expected {
+        return None;
+    }
+    if groups.is_empty() {
+        return Some(String::new());
+    }
+    let groups: Vec<_> = groups
+        .iter()
+        .map(|group| format!("{}× {} {}", group.count, group.location, group.kind))
+        .collect();
+    Some(format!(" ({})", groups.join(", ")))
+}
+
+fn starts_short_summary_entry(line: &str) -> bool {
+    ["FAILED ", "ERROR ", "SKIPPED ", "XFAIL ", "XPASS "]
+        .iter()
+        .any(|entry| line.starts_with(entry))
+}
+
+fn repeats_shown_error(entry: &str, first_errors: &HashMap<&str, &str>) -> bool {
+    entry
+        .strip_prefix("FAILED ")
+        .and_then(|entry| entry.split_once(" - "))
+        .is_some_and(|(id, message)| {
+            first_errors.get(id).is_some_and(|error| {
+                *error == message
+                    || message
+                        .strip_suffix("...")
+                        .is_some_and(|cut| error.starts_with(cut))
+            })
+        })
+}
+
+fn render_short_summary(body: &mut String, section: &[&str], first_errors: &HashMap<&str, &str>) {
+    for (i, line) in section.iter().enumerate() {
+        let is_single_line_entry = section
+            .get(i + 1)
+            .is_none_or(|next| starts_short_summary_entry(next));
+        if !(is_single_line_entry && repeats_shown_error(line, first_errors)) {
+            push_verbatim(body, &[line]);
+        }
+    }
+}
+
+pub(super) fn summarize(text: &str) -> Option<(String, usize)> {
+    let mut lines = text.lines();
+    if title(lines.next()?) != Some(SESSION_START) {
+        return None;
+    }
+    let totals = totals(lines.next_back()?)?;
+    let [passed, failed, _, _] = totals.by_status;
+    let Header { collected, root } = header(&mut lines)?;
+    let total = totals
+        .by_status
+        .into_iter()
+        .try_fold(0, usize::checked_add)?;
+    if passed == 0 || total != collected {
+        return None;
+    }
+    let rows = result_rows(&mut lines, collected, totals.by_status)?;
+    let sections = sections(lines)?;
+    let has_error = sections.iter().any(|section| {
+        section.title() == Some("FAILURES") && first_error(&section.lines).is_some()
+    });
     if failed > 0 && !has_error {
         return None;
     }
+
+    let mut body = String::new();
+    let mut failures = RenderedFailures::default();
+    let mut warning_counts = String::new();
+    for section in &sections {
+        match section.title() {
+            Some("FAILURES") => {
+                failures = render_failures(&mut body, &section.lines, &rows.failed_ids);
+            }
+            Some("warnings summary") => {
+                match render_warnings(&section.lines, root, totals.warnings) {
+                    Some(counts) => warning_counts = counts,
+                    None => section.push_verbatim(&mut body),
+                }
+            }
+            Some("short test summary info") => {
+                render_short_summary(&mut body, &section.lines, &failures.first_errors);
+            }
+            _ => section.push_verbatim(&mut body),
+        }
+    }
+
     let mut output = String::new();
-    for (name, shown) in shown_rows {
-        if !compact.contains(name) {
-            output.push_str(shown);
+    for row in rows.not_passed {
+        if !failures.collapsed_ids.contains(row.id) {
+            output.push_str(row.without_progress);
             output.push('\n');
         }
     }
     output.push_str(&body);
-    output.push_str(summary);
-    if let Some(groups) = counted.filter(|groups| !groups.is_empty()) {
-        let groups: Vec<_> = groups
-            .iter()
-            .map(|(at, kind, count)| format!("{count}× {at} {kind}"))
-            .collect();
-        output.push_str(&format!(" ({})", groups.join(", ")));
-    }
+    output.push_str(totals.counts);
+    output.push_str(&warning_counts);
     output.push('\n');
     let omitted = text.lines().count().checked_sub(output.lines().count())?;
     Some((output, omitted))
@@ -473,26 +578,28 @@ mod tests {
 
     #[test]
     fn unreadable_blocks_stay_verbatim() {
-        // No `>` line (a fixture error) keeps the whole block.
-        let fixture = FAILING.replace(">       assert f()\n", "");
-        let (out, _) = summarize(&fixture).unwrap();
+        let fixture_error_without_source = FAILING.replace(">       assert f()\n", "");
+        let (out, _) = summarize(&fixture_error_without_source).unwrap();
         assert!(out.starts_with("a.py::test_y FAILED\n____ test_y ____\n    def test_y():\nE       AssertionError: bad\n"), "{out}");
         assert!(out.ends_with("(2× a.py:9 UserWarning)\n"), "{out}");
-        // A warning without a `path:line:` location keeps the warnings section.
-        let warning = FAILING.replace("/w/a.py:9: ", "somewhere: ");
-        let (out, _) = summarize(&warning).unwrap();
+        let warning_without_location = FAILING.replace("/w/a.py:9: ", "somewhere: ");
+        let (out, _) = summarize(&warning_without_location).unwrap();
         assert!(out.contains("==== warnings summary ====\na.py::test_x\na.py::test_z\n  somewhere: UserWarning: old\n"), "{out}");
         assert!(out.starts_with("FAILED a.py::test_y\n"), "{out}");
         assert!(out.ends_with("2 warnings\n"), "{out}");
-        // Counts that do not add up to the total keep the section too.
-        let (out, _) = summarize(&FAILING.replace("2 warnings in", "3 warnings in")).unwrap();
+        let unexplained_warning_total = FAILING.replace("2 warnings in", "3 warnings in");
+        let (out, _) = summarize(&unexplained_warning_total).unwrap();
         assert!(out.contains("  /w/a.py:9: UserWarning: old\n"), "{out}");
-        // Output after the crash line (captured stdout) keeps the block.
-        let captured = FAILING.replace(
+        let output_after_crash_line = FAILING.replace(
             "a.py:3: AssertionError\n",
             "a.py:3: AssertionError\n---- Captured stdout call ----\nhi\n",
         );
-        assert!(summarize(&captured).unwrap().0.contains("hi\n"));
+        assert!(
+            summarize(&output_after_crash_line)
+                .unwrap()
+                .0
+                .contains("hi\n")
+        );
     }
 
     #[test]
@@ -514,32 +621,70 @@ mod tests {
         assert!(summarize(&lines).unwrap().0.starts_with(
             "FAILED a.py::test_y\na.py:3 > assert f()\nE AssertionError: bad\nE more detail\n1 failed"
         ));
-        // `-vv` and CI print the whole message under the summary entry.
-        let long = FAILING.replace(
+        let multi_line_summary_message = FAILING.replace(
             " - AssertionError: bad\n",
             " - AssertionError: bad\nassert False\n",
         );
         assert!(
-            summarize(&long)
+            summarize(&multi_line_summary_message)
                 .unwrap()
                 .0
                 .contains("FAILED a.py::test_y - AssertionError: bad\nassert False\n")
         );
-        // Blank lines inside such a message do not end the entry.
-        let blank = FAILING.replace(
+        let blank_lines_inside_summary_message = FAILING.replace(
             " - AssertionError: bad\n",
             " - AssertionError: bad\n\n\ntail\n",
         );
         assert!(
-            summarize(&blank)
+            summarize(&blank_lines_inside_summary_message)
                 .unwrap()
                 .0
                 .contains("FAILED a.py::test_y - AssertionError: bad\ntail\n")
         );
-        let heading = FAILING.replace(
+        let heading_in_captured_output = FAILING.replace(
             "E       AssertionError",
             "==== FAILURES ====\nE       AssertionError",
         );
-        assert!(summarize(&heading).is_none());
+        assert!(summarize(&heading_in_captured_output).is_none());
+    }
+
+    #[test]
+    fn multi_line_warning_messages_stay_verbatim() {
+        let message = FAILING.replace("UserWarning: old\n", "UserWarning: old\n  second line\n");
+        let (out, _) = summarize(&message).unwrap();
+        assert!(
+            out.contains("  /w/a.py:9: UserWarning: old\n  second line\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn folded_warning_ids_count_every_warning() {
+        let folded = FAILING
+            .replace(
+                "a.py::test_x\na.py::test_z\n  /w",
+                "a.py: 12 warnings\n  /w",
+            )
+            .replace("2 warnings in", "12 warnings in");
+        let (out, _) = summarize(&folded).unwrap();
+        assert!(out.ends_with("(12× a.py:9 UserWarning)\n"), "{out}");
+    }
+
+    #[test]
+    fn error_without_exception_name_keeps_it_after_the_location() {
+        let unnamed = FAILING.replace("E       AssertionError: bad\n", "");
+        let (out, _) = summarize(&unnamed).unwrap();
+        assert!(
+            out.starts_with(
+                "FAILED a.py::test_y\na.py:3: AssertionError > assert f()\nE assert False\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn parametrized_ids_may_contain_spaces() {
+        let spaced = OK.replace("test_one PASSED", "test_one[a b] PASSED");
+        assert_eq!(summarize(&spaced), Some(("1 passed\n".into(), 4)));
     }
 }
