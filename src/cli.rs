@@ -164,7 +164,14 @@ fn parse_audit(flags: &[OsString]) -> Result<Command, ()> {
         match flag.to_str() {
             Some("--json") if !json => json = true,
             Some("--compare") if compare.is_none() => {
-                compare = Some(flags.next().and_then(|v| v.to_str()).ok_or(())?.to_owned())
+                compare = Some(
+                    flags
+                        .next()
+                        .and_then(|v| v.to_str())
+                        .filter(|v| !v.starts_with("--"))
+                        .ok_or(())?
+                        .to_owned(),
+                )
             }
             Some("--days") if days.is_none() => {
                 days = Some(
