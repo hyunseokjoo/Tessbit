@@ -267,12 +267,8 @@ fn failed_output_records_neither_call_nor_measurement() {
     let p = Project::new();
     p.ok("a", &["init"], "");
     for mode in ["pass", "logs", "json"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        let mut child = tessbit(&p.0)
             .args(["filter", "--mode", mode])
-            .env_clear()
-            .env("HOME", &p.0)
-            .env("USERPROFILE", &p.0)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(p.0.join("a"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

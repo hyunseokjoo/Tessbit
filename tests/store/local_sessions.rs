@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, isolated};
 use futures_executor::block_on;
 use sqlx_core::{
     connection::{ConnectOptions, Connection},
@@ -10,22 +11,16 @@ use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::{Child, Stdio},
     time::{Duration, Instant},
 };
 use tessbit::Workspace;
 
-struct Fixture(PathBuf);
+struct Fixture(TempDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-local-sessions-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["work", "other"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -105,12 +100,6 @@ impl Fixture {
                 .unwrap();
         }
         conn
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -394,19 +383,15 @@ fn two_processes_resolve_the_first_event_to_one_session() {
         let mut peers: Vec<_> = (0..2)
             .map(|peer| {
                 let name = format!("{round}-{peer}");
-                let child = Command::new(std::env::current_exe().unwrap())
+                let child = isolated(std::env::current_exe().unwrap(), &fixture.0)
                     .args([
                         "--exact",
                         &crate::child::exact(module_path!(), "session_child"),
                         "--nocapture",
                         "--test-threads=1",
                     ])
-                    .env_clear()
-                    .env("HOME", &fixture.0)
-                    .env("USERPROFILE", &fixture.0)
                     .env("XDG_CONFIG_HOME", fixture.0.join("config"))
-                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                    .env("TESSBIT_SESSION_TEST_ROOT", &fixture.0)
+                    .env("TESSBIT_SESSION_TEST_ROOT", &*fixture.0)
                     .env("TESSBIT_SESSION_TEST_PEER", name)
                     .env("TESSBIT_SESSION_TEST_EXTERNAL", &external)
                     .current_dir(fixture.0.join("work"))

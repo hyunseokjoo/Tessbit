@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, feed, tessbit};
 use futures_executor::block_on;
 use sha2::{Digest, Sha256};
 use sqlx_core::{
@@ -8,25 +9,14 @@ use sqlx_core::{
     row::Row,
 };
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::{fs, process::Output};
 use tessbit::Workspace;
 
-struct Fixture(PathBuf);
+struct Fixture(TempDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-original-cli-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["a", "b", "config"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -38,22 +28,14 @@ impl Fixture {
     }
 
     fn call(&self, dir: &str, args: &[&str], input: &[u8]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("XDG_CONFIG_HOME", self.0.join("config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .current_dir(self.0.join(dir))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            tessbit(&self.0)
+                .args(args)
+                .env("XDG_CONFIG_HOME", self.0.join("config"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(self.0.join(dir)),
+            input,
+        )
     }
 
     fn init(&self, dir: &str) {
@@ -69,12 +51,6 @@ impl Fixture {
             .connect()
             .await
             .unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
