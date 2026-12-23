@@ -119,7 +119,7 @@ fn success_and_unusable_reference() {
     }
     let result = dir.run(input.as_bytes(), "out", 0);
     assert!(result.status.success());
-    assert!(result.stdout.ends_with(b"[40 omitted | cat -- out]\n"));
+    assert!(result.stdout.ends_with(b"[42 omitted | cat -- out]\n"));
     assert_eq!(fs::read(dir.0.join("out")).unwrap(), input.as_bytes());
 }
 
@@ -134,4 +134,33 @@ fn preserves_invalid_and_truncated_bytes_without_creating_a_file() {
         assert_eq!(dir.run(input, "out", 0).stdout, input);
     }
     assert!(!dir.0.join("out").exists());
+}
+
+#[test]
+fn several_suites_become_one_total_and_recover_exact_bytes() {
+    let dir = Dir(TempDir::new());
+    let passed = format!(
+        "\nrunning 40 tests\n{}\ntest result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s\n\n",
+        passes()
+    );
+    let mixed = "     Running tests/mixed.rs (target/debug/deps/mixed-0123456789abcdef)\n\nrunning 2 tests\ntest a ... test b ... ok\nok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let error = "error: test failed, to rerun pass `--lib`\n";
+    let input = format!(
+        "     Running tests/one.rs (target/debug/deps/one-0123456789abcdef)\n{passed}{mixed}\n{}{error}   Doc-tests demo\n{passed}",
+        failing_run()
+    );
+    let result = dir.run(input.as_bytes(), "full.log", 101);
+    assert_eq!(result.status.code(), Some(101));
+    let text = String::from_utf8(result.stdout).unwrap();
+    let failure = failing_run()
+        .replace(&passes(), "")
+        .replace("failures:\n    panel", "    panel");
+    let total = "cargo test: 120 passed; 1 failed; 0 ignored; 4 filtered out (3 suites; unverified suites above not counted)\n";
+    let shown = format!("{mixed}\n{failure}{error}{total}");
+    let omitted = input.lines().count() + 1 - shown.lines().count();
+    assert_eq!(
+        text,
+        format!("{shown}[{omitted} omitted | cat -- full.log]\n")
+    );
+    assert_eq!(fs::read(dir.0.join("full.log")).unwrap(), input.as_bytes());
 }
