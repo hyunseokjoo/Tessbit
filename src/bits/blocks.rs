@@ -1,4 +1,4 @@
-use super::{Mode, diff, filter, git_status, logs, ls_long, matches, paths};
+use super::{Mode, diff, filter, logs, ls_long, matches, paths};
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -63,7 +63,6 @@ fn find(text: &str, modes: &[Mode]) -> Vec<(Mode, Range<usize>)> {
                 Mode::Diff => diff::leading(rest),
                 Mode::Matches => matches::leading(rest, &hits),
                 Mode::LsLong => ls_long::leading(rest),
-                Mode::GitStatus => git_status::leading(rest),
                 Mode::Paths => paths::leading(rest),
                 _ => return None,
             };
@@ -87,8 +86,36 @@ fn joins(mode: Mode, next: &str, hits: &[&str]) -> bool {
     match mode {
         Mode::Matches => matches::joins(next),
         Mode::LsLong => next.starts_with(' '),
-        Mode::GitStatus => git_status::short_entry(next),
-        Mode::Paths => paths::joins(next) || matches::row(next, hits),
+        Mode::Paths => {
+            matches::row(next, hits) || paths::joins(next) && ls_long::leading(&[next]).len == 0
+        }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    fn assert_read_once(line: &'static str) {
+        let modes = [Mode::Diff, Mode::Matches, Mode::LsLong, Mode::Paths];
+        let (done, wait) = mpsc::channel();
+        thread::spawn(move || {
+            let found = find(&line.repeat(200_000), &modes);
+            done.send(found.is_empty()).unwrap();
+        });
+        assert_eq!(wait.recv_timeout(Duration::from_secs(60)), Ok(true));
+    }
+
+    #[test]
+    fn a_long_list_of_bare_names_is_read_once() {
+        assert_read_once("modulename\n");
+        assert_read_once("modulename\nothername\n");
+    }
+
+    #[test]
+    fn a_long_run_of_separators_is_read_once() {
+        assert_read_once("--\n");
     }
 }

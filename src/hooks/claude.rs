@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use tessbit::{Mode, Workspace};
+use tessbit::{Mode, Workspace, count_each_text_once};
 
 struct BashOutput {
     stdout: String,
@@ -130,21 +130,23 @@ pub fn run(
         _ => Vec::new(),
     };
     let mut shown = Vec::new();
-    let (name, measured) = shrink::shrink(
-        Some(workspace),
-        shrink::Filters {
-            mode,
-            blocks: &blocks,
-        },
-        session.as_deref().map(|id| shrink::Session {
-            id,
-            label: response.command.as_deref(),
-            transcript: response.transcript.as_deref(),
-        }),
-        response.stdout.as_bytes(),
-        false,
-        &mut shown,
-    )?;
+    let (name, measured) = count_each_text_once(|| {
+        shrink::shrink(
+            Some(workspace),
+            shrink::Filters {
+                mode,
+                blocks: &blocks,
+            },
+            session.as_deref().map(|id| shrink::Session {
+                id,
+                label: response.command.as_deref(),
+                transcript: response.transcript.as_deref(),
+            }),
+            response.stdout.as_bytes(),
+            false,
+            &mut shown,
+        )
+    })?;
     if response.write_replacement(shown, output)? {
         let recorded = shrink::record(workspace, name, measured, true);
         if let Err(err) = recorded {

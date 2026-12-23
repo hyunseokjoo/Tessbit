@@ -54,26 +54,33 @@ pub(super) fn name_start(first: char) -> bool {
 }
 
 pub(super) fn joins(next: &str) -> bool {
-    next.starts_with(name_start) && !next.contains(':')
+    let next = next.trim_end_matches('\n');
+    let label = next
+        .split_once(':')
+        .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with(' '));
+    !(label || next.trim().is_empty() || next.starts_with("==") || next.starts_with("--"))
 }
 
 pub(super) fn leading(lines: &[&str]) -> Run {
     let named = |line: &str| line.contains(['/', '.']) && line.contains(char::is_alphabetic);
+    if !named(lines[0]) {
+        return Run {
+            len: 0,
+            whole: false,
+        };
+    }
     let mut previous = "";
     let run = lines
         .iter()
         .take_while(|line| {
-            joins(line)
+            line.starts_with(name_start)
                 && path_parts(line).is_some()
                 && !line.trim_end_matches('\n').contains(char::is_whitespace)
                 && std::mem::replace(&mut previous, line) != **line
         })
         .count();
     let last = lines[..run].iter().rposition(|line| named(line));
-    let len = match named(lines[0]) {
-        true => last.map_or(0, |last| last + 1),
-        false => 0,
-    };
+    let len = last.map_or(0, |last| last + 1);
     let nested = lines[..len].iter().filter(|line| line.contains('/'));
     Run {
         len,

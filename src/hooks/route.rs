@@ -14,8 +14,10 @@ const OPENS: &[&str] = &[
     "done <",
     "open(",
     "read(",
+    "read_bytes(",
     "read_text(",
     "readFile",
+    "readTextFile",
     "readlines(",
 ];
 const SEARCHES: &[&str] = &["egrep", "fgrep", "grep", "rg"];
@@ -100,16 +102,10 @@ pub(super) fn block_modes(command: &str) -> Vec<Mode> {
             }
         }
     }
-    [
-        Mode::Diff,
-        Mode::Matches,
-        Mode::LsLong,
-        Mode::GitStatus,
-        Mode::Paths,
-    ]
-    .into_iter()
-    .filter(|mode| found.contains(mode))
-    .collect()
+    [Mode::Diff, Mode::Matches, Mode::LsLong, Mode::Paths]
+        .into_iter()
+        .filter(|mode| found.contains(mode))
+        .collect()
 }
 
 fn numbered(args: &[&str]) -> bool {

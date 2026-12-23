@@ -14,6 +14,7 @@ pub use metrics::{
 };
 pub use store::{MAX_LABEL, REFERENCE_PLACEHOLDER, Workspace, restore_hint};
 pub use tokens::{
-    Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, check_token_spans, count_tokens,
+    Optimization, TOKENIZER, TOKENIZER_VERSION, Unmeasured, check_token_spans,
+    count_each_text_once, count_tokens,
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

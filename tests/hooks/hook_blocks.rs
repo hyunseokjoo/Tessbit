@@ -129,7 +129,6 @@ fn one_command_output_equals_its_filter_mode() {
         ("/bin/ls -la src", "ls-long", LONG),
         ("git diff", "diff", DIFF),
         ("git --no-pager diff \"$BASE\" HEAD -- src", "diff", DIFF),
-        ("git status", "git-status", STATUS),
     ] {
         let expected = home.mode(mode, text);
         assert_eq!(home.shown(command, text), expected, "{command}");
@@ -148,19 +147,18 @@ fn only_the_blocks_change_in_mixed_output() {
         "for d in a b; do echo \"== $d\"; rg -n fn $d; done; git diff $(git merge-base a b)
         find src -type f | sort; ls -l src; git status";
     let text = format!(
-        "== a\nalpha: 1\n{MATCHES}== b\n{DIFF}= paths\n{PATHS}\ntotal 24\n{LONG}{STATUS}last line\n"
+        "== a\nalpha: 1\n{MATCHES}== b\n{DIFF}== paths\n{PATHS}\ntotal 24\n{LONG}{STATUS}last line\n"
     );
     let expected = format!(
-        "== a\nalpha: 1\n{}== b\n{}= paths\n{}\ntotal 24\n{}{}last line\n",
+        "== a\nalpha: 1\n{}== b\n{}== paths\n{}\ntotal 24\n{}{STATUS}last line\n",
         home.mode("matches", MATCHES),
         home.mode("diff", DIFF),
         home.mode("paths", PATHS),
         home.mode("ls-long", LONG),
-        home.mode("git-status", STATUS),
     );
     assert_eq!(home.shown(command, &text), expected);
-    let heredoc = "cat > /tmp/note.txt <<'EOF'\nscratch\nEOF\ngit status";
-    assert_eq!(home.shown(heredoc, STATUS), home.mode("git-status", STATUS));
+    let heredoc = "cat > /tmp/note.txt <<'EOF'\nscratch\nEOF\ngit diff";
+    assert_eq!(home.shown(heredoc, DIFF), home.mode("diff", DIFF));
     let python = "python3 - <<'EOF'\nimport subprocess\n\
         print(subprocess.run(['git','ls-files'],capture_output=True,text=True).stdout)\nEOF";
     assert_eq!(home.shown(python, PATHS), home.mode("paths", PATHS));
@@ -184,6 +182,8 @@ fn output_that_may_hold_file_contents_is_unchanged() {
         "while read l; do echo \"$l\"; done < notes.txt",
         "python3 -c 'print(open(\"notes.txt\").read())'",
         "python3 -c 'print(Path(\"notes.txt\").read_text())'",
+        "python3 -c 'print(Path(\"notes.txt\").read_bytes().decode())'",
+        "deno eval 'console.log(Deno.readTextFileSync(\"notes.txt\"))'",
         "node -e 'console.log(fs.readFileSync(\"notes.txt\", \"utf8\"))'",
         "grep rs notes.txt",
         "grep -o 'src.*' notes.txt",
@@ -239,12 +239,17 @@ fn a_block_the_next_line_would_seem_to_join_is_unchanged() {
             PATHS,
             "src/shell/words.rs:12:fn first() {}\n",
         ),
-        ("ls -l; printf ' 12 more'", LONG, " 12 more\n"),
         (
-            "git -C a status; git -C b status -s",
-            STATUS,
-            " M other.rs\n",
+            "git ls-files src",
+            PATHS,
+            "\"src/shell/\\355\\225\\234.rs\"\n",
         ),
+        ("cd src; git ls-files", PATHS, "+page.svelte\n"),
+        ("find src; ls", PATHS, "$v.rs\n"),
+        ("find src; ls", PATHS, "!b.rs\n"),
+        ("find src", PATHS, "src/shell/c:d.rs\n"),
+        ("find src; ls", PATHS, "-dash.rs\n"),
+        ("ls -l; printf ' 12 more'", LONG, " 12 more\n"),
     ] {
         let text = format!("{block}{next}");
         assert_eq!(home.shown(command, &text), text, "{command}");
@@ -273,10 +278,39 @@ new mode 100755
 +src/shell/words.rs:13:fn second() {}
 +src/shell/words.rs:16:fn third() {}
 ";
-    for text in [times, hosts, hunk] {
+    let ports = "\
+db.example.com:5432: refused by host
+db.example.com:5432: refused by peer
+db.example.com:5432: refused by host again
+";
+    for text in [times, hosts, ports, hunk] {
         let command = "rg -n x; git diff; ls -l; find src";
         assert_eq!(home.shown(command, text), text);
     }
+}
+
+#[test]
+fn git_status_is_unchanged_because_its_mode_cannot_be_undone() {
+    let home = Home::new();
+    for command in [
+        "git status",
+        "./show.sh; git status",
+        "git status; git diff",
+    ] {
+        assert_eq!(home.shown(command, STATUS), STATUS, "{command}");
+    }
+}
+
+#[test]
+fn searches_of_one_file_in_a_row_are_separate_blocks() {
+    let home = Home::new();
+    let text = format!("{}{}", hits(5, 4), hits(1, 4));
+    let expected = format!(
+        "{}{}",
+        home.mode("matches", &hits(5, 4)),
+        home.mode("matches", &hits(1, 4))
+    );
+    assert_eq!(home.shown("rg -n a f; rg -n b f", &text), expected);
 }
 
 #[test]

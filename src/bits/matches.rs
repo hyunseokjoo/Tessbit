@@ -100,15 +100,27 @@ pub(super) fn row(line: &str, paths: &[&str]) -> bool {
 }
 
 pub(super) fn leading(lines: &[&str], paths: &[&str]) -> Run {
+    if paths.is_empty() || !row(lines[0], paths) {
+        return Run {
+            len: 0,
+            whole: false,
+        };
+    }
+    let mut previous = None;
+    let mut rises = |line| {
+        let Some(path) = hit(line) else {
+            return true;
+        };
+        let number = numbered(&line[path.len() + 1..]).map(|(number, _, _)| number);
+        let earlier = previous.replace((path, number));
+        earlier.is_none_or(|(earlier, last)| earlier != path || last < number)
+    };
     let run = lines
         .iter()
-        .take_while(|line| row(line, paths) || separator(line))
+        .take_while(|line| separator(line) || row(line, paths) && rises(line))
         .count();
     let last = lines[..run].iter().rposition(|line| !separator(line));
-    let len = match separator(lines[0]) {
-        true => 0,
-        false => last.map_or(0, |last| last + 1),
-    };
+    let len = last.map_or(0, |last| last + 1);
     let hits = lines[..len].iter().filter(|line| hit(line).is_some());
     Run {
         len,
