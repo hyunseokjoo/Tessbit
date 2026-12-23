@@ -110,27 +110,6 @@ fn group(size: usize, text: &str) -> Option<Group> {
     }
 }
 
-fn suite_header(line: &str) -> bool {
-    let command = line.trim_end().strip_prefix("     Running `");
-    let builds = command.is_some_and(|command| {
-        command.contains("rustc --crate-name ")
-            || command
-                .rsplit('/')
-                .next()
-                .is_some_and(|name| name.starts_with("build-script-"))
-    });
-    !builds && (line.starts_with("     Running ") || line.starts_with("   Doc-tests "))
-}
-
-fn runs_doctests(line: &str, before: &str) -> bool {
-    line.starts_with("     Running `")
-        && line.contains("rustdoc --")
-        && before
-            .lines()
-            .next_back()
-            .is_some_and(|header| header.starts_with("   Doc-tests "))
-}
-
 pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     let mut output = String::new();
     let mut sum = [0; 4];
@@ -170,8 +149,8 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
             }
             open = true;
             unverified = true;
-        } else if suite_header(line) {
-            if header && !runs_doctests(line, &text[..at - line.len()]) {
+        } else if line.starts_with("     Running ") || line.starts_with("   Doc-tests ") {
+            if header {
                 unverified = true;
                 kept = output.len();
             }
@@ -410,42 +389,6 @@ mod tests {
         );
         let input = format!("{start}{}", suite("two", &passing(&["z"], 0)));
         assert_eq!(check(&input), format!("{start}{}", partial(1, 1)));
-    }
-
-    #[test]
-    fn verbose_commands_are_not_suites() {
-        let build = "     Running `rustc --crate-name build_script_build --edition=2024 build.rs`\n     Running `/work/demo/target/debug/build/demo-0123456789abcdef/build-script-build`\n     Running `/bin/rustc --crate-name demo --edition=2024 src/lib.rs --test`\n";
-        let one = format!(
-            "     Running `/work/demo/target/debug/deps/one-0123456789abcdef`\n{}",
-            passing(&["a"], 0)
-        );
-        let header = "   Doc-tests demo\n     Running `rustdoc --edition=2024 --crate-name demo --test src/lib.rs`\n";
-        let doc = format!("{header}{}", passing(&["src/lib.rs - add (line 1)"], 0));
-        let input = format!(
-            "   Compiling demo v0.1.0 (/work/demo)\n{build}    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.81s\n{one}{doc}"
-        );
-        assert_eq!(
-            check(&input),
-            format!(
-                "{build}cargo test: 2 passed; 0 failed; 0 ignored; 0 filtered out (2 suites)\n"
-            )
-        );
-        let silent =
-            "     Running `/work/build-script-demo/target/debug/deps/one-0123456789abcdef`\n";
-        for unfinished in [header, "   Doc-tests demo\n", silent] {
-            assert_eq!(
-                check(&format!("{unfinished}{doc}")),
-                format!("{unfinished}{}", partial(1, 1))
-            );
-            assert_eq!(
-                check(&format!("{one}{unfinished}")),
-                format!("{unfinished}{}", partial(1, 1))
-            );
-        }
-        let rustdoc = doc.split_once('\n').unwrap().1;
-        assert!(check(&format!("{silent}{rustdoc}")).ends_with(&partial(1, 1)));
-        let split = "   Doc-tests demo\n     Running tests/one.rs (target/debug/deps/one-0123456789abcdef)\n";
-        assert!(check(&format!("{split}{}", passing(&["a"], 0))).ends_with(&partial(1, 1)));
     }
 
     #[test]

@@ -164,3 +164,45 @@ fn several_suites_become_one_total_and_recover_exact_bytes() {
     );
     assert_eq!(fs::read(dir.0.join("full.log")).unwrap(), input.as_bytes());
 }
+
+#[test]
+fn a_silent_suite_in_verbose_output_is_never_counted_as_passed() {
+    let dir = Dir(TempDir::new());
+    for (name, input, status, suites) in [
+        (
+            "abort.log",
+            include_str!("../fixtures/cargo/test-silent-abort.log"),
+            101,
+            "3 verified suites: 2 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "exit.log",
+            include_str!("../fixtures/cargo/test-silent-exit.log"),
+            0,
+            "3 verified suites: 2 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "argument.log",
+            include_str!("../fixtures/cargo/test-silent-argument.log"),
+            101,
+            "1 verified suite: 0 passed; 0 ignored; 1 filtered out",
+        ),
+    ] {
+        let result = dir.run(input.as_bytes(), name, status);
+        assert_eq!(result.status.code(), Some(status.into()));
+        let text = String::from_utf8(result.stdout).unwrap();
+        let total = text.lines().rev().nth(1).unwrap();
+        assert_eq!(
+            total,
+            format!(
+                "cargo test: unverified suites above are not counted, read their results; {suites}"
+            )
+        );
+        let silent = input
+            .lines()
+            .find(|line| line.starts_with("     Running ") && line.contains("/deps/mute-"))
+            .unwrap();
+        assert!(text.lines().any(|line| line == silent));
+        assert_eq!(fs::read(dir.0.join(name)).unwrap(), input.as_bytes());
+    }
+}
