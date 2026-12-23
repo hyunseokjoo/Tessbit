@@ -38,6 +38,7 @@ pub struct Filtered {
 pub enum Mode {
     Pass,
     Logs,
+    Text,
     Json,
     Matches,
     Paths,
@@ -51,9 +52,10 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Pass,
         Self::Logs,
+        Self::Text,
         Self::Json,
         Self::Matches,
         Self::Paths,
@@ -74,6 +76,7 @@ impl Mode {
         match self {
             Self::Pass => "pass",
             Self::Logs => "logs",
+            Self::Text => "text",
             Self::Json => "json",
             Self::Matches => "matches",
             Self::Paths => "paths",
@@ -110,6 +113,7 @@ fn mode_bits(mode: Mode) -> &'static [&'static dyn Bit] {
     match mode {
         Mode::Pass => &[],
         Mode::Logs => &[&LogBit],
+        Mode::Text => &[&logs::TextBit],
         Mode::Json => &[&JsonBit],
         Mode::Matches => &[&matches::MatchesBit, &read_blocks::ReadBlocksBit],
         Mode::Paths => &[&paths::PathsBit, &read_blocks::ReadBlocksBit],

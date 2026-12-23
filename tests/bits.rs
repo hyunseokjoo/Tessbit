@@ -1,6 +1,8 @@
 #[path = "common/child.rs"]
 mod child;
 mod common;
+#[path = "common/rows.rs"]
+mod rows;
 
 #[path = "bits/bit_engine.rs"]
 mod bit_engine;
@@ -22,6 +24,8 @@ mod large_logs;
 mod ls_long;
 #[path = "bits/matches.rs"]
 mod matches;
+#[path = "bits/number_rows.rs"]
+mod number_rows;
 #[path = "bits/paths.rs"]
 mod paths;
 #[path = "bits/read_blocks.rs"]

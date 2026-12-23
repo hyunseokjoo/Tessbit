@@ -1,4 +1,5 @@
 use super::rewrite;
+use super::route::reads_file;
 use super::shared::{Object, bash_event, read, session};
 use crate::shrink;
 use serde::Serialize;
@@ -97,10 +98,14 @@ pub fn run(
         return Ok(());
     };
     let session = response.session.as_ref().map(|id| format!("claude:{id}"));
+    let mode = match response.command.as_deref().is_some_and(reads_file) {
+        true => Mode::Text,
+        false => Mode::Logs,
+    };
     let mut shown = Vec::new();
     let (name, measured) = shrink::shrink(
         Some(workspace),
-        Mode::Logs,
+        mode,
         session.as_deref(),
         response.command.as_deref(),
         response.stdout.as_bytes(),

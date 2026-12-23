@@ -79,6 +79,7 @@ impl Kind {
     pub fn fallback(&self) -> Mode {
         match self {
             Self::Diff => Mode::Diff,
+            Self::GitShow => Mode::Text,
             _ => Mode::Logs,
         }
     }
