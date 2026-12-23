@@ -283,10 +283,19 @@ that the hook adds, so the changed command runs inside the sandbox, and with the
 `untrusted` approval policy Codex asks first.
 
 With `tessbit init --agent claude --store`, lines that the session has already seen
-become a one-line reference to the stored original. A long result is never cut, because
+become a one-line reference to the stored original. Before it writes a reference, Tessbit
+reads the session's own transcript (`transcript_path` in Claude Code, the rollout file under
+`$CODEX_HOME/sessions` in Codex) and checks that the lines are in a tool result the model
+still has. Lines are shown again if the agent saved the result to a file, cut it, returned
+before the output arrived, or has compacted the conversation since. A long result is never cut, because
 Claude Code puts stderr in the same output and the hook cannot tell which lines matter.
 With `tessbit init --agent codex --store`, the hook keeps the original output of each
 summarized segment. `tessbit run --store -- <program>` does the same for one command.
+
+Known limits of these references: neither agent documents its transcript format as stable.
+If the transcript is missing, unreadable, not written yet or in an unknown form, nothing is
+folded. Only its last 8 MiB are read. If an agent drops an old result from its requests without
+recording that in the transcript, Tessbit cannot tell and may still refer to it.
 
 Recall an original with `tessbit recall <ref>` and delete it with
 `tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`

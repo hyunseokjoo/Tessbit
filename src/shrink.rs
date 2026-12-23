@@ -1,6 +1,9 @@
-use crate::pipeline::warn;
+use crate::{pipeline::warn, transcript};
 use futures_executor::block_on;
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+};
 use tessbit::{
     FilterEngine, Filtered, Mode, REFERENCE_PLACEHOLDER, Result, Workspace,
     bit_policy::{BitPolicy, Toggle},
@@ -12,18 +15,23 @@ const MAX_CHARS: usize = 8_000;
 const KEEP_CHARS: usize = 3_800;
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
 
+pub struct Session<'a> {
+    pub id: &'a str,
+    pub label: Option<&'a str>,
+    pub transcript: Option<&'a Path>,
+}
+
 pub fn shrink(
     ws: Option<&Workspace>,
     mode: Mode,
-    session: Option<&str>,
-    label: Option<&str>,
+    session: Option<Session>,
     input: &[u8],
     cap: bool,
     out: &mut impl Write,
 ) -> io::Result<(&'static str, Filtered)> {
     let mut shown = Vec::new();
     let repeated = match (ws, session) {
-        (Some(ws), Some(session)) => repeated(ws, mode, session, label, input, &mut shown)?,
+        (Some(ws), Some(session)) => repeated(ws, mode, session, input, &mut shown)?,
         _ => None,
     };
     let (name, filtered) = match repeated {
@@ -93,12 +101,11 @@ fn capped(
 fn repeated(
     ws: &Workspace,
     mode: Mode,
-    session: &str,
-    label: Option<&str>,
+    session: Session,
     input: &[u8],
     out: &mut impl Write,
 ) -> io::Result<Option<Filtered>> {
-    let Some((agent, external)) = session.split_once(':') else {
+    let Some((agent, external)) = session.id.split_once(':') else {
         return Ok(None);
     };
     let policy = policy(ws);
@@ -107,9 +114,15 @@ fn repeated(
         policy.filter_with(mode, text, &mut out, tessbit::filter)?;
         Ok(out)
     };
-    let plain = shorter(input)?.len();
-    let accept = |text: &[u8]| shorter(text).is_ok_and(|out| out.len() < plain);
-    let Ok(Some(replaced)) = block_on(ws.repeat(agent, external, label, input, accept)) else {
+    let visible = || transcript::visible(session.id, session.transcript);
+    let Ok(Some(replaced)) = block_on(ws.repeat(
+        agent,
+        external,
+        session.label,
+        input,
+        visible,
+        |text: &[u8]| shorter(text).ok(),
+    )) else {
         return Ok(None);
     };
     let candidate = shorter(&replaced)?;

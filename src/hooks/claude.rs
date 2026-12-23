@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     env,
     io::{self, Read, Write},
+    path::PathBuf,
 };
 use tessbit::{Mode, Workspace};
 
@@ -15,6 +16,7 @@ struct BashOutput {
     stdout: String,
     fields: BTreeMap<String, Box<RawValue>>,
     session: Option<String>,
+    transcript: Option<PathBuf>,
     command: Option<String>,
 }
 
@@ -41,6 +43,7 @@ impl BashOutput {
             stdout,
             fields: response.0,
             session: session(&event).filter(|_| store),
+            transcript: transcript(&event),
             command,
         })
     }
@@ -82,6 +85,16 @@ impl BashOutput {
     }
 }
 
+fn transcript(event: &Object) -> Option<PathBuf> {
+    let path = event.field::<PathBuf>("transcript_path")?;
+    Some(match event.field::<String>("agent_id") {
+        Some(agent) => path
+            .with_extension("")
+            .join(format!("subagents/agent-{agent}.jsonl")),
+        None => path,
+    })
+}
+
 pub fn run(
     workspace: &Workspace,
     store: bool,
@@ -106,8 +119,11 @@ pub fn run(
     let (name, measured) = shrink::shrink(
         Some(workspace),
         mode,
-        session.as_deref(),
-        response.command.as_deref(),
+        session.as_deref().map(|id| shrink::Session {
+            id,
+            label: response.command.as_deref(),
+            transcript: response.transcript.as_deref(),
+        }),
         response.stdout.as_bytes(),
         false,
         &mut shown,

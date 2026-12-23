@@ -71,8 +71,11 @@ pub fn filter(
             shrink::shrink(
                 ws.as_ref(),
                 mode,
-                session.as_deref(),
-                label.as_deref(),
+                session.as_deref().map(|id| shrink::Session {
+                    id,
+                    label: label.as_deref(),
+                    transcript: None,
+                }),
                 &bytes,
                 ending.clean,
                 &mut *out,

@@ -9,6 +9,7 @@ mod report;
 mod shrink;
 mod summarize;
 mod trailer;
+mod transcript;
 
 use std::{env, process::ExitCode};
 

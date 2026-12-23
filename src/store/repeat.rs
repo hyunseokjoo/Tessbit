@@ -4,7 +4,10 @@ use sha2::{Digest, Sha256};
 use sqlx_core::{
     connection::Connection, query::query, query_as::query_as, query_scalar::query_scalar,
 };
-use std::collections::HashMap;
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 pub const REPEAT_MARKER: &str = "[= ";
 const WINDOW: usize = 6;
@@ -31,7 +34,8 @@ impl Workspace {
         external_id: &str,
         label: Option<&str>,
         output: &[u8],
-        accept: impl FnOnce(&[u8]) -> bool,
+        visible: impl FnOnce() -> Vec<String>,
+        shorter: impl Fn(&[u8]) -> Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>> {
         if agent.trim().is_empty() || external_id.trim().is_empty() || output.len() > MAX_SHOWN {
             return Ok(None);
@@ -64,14 +68,28 @@ impl Workspace {
             (label, sha256, windows)
         })
         .collect();
-        let spans = spans(&lines, &windows, &sha256, &earlier);
+        let current: HashSet<u64> = windows.iter().copied().collect();
+        let results = match earlier
+            .iter()
+            .any(|e| e.2.iter().any(|w| current.contains(w)))
+        {
+            true => Visible::new(visible()),
+            false => Visible::default(),
+        };
+        let shown = |text: &[u8]| {
+            results.holds(text) || shorter(text).is_some_and(|text| results.holds(&text))
+        };
+        let spans = spans(&lines, &windows, &sha256, &earlier, &results.windows, shown);
         let replaced = !spans.is_empty()
             && !lines
                 .iter()
                 .any(|l| l.starts_with(REPEAT_MARKER.as_bytes()))
             && {
                 let candidate = render(&lines, &spans, &earlier, REFERENCE_PLACEHOLDER);
-                candidate.len() < output.len() && accept(&candidate)
+                candidate.len() < output.len()
+                    && shorter(&candidate)
+                        .zip(shorter(output))
+                        .is_some_and(|(candidate, plain)| candidate.len() < plain.len())
             };
         let replaced = match replaced {
             true => {
@@ -137,12 +155,20 @@ fn windows(lines: &[&[u8]]) -> Vec<u64> {
         .collect()
 }
 
-fn spans(lines: &[&[u8]], windows: &[u64], sha256: &[u8], earlier: &[Earlier]) -> Vec<Span> {
+fn spans(
+    lines: &[&[u8]],
+    windows: &[u64],
+    sha256: &[u8],
+    earlier: &[Earlier],
+    seen: &HashSet<u64>,
+    shown: impl Fn(&[u8]) -> bool,
+) -> Vec<Span> {
     if lines.len() >= MIN_LINES
         && lines.iter().any(|l| !l.trim_ascii().is_empty())
         && let Some(index) = earlier
             .iter()
             .position(|e| e.1 == sha256 && !e.2.is_empty())
+        && shown(&lines.concat())
     {
         return vec![Span {
             start: 0,
@@ -162,10 +188,8 @@ fn spans(lines: &[&[u8]], windows: &[u64], sha256: &[u8], earlier: &[Earlier]) -
             .iter()
             .all(|l| l.trim_ascii().is_empty())
     };
-    let mut spans = Vec::new();
-    let mut at = 0;
-    while at < windows.len() {
-        let best = seeds
+    let longest = |at: usize, usable: &dyn Fn(&u64) -> bool| {
+        let (run, index, from) = seeds
             .get(&windows[at])
             .filter(|_| !blank(at))
             .into_iter()
@@ -176,26 +200,69 @@ fn spans(lines: &[&[u8]], windows: &[u64], sha256: &[u8], earlier: &[Earlier]) -
                 let run = windows[at..]
                     .iter()
                     .zip(&old[from..])
-                    .take_while(|(new, old)| new == old)
+                    .take_while(|(new, old)| new == old && usable(new))
                     .count();
                 (run, index, from)
             })
-            .max_by_key(|&(run, ..)| run);
-        match best {
-            Some((run, earlier, from)) if run + WINDOW > MIN_LINES => {
-                let end = at + run + WINDOW - 1;
-                spans.push(Span {
-                    start: at,
-                    end,
-                    earlier,
-                    from,
-                });
-                at = end;
+            .max_by_key(|&(run, index, _)| (run, Reverse(index)))?;
+        (run + WINDOW > MIN_LINES).then_some(Span {
+            start: at,
+            end: at + run + WINDOW - 1,
+            earlier: index,
+            from,
+        })
+    };
+    let mut spans = Vec::new();
+    let mut at = 0;
+    let mut unseen = 0;
+    while at < windows.len() {
+        let mut best = longest(at, &|_| at >= unseen);
+        if let Some(span) = &best
+            && !shown(&lines[span.start..span.end].concat())
+        {
+            unseen = span.end;
+            best = None;
+        }
+        match best.or_else(|| longest(at, &|window| seen.contains(window))) {
+            Some(span) => {
+                at = span.end;
+                spans.push(span);
             }
-            _ => at += 1,
+            None => at += 1,
         }
     }
     spans
+}
+
+#[derive(Default)]
+struct Visible {
+    results: Vec<String>,
+    windows: HashSet<u64>,
+}
+
+impl Visible {
+    fn new(results: Vec<String>) -> Self {
+        let results: Vec<String> = results
+            .iter()
+            .map(|result| format!("\n{}\n", result.trim_matches('\n')))
+            .collect();
+        let windows = results
+            .iter()
+            .flat_map(|result| {
+                let lines: Vec<&[u8]> =
+                    result.as_bytes().split_inclusive(|&b| b == b'\n').collect();
+                windows(&lines)
+            })
+            .collect();
+        Self { results, windows }
+    }
+
+    fn holds(&self, text: &[u8]) -> bool {
+        std::str::from_utf8(text).is_ok_and(|text| {
+            let text = format!("\n{}\n", text.trim_matches('\n'));
+            self.results.iter().any(|result| result.contains(&text))
+        })
+    }
 }
 
 fn render(lines: &[&[u8]], spans: &[Span], earlier: &[Earlier], reference: &str) -> Vec<u8> {
