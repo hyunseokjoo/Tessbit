@@ -1,32 +1,17 @@
-use std::{
-    fs,
-    io::Write,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::{fs, process::Output};
+
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::{TempDir, feed, tessbit};
 
 fn invoke(args: &[&str], bytes: &[u8]) -> Output {
-    static SEQ: AtomicU32 = AtomicU32::new(0);
-    let home = std::env::temp_dir().join(format!(
-        "tessbit-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&home).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-        .args(args)
-        .env_clear()
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .current_dir(&home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
-    let output = child.wait_with_output().unwrap();
-    fs::remove_dir(home).expect("CLI must not create state");
+    let home = TempDir::new();
+    let output = feed(tessbit(&home).args(args).current_dir(&*home), bytes);
+    assert_eq!(
+        fs::read_dir(&*home).unwrap().count(),
+        0,
+        "CLI must not create state"
+    );
     output
 }
 
@@ -39,21 +24,17 @@ fn check(args: &[&str], input: &[u8], expected: &[u8]) {
 
 #[test]
 fn version_is_stable_without_initialization() {
-    let home = std::env::temp_dir().join(format!("tessbit-version-{}", std::process::id()));
-    fs::create_dir(&home).unwrap();
+    let home = TempDir::new();
     for run in 1..=2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        let output = tessbit(&home)
             .arg("--version")
-            .env_clear()
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("XDG_CONFIG_HOME", &home)
-            .env("XDG_DATA_HOME", &home)
-            .env("XDG_STATE_HOME", &home)
-            .env("XDG_CACHE_HOME", &home)
-            .env("APPDATA", &home)
-            .env("LOCALAPPDATA", &home)
-            .current_dir(&home)
+            .env("XDG_CONFIG_HOME", &*home)
+            .env("XDG_DATA_HOME", &*home)
+            .env("XDG_STATE_HOME", &*home)
+            .env("XDG_CACHE_HOME", &*home)
+            .env("APPDATA", &*home)
+            .env("LOCALAPPDATA", &*home)
+            .current_dir(&*home)
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(0), "run {run}");
@@ -63,9 +44,8 @@ fn version_is_stable_without_initialization() {
             "run {run}"
         );
         assert!(output.stderr.is_empty(), "run {run}: {:?}", output.stderr);
-        assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "run {run}");
+        assert_eq!(fs::read_dir(&*home).unwrap().count(), 0, "run {run}");
     }
-    fs::remove_dir(home).unwrap();
 }
 
 #[test]
