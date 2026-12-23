@@ -284,10 +284,17 @@ that the hook adds, so the changed command runs inside the sandbox, and with the
 
 With `tessbit init --agent claude --store`, lines that the session has already seen
 become a one-line reference to the stored original. Before it writes a reference, Tessbit
-reads the session's own transcript (`transcript_path` in Claude Code, the rollout file under
+reads the session's own transcript (`transcript_path` in Claude Code, the rollout files under
 `$CODEX_HOME/sessions` in Codex) and checks that the lines are in a tool result the model
 still has. Lines are shown again if the agent saved the result to a file, cut it, returned
-before the output arrived, or has compacted the conversation since. A long result is never cut, because
+before the output arrived, or has since compacted the conversation or gone back to a point
+before the result.
+
+Tessbit reads the transcript only when an output of 30,000 bytes or less shares at least six
+consecutive lines with one of the session's last 20 outputs. It reads at most the last 8 MiB.
+On an Apple silicon Mac this made the hook take 39 ms instead of 14 ms with a 2 MB transcript,
+and 103 ms instead of 12 ms with 9 MB or more. Tessbit does not store what it reads from the
+transcript. A long result is never cut, because
 Claude Code puts stderr in the same output and the hook cannot tell which lines matter.
 With `tessbit init --agent codex --store`, the hook keeps the original output of each
 summarized segment. `tessbit run --store -- <program>` does the same for one command.
@@ -296,8 +303,10 @@ Known limits of these references: neither agent documents its transcript format 
 If the transcript is missing, unreadable or not written yet, or the format of its tool results
 changes, nothing is folded. If only the way it marks a compaction or a rewind changes, Tessbit
 can take results from before that mark as still visible and refer to lines the model no longer
-has. Only the last 8 MiB are read. If an agent drops an old result from its requests without
-recording that in the transcript, Tessbit cannot tell and may still refer to it.
+has. Right after a rewind in Claude Code, the transcript may not show the rewind yet, so a
+reference can point to lines from the part that was taken back. If an agent drops an old result
+from its requests without recording that in the transcript, Tessbit cannot tell and may still
+refer to it. In each case `tessbit recall <ref>` prints the lines.
 
 Recall an original with `tessbit recall <ref>` and delete it with
 `tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
