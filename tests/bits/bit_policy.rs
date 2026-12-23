@@ -86,7 +86,8 @@ impl Fixture {
             .unwrap();
         assert!(
             result.status.success(),
-            "git {args:?}: {}",
+            "git {args:?}: {}: {}",
+            result.status,
             String::from_utf8_lossy(&result.stderr)
         );
     }
