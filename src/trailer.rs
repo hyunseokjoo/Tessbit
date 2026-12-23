@@ -1,10 +1,7 @@
 use std::io::{self, Read};
 
-pub const STATUS: &str = r"; printf '\n\036tessbit-exit:%d\n' $?; }";
 const EXIT: &[u8] = b"\n\x1etessbit-exit:";
 
-pub const RELAY: &str =
-    r"filter --stderr --pipeline || { cat; printf '\036tessbit-stderr\n'; } ); } 3>&1";
 pub const STDERR: &[u8] = b"\x1etessbit-stderr\n";
 
 const MAX_TRAILER: usize = STDERR.len() + EXIT.len() + 4;
@@ -95,6 +92,10 @@ impl<R: Read> Read for Trailed<R> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    const STATUS: &str = r"; printf '\n\036tessbit-exit:%d\n' $?; }";
+    const RELAY: &str =
+        r"filter --stderr --pipeline || { cat; printf '\036tessbit-stderr\n'; } ); } 3>&1";
 
     #[test]
     fn what_the_shell_snippets_write_is_what_the_reader_strips() {

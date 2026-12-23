@@ -145,6 +145,7 @@ fn other_events_tools_images_and_unsupported_results_exit_zero_without_instructi
         ("stdout", json!({"text": "unsupported"})),
         ("stdout", json!("\0binary")),
         ("stderr", Value::Null),
+        ("persistedOutputPath", json!("/synthetic/output.txt")),
         ("stdout", json!("no repeated lines\n")),
         ("stdout", json!("")),
     ] {
@@ -234,9 +235,50 @@ fn a_broken_database_keeps_the_replacement_and_exit_zero() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("statistics unavailable"));
 }
 
+#[test]
+fn every_command_line_reaches_claude_code_exactly_as_written() {
+    let sandbox = Sandbox::new();
+    sandbox.invoke(&["init"], b"");
+    for command in [
+        "ls -la",
+        "ls -l | head -3",
+        "echo a && ls -la sub",
+        "echo a; ls -lh",
+        "ls -lr; echo a",
+        "ls -lk 2>&1",
+        "ls -lq 2>/dev/null",
+        "FOO=1 ls -lc",
+        "time ls -la",
+        "git status && git diff",
+        "git log -3",
+        "cargo test",
+        "./job.sh \"a b\"",
+        "sed -n '1,9p' F",
+    ] {
+        for args in [&["hook", "claude"][..], &["hook", "claude", "--store"]] {
+            for session in [None, Some("s1")] {
+                let mut input = json!({
+                    "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                    "cwd": sandbox.project, "permission_mode": "default",
+                    "tool_input": {"command": command, "description": "kept"}
+                });
+                if let Some(session) = session {
+                    input["session_id"] = json!(session);
+                }
+                let output = sandbox.invoke(args, &serde_json::to_vec(&input).unwrap());
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap(),
+                    "",
+                    "{args:?} {session:?} {command}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
+fn a_failing_command_keeps_its_exit_code_and_is_counted_once() {
     let sandbox = Sandbox::new();
     sandbox.invoke(&["init"], b"");
     let script = sandbox.project.join("flaky.sh");
@@ -244,45 +286,19 @@ fn pre_tool_use_pipes_a_failing_command_through_tessbit_filter() {
         &script,
         "#!/bin/sh\nfor i in $(seq 30); do echo retrying connection to db; done\necho \"done $1\"\necho boom >&2\nexit 3\n",
     );
-    let input = json!({
-        "session_id": "synthetic-session", "hook_event_name": "PreToolUse",
-        "tool_name": "Bash", "cwd": sandbox.project, "permission_mode": "default",
-        "tool_input": {"command": "./flaky.sh \"a b\"", "description": "kept"}
-    });
-    let output: Value =
-        serde_json::from_slice(&sandbox.hook(&serde_json::to_vec(&input).unwrap())).unwrap();
-    let updated = &output["hookSpecificOutput"]["updatedInput"];
-    assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert!(
-        output["hookSpecificOutput"]
-            .get("permissionDecision")
-            .is_none()
-    );
-    assert_eq!(updated["description"], "kept");
-    let command = updated["command"].as_str().unwrap();
-    assert!(
-        command.starts_with("set -o pipefail; ./flaky.sh \"a b\" 2>&1 | ")
-            && command.ends_with("tessbit filter --mode logs --pipeline"),
-        "{command}"
-    );
-
-    let ran = Command::new("/bin/bash")
-        .args(["-c", command])
-        .env_clear()
-        .env("HOME", &sandbox.home)
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir(&sandbox.project)
-        .output()
-        .unwrap();
+    let (ran, _) = pipeline(&sandbox, "/bin/bash", "./flaky.sh \"a b\"");
     assert_eq!(ran.status.code(), Some(3));
     assert_eq!(
-        String::from_utf8(ran.stdout.clone()).unwrap(),
+        String::from_utf8(ran.stdout).unwrap(),
         "retrying connection to db ×30\ndone a b\nboom\n"
     );
     assert!(ran.stderr.is_empty());
 
     let mut post = event();
-    post["tool_input"]["command"] = json!(command);
+    post["tool_input"]["command"] = json!(format!(
+        "set -o pipefail; ./flaky.sh 2>&1 | {} filter --mode logs --pipeline",
+        env!("CARGO_BIN_EXE_tessbit")
+    ));
     assert!(sandbox.hook(&serde_json::to_vec(&post).unwrap()).is_empty());
 
     let stats: Value =

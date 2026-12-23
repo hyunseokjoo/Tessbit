@@ -265,23 +265,30 @@ If the original cannot be saved, only the first step applies. In output that is 
 
 ### Stored originals
 
-`tessbit init --agent claude|codex --store` makes the hook keep the original
-output of each summarized segment, and `tessbit run --store -- <program>` does the
-same for one command. With `--store`, a hook result still over 8,000 characters
-after the lossless modes is cut to its first and last lines plus every line naming an
-error, fatal, panicked or failed, with one `… N lines omitted, restore: tessbit recall
-<ref>` line per gap. It is cut only when the command exited 0 and the original was
-stored. To read the exit code, the hook runs a `filter` segment as
-`{ <command>; printf '\n\036tessbit-exit:%d\n' $?; } | tessbit filter … --cap`, and
-the filter removes that line and exits with the code. Claude output that had any
-stderr is never cut: the hook sends stderr through `tessbit filter --stderr --pipeline`
-into the same pipe to mark it, so a stderr line and a stdout line written at nearly the
-same moment can swap places. Codex stderr does not enter the pipe and reaches the agent
-unchanged. Segments that start with `time` are not grouped. Recall one with
-`tessbit recall <ref>` and delete it with `tessbit forget <ref>`. Originals are stored
-unmasked in `~/.tessbit/tessbit.db` (directory 0700, file 0600), at most 256 per scope
-and 64 MiB compressed; older ones are deleted first. SQLite may keep deleted bytes in free pages or the WAL
-until they are reused.
+The Claude Code hook never changes a command. It shortens the result after the command
+succeeds. Claude Code gives the hook no way to replace the output of a command that
+failed, so that output stays whole. When Claude Code saves a long output to a file and
+shows a preview, the hook leaves the result alone. The Codex hook adds only
+`set -o pipefail;` and `| tessbit …` to a command and keeps every other byte, so Codex can
+still read it segment by segment. It changes only printable ASCII commands made of known
+program names or paths, plain or quoted words, and `&&`, `||`, `;` or `|`. Every other command runs
+as written.
+
+Known limit in Codex: an allow rule for a command does not cover the `set` and `tessbit`
+that the hook adds, so the changed command runs inside the sandbox, and with the
+`untrusted` approval policy Codex asks first.
+
+With `tessbit init --agent claude --store`, lines that the session has already seen
+become a one-line reference to the stored original. A long result is never cut, because
+Claude Code puts stderr in the same output and the hook cannot tell which lines matter.
+With `tessbit init --agent codex --store`, the hook keeps the original output of each
+summarized segment. `tessbit run --store -- <program>` does the same for one command.
+
+Recall an original with `tessbit recall <ref>` and delete it with
+`tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
+(directory 0700, file 0600), at most 256 per scope and 64 MiB compressed; older ones are
+deleted first. SQLite may keep deleted bytes in free pages or the WAL until they are
+reused.
 
 ## Filter statistics
 

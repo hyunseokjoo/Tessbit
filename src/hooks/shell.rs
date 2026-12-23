@@ -5,7 +5,6 @@ const RESERVED: &[&str] = &[
 
 pub(super) struct Stage<'a> {
     pub(super) words: Vec<&'a str>,
-    pub(super) redirected: bool,
     pub(super) start: usize,
     pub(super) end: usize,
 }
@@ -13,7 +12,6 @@ pub(super) struct Stage<'a> {
 pub(super) struct Script<'a> {
     pub(super) lists: Vec<Vec<Vec<Stage<'a>>>>,
     pub(super) starts: Vec<usize>,
-    pub(super) plain: bool,
 }
 
 enum Token<'a> {
@@ -25,12 +23,10 @@ enum Token<'a> {
 }
 
 pub(super) fn parse(command: &str) -> Option<Script<'_>> {
-    let mut plain = true;
-    let tokens = tokenize(command, &mut plain)?;
+    let tokens = tokenize(command)?;
     let mut script = Script {
         lists: Vec::new(),
         starts: Vec::new(),
-        plain,
     };
     let (mut list, mut pipeline) = (Vec::new(), Vec::new());
     let mut stage: Option<Stage> = None;
@@ -39,20 +35,17 @@ pub(super) fn parse(command: &str) -> Option<Script<'_>> {
             Token::Word(word, at) => {
                 let stage = stage.get_or_insert(Stage {
                     words: Vec::new(),
-                    redirected: false,
                     start: at,
                     end: at,
                 });
                 if stage.words.is_empty() && RESERVED.contains(&word) {
                     return None;
                 }
-                script.plain &= program(&stage.words).is_some() || !word.contains('=');
                 stage.words.push(word);
                 stage.end = at + word.len();
             }
             Token::Redirect(at) => {
                 let stage = stage.as_mut()?;
-                stage.redirected = true;
                 stage.end = at;
             }
             Token::Pipe | Token::AndOr | Token::End(_) => {
@@ -112,7 +105,7 @@ pub(super) fn program<'a, 'b>(words: &'b [&'a str]) -> Option<(&'a str, &'b [&'a
         .then_some((name, args))
 }
 
-fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
+fn tokenize(command: &str) -> Option<Vec<Token<'_>>> {
     let bytes = command.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -122,7 +115,6 @@ fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
             b' ' | b'\t' => i += 1,
             b';' if next == Some(b';') => return None,
             b'\n' | b';' => {
-                *plain &= b == b';';
                 tokens.push(Token::End(b == b';'));
                 i += 1;
             }
@@ -136,7 +128,7 @@ fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
             }
             b'&' | b'|' | b'<' | b'>' | b'(' | b')' | b'`' | b'#' => return None,
             _ => {
-                let end = word(command, i, plain)?;
+                let end = word(command, i)?;
                 let rest = &command[end..];
                 if &command[i..end] == "2" && rest.starts_with('>') {
                     let len = ["2>&1", "2>/dev/null"].into_iter().find(|r| {
@@ -144,7 +136,6 @@ fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
                             && command[i + r.len()..].starts_with([' ', '\t', '\n', ';', '&', '|'])
                             || &command[i..] == *r
                     })?;
-                    *plain = false;
                     i += len.len();
                     tokens.push(Token::Redirect(i));
                     continue;
@@ -157,7 +148,7 @@ fn tokenize<'a>(command: &'a str, plain: &mut bool) -> Option<Vec<Token<'a>>> {
     Some(tokens)
 }
 
-fn word(command: &str, start: usize, plain: &mut bool) -> Option<usize> {
+fn word(command: &str, start: usize) -> Option<usize> {
     let bytes = command.as_bytes();
     let mut i = start;
     while let Some(&b) = bytes.get(i) {
@@ -169,7 +160,6 @@ fn word(command: &str, start: usize, plain: &mut bool) -> Option<usize> {
                 if matches!(bytes.get(i + 1), None | Some(b'\n')) {
                     return None;
                 }
-                *plain = false;
                 i += 1;
             }
             b'\'' => i += 1 + command[i + 1..].find('\'')?,
@@ -179,16 +169,10 @@ fn word(command: &str, start: usize, plain: &mut bool) -> Option<usize> {
                     b'"' => break,
                     b'`' => return None,
                     b'$' if matches!(bytes.get(i + 1), Some(b'(' | b'{')) => return None,
-                    b'$' => *plain = false,
-                    b'\\' => {
-                        *plain = false;
-                        i += 1;
-                    }
+                    b'\\' => i += 1,
                     _ => {}
                 }
             },
-            b'{' | b'}' | b'*' | b'?' | b'[' | b']' | b'~' | b'^' | b'$' | b'#' => *plain = false,
-            b'=' if i == start => *plain = false,
             _ => {}
         }
         i += 1;
