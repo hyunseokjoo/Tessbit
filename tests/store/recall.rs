@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, feed, tessbit};
 use futures_executor::block_on;
 use sha2::{Digest, Sha256};
 use sqlx_core::{connection::ConnectOptions, query::query, raw_sql::raw_sql};
@@ -5,23 +6,16 @@ use sqlx_sqlite::SqliteConnectOptions;
 use std::{
     fs,
     path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    process::{Output, Stdio},
 };
 use tessbit::Workspace;
 
 const REFERENCE: &str = "orig_0123456789abcdef0123456789abcdef";
 
-struct Fixture(PathBuf);
+struct Fixture(TempDir);
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tb08-cli-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         for name in ["home", "a", "b"] {
             fs::create_dir(root.join(name)).unwrap();
         }
@@ -65,24 +59,14 @@ impl Fixture {
         });
     }
     fn recall(&self, scope: &str, reference: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        tessbit(&self.0.join("home"))
             .args(["recall", reference])
-            .env_clear()
-            .env("HOME", self.0.join("home"))
-            .env("USERPROFILE", self.0.join("home"))
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.0.join(scope))
             .stdin(Stdio::null())
             .output()
             .unwrap()
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
 #[test]
 fn separate_process_recovers_exact_binary_unicode_and_empty_bytes_without_writes() {
     for original in [
@@ -179,23 +163,14 @@ fn invalid_references_fail_without_output() {
 
 #[test]
 fn filter_store_reference_recalls_the_exact_original_in_another_process() {
-    use std::io::Write;
     let fixture = Fixture::new();
     let input = b"{ \"kept\": [ 1, 2 ] }\n\xff\0";
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-        .args(["filter", "--mode", "logs", "--store"])
-        .env_clear()
-        .env("HOME", fixture.0.join("home"))
-        .env("USERPROFILE", fixture.0.join("home"))
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .current_dir(fixture.0.join("a"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let stored = child.wait_with_output().unwrap();
+    let stored = feed(
+        tessbit(&fixture.0.join("home"))
+            .args(["filter", "--mode", "logs", "--store"])
+            .current_dir(fixture.0.join("a")),
+        input,
+    );
     assert!(stored.status.success(), "{stored:?}");
     let stderr = String::from_utf8(stored.stderr).unwrap();
     let reference = stderr
