@@ -1,54 +1,31 @@
 #![cfg(unix)]
+use crate::sandbox::{TempDir, feed};
 use std::{
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::{Command, Output},
 };
 
-struct Dir(PathBuf);
+struct Dir(TempDir);
 
 impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "tessbit-summary-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
     fn run(&self, bytes: &[u8], name: &str, status: u8) -> Output {
-        let mut child = Command::new("bash")
-            .args([
-                "-o",
-                "pipefail",
-                "-c",
-                r#"{ cat; exit "$1"; } | "$2" summarize cargo-test --keep "$3""#,
-                "test",
-                &status.to_string(),
-                env!("CARGO_BIN_EXE_tessbit"),
-                name,
-            ])
-            .current_dir(&self.0)
-            .env("HOME", &self.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
-        child.wait_with_output().unwrap()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        feed(
+            Command::new("bash")
+                .args([
+                    "-o",
+                    "pipefail",
+                    "-c",
+                    r#"{ cat; exit "$1"; } | "$2" summarize cargo-test --keep "$3""#,
+                    "test",
+                    &status.to_string(),
+                    env!("CARGO_BIN_EXE_tessbit"),
+                    name,
+                ])
+                .current_dir(&*self.0)
+                .env("HOME", &*self.0),
+            bytes,
+        )
     }
 }
 
@@ -67,7 +44,7 @@ fn failing_run() -> String {
 
 #[test]
 fn ambiguous_rows_and_extra_results_pass_through_without_export() {
-    let dir = Dir::new();
+    let dir = Dir(TempDir::new());
     for input in [
         failing_run().replacen(
             " ... ok",
@@ -86,7 +63,7 @@ fn ambiguous_rows_and_extra_results_pass_through_without_export() {
 
 #[test]
 fn retains_failure_and_recovers_exact_bytes_once() {
-    let dir = Dir::new();
+    let dir = Dir(TempDir::new());
     let input = failing_run();
     let result = dir.run(input.as_bytes(), "full.log", 101);
     assert_eq!(result.status.code(), Some(101));
@@ -113,28 +90,20 @@ fn retains_failure_and_recovers_exact_bytes_once() {
 
 #[test]
 fn restrictive_umask_still_yields_a_readable_file() {
-    let dir = Dir::new();
+    let dir = Dir(TempDir::new());
     let input = failing_run();
-    let mut child = Command::new("bash")
-        .args([
-            "-c",
-            r#"umask 0477; "$1" summarize cargo-test --keep full.log"#,
-            "test",
-            env!("CARGO_BIN_EXE_tessbit"),
-        ])
-        .current_dir(&dir.0)
-        .env("HOME", &dir.0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let result = child.wait_with_output().unwrap();
+    let result = feed(
+        Command::new("bash")
+            .args([
+                "-c",
+                r#"umask 0477; "$1" summarize cargo-test --keep full.log"#,
+                "test",
+                env!("CARGO_BIN_EXE_tessbit"),
+            ])
+            .current_dir(&*dir.0)
+            .env("HOME", &*dir.0),
+        input.as_bytes(),
+    );
     assert!(result.stdout.ends_with(b" omitted | cat -- full.log]\n"));
     let file = dir.0.join("full.log");
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
@@ -143,7 +112,7 @@ fn restrictive_umask_still_yields_a_readable_file() {
 
 #[test]
 fn success_and_unusable_reference() {
-    let dir = Dir::new();
+    let dir = Dir(TempDir::new());
     let input = format!("running 40 tests\n{}test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n", passes()).replace('\n', "\r\n");
     for name in ["bad;name", "missing/directory.log", "-n"] {
         assert_eq!(dir.run(input.as_bytes(), name, 0).stdout, input.as_bytes());
@@ -156,7 +125,7 @@ fn success_and_unusable_reference() {
 
 #[test]
 fn preserves_invalid_and_truncated_bytes_without_creating_a_file() {
-    let dir = Dir::new();
+    let dir = Dir(TempDir::new());
     for input in [
         &b"running 1 test\ntest a ... ok\n"[..],
         b"\xff\n",

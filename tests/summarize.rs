@@ -14,6 +14,8 @@ mod logs;
 mod pytest;
 #[path = "summarize/rust.rs"]
 mod rust;
+#[path = "common/sandbox.rs"]
+mod sandbox;
 #[path = "summarize/show.rs"]
 mod show;
 #[path = "summarize/store.rs"]
