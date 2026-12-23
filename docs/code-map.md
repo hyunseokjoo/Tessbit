@@ -74,8 +74,8 @@ Codex has no step after the command.
 3. **`tessbit filter` shrinks the output** in `commands::filter::filter`, through the
    same `shrink::shrink`, and records only calls whose output got smaller.
    `tessbit summarize --store` goes through `summarize::stored` instead. It stores the
-   original and prints the summary, or runs the `logs` or `diff` filter if the summary
-   is not smaller or the original cannot be stored. For `json`, repeated values still
+   original and prints the summary, or runs the `logs`, `text` (`git-show`) or `diff`
+   filter if the summary is not smaller or the original cannot be stored. For `json`, repeated values still
    fold without a stored original if that is smaller.
 
 Storing originals and finding repeats both need `tessbit init` in that project.

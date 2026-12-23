@@ -2,7 +2,9 @@ use super::shell::{Stage, program};
 use crate::summarize::Kind;
 use tessbit::Mode;
 
-const READS: &[&str] = &["cat", "head", "nl", "sed", "tail"];
+const READS: &[&str] = &[
+    "bat", "cat", "cat-file", "head", "less", "more", "nl", "sed", "tail",
+];
 
 pub(super) enum Route {
     Summarize(Kind),
@@ -37,21 +39,15 @@ pub(super) fn route(pipeline: &[Stage], single: bool, store: bool) -> Option<Rou
 pub(super) fn reads_file(command: &str) -> bool {
     let name = |c: char| c.is_ascii_alphanumeric() || "_-.+".contains(c);
     let mut at = 0;
-    let named = command.split(|c| !name(c)).any(|word| {
+    let mut git = false;
+    command.split(|c| !name(c)).any(|word| {
         let before = command[..at].trim_end_matches([' ', '\t']);
         at += word.len();
         at += command[at..].chars().next().map_or(0, char::len_utf8);
         let piped = before.ends_with('|') && !before.ends_with("||");
-        READS.contains(&word) && !(piped && matches!(word, "head" | "sed" | "tail"))
-    });
-    let mut words = command
-        .split_whitespace()
-        .skip_while(|word| *word != "show");
-    named || words.any(names_blob)
-}
-
-fn names_blob(word: &str) -> bool {
-    !word.starts_with('-') && word.contains(':')
+        git |= word == "git";
+        git && word == "show" || READS.contains(&word) && (!piped || matches!(word, "cat" | "nl"))
+    })
 }
 
 fn line_count(tail: bool, args: &[&str]) -> bool {
@@ -118,7 +114,9 @@ fn summary(words: &[&str]) -> Option<Kind> {
             let has = |prefix: &str| rest.iter().any(|a| a.starts_with(prefix));
             match sub {
                 "diff" if !has("--name-only") && patch(rest) => Kind::Diff,
-                "show" if !rest.iter().any(|a| names_blob(a)) => Kind::GitShow,
+                "show" if !rest.iter().any(|a| !a.starts_with('-') && a.contains(':')) => {
+                    Kind::GitShow
+                }
                 "log" if !has("--oneline") && !has("--format") && !has("--pretty") => Kind::GitLog,
                 _ => return None,
             }
@@ -221,9 +219,14 @@ mod tests {
             ("한글 && /usr/bin/nl a", true),
             ("./cat-stats --head=3x", false),
             ("./tail.sh; python3 cat.py", false),
-            ("git show HEAD", false),
-            ("git show --format=%h:%s HEAD", false),
-            ("git show HEAD:a", true),
+            ("git show HEAD", true),
+            ("/usr/bin/git -C d show HEAD:a", true),
+            ("git cat-file -p 1a2b3c", true),
+            ("npm show react", false),
+            ("less a", true),
+            ("make | less", false),
+            ("make | more", false),
+            ("make |bat -p", false),
             ("curl http://localhost:80", false),
         ] {
             assert_eq!(reads_file(command), expected, "{command}");

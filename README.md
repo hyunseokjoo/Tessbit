@@ -13,16 +13,19 @@ printf '{ "name": "a b", "count": 2 }' | ./target/debug/tessbit filter --mode js
 | --- | --- |
 | `filter` or `filter --mode pass` | Stream all bytes unchanged. |
 | `filter --mode logs` | Collapse consecutive identical lines, then replace a block of 6 or more lines (120+ non-space characters) that repeats an earlier block in the same output with `… N lines repeat from: <first line, trimmed, up to 60 characters>`. The quote names the first line of the earlier block, and the block is folded only when exactly one earlier output line has that quote. N counts lines of the output after `×N` collapsing. Diff hunks, `path:line:` matches and path lists are left as is. Before both steps, 4 or more consecutive lines that differ only in their numbers become one template line ending in two spaces and `xN`, if that is shorter: `{}` marks a number that changes, `{0..11}` one that counts up by 1, and each of the next N lines holds one line's `{}` values, separated by a space (no such lines if the template has no `{}`). Lines with `{` or `}`, `ls -l` rows, and runs with more than 4 `{}` are left as is. |
-| `filter --mode text` | Like `logs`, but never folds lines that differ only in their numbers. The Claude Code hook uses it instead of `logs` when the command names `cat`, `sed`, `head`, `tail` or `nl`, or runs `git show <ref>:<path>`, so file contents keep their numbers. `head`, `sed` and `tail` right after a pipe do not count. |
+| `filter --mode text` | Like `logs`, but never folds lines that differ only in their numbers. The Claude Code hook uses it instead of `logs` when the command names `cat`, `nl`, `head`, `tail`, `sed`, `less`, `more` or `bat`, or runs `git show` or `git cat-file`, so file contents keep their numbers. Right after a pipe, only `cat` and `nl` count. |
 | `filter --mode json` | Remove structural whitespace from valid JSON while preserving duplicate keys, string contents and numeric literals. |
 
-The two transforming modes buffer up to 8 MiB plus one byte to check size.
-Larger JSON inputs pass through unchanged. Logs larger than 8 MiB still collapse
-consecutive identical lines, with a 64 KiB line buffer (including the line ending).
+The `logs`, `text` and `json` modes buffer up to 8 MiB plus one byte to check size.
+Larger JSON inputs pass through unchanged. In `logs` and `text` mode,
+larger inputs still collapse consecutive identical lines, with a 64 KiB line buffer
+(including the line ending).
 Longer lines pass through unchanged; compression resumes at the next line.
 Line order, LF/CRLF endings, and the presence or absence of a final newline are
-preserved. Invalid UTF-8 passes through byte for byte in either mode, and invalid
+preserved. Invalid UTF-8 passes through byte for byte in all three modes, and invalid
 JSON passes through in JSON mode. Usage errors exit with status 2.
+
+If the input already has a line that looks like a `logs` template, such as `took {} ms  x4`, the output does not show that the line is original. Tessbit then folds no number rows in that output.
 
 Large logs require temporary disk space up to the full input size in the OS
 temporary directory (`TMPDIR` on Unix). On Unix, the private file is unlinked

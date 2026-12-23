@@ -121,6 +121,59 @@ fn file_contents_reach_claude_byte_for_byte() {
 }
 
 #[test]
+fn pagers_that_open_a_file_reach_claude_byte_for_byte() {
+    let project = Project::new();
+    let stdout = project.bash("cat rows.rs");
+    for command in [
+        "less rows.rs",
+        "more rows.rs",
+        "bat -p rows.rs",
+        "cd d && bat --plain rows.rs | head -60",
+        "true || less rows.rs",
+    ] {
+        assert_eq!(project.claude(&[], command, &stdout), stdout, "{command}");
+    }
+    for command in [
+        "ping host | less",
+        "ping host |more",
+        "ping host 2>&1 | bat -p",
+    ] {
+        assert!(
+            project.claude(&[], command, PING).len() * 2 < PING.len(),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn blobs_named_by_hash_reach_both_agents_byte_for_byte() {
+    let mut rewritten = 0;
+    for command in [
+        "git show BLOB",
+        "git --no-pager show BLOB | head -n 50",
+        "git cat-file -p BLOB",
+        "git cat-file blob BLOB | tail -n 50",
+        "cd d && git show BLOB",
+    ] {
+        let project = Project::new();
+        project.commit();
+        let blob = project.bash("git rev-parse HEAD:rows.rs");
+        let command = command.replace("BLOB", blob.trim());
+        let stdout = project.bash(&command);
+        assert!(stdout.lines().count() >= 50, "{command}");
+        for args in [&[][..], &["--store"]] {
+            assert_eq!(project.claude(args, &command, &stdout), stdout, "{command}");
+            if let Some(shorter) = project.codex(args, &command) {
+                rewritten += 1;
+                assert_eq!(project.bash(&shorter), stdout, "{shorter}");
+            }
+        }
+    }
+    let supported = Project::new().codex(&[], "git status").is_some();
+    assert_eq!(rewritten, if supported { 3 } else { 0 });
+}
+
+#[test]
 fn command_output_with_number_rows_is_folded_for_claude() {
     let project = Project::new();
     for (command, stdout) in [
