@@ -40,7 +40,8 @@ command that Claude Code checks and runs is always the one the model wrote.
    without the folding of lines that differ only in their numbers (`bits/logs/rows.rs`).
    `tessbit bit disable compression.logs` turns both off. With the hook's `--store` and a valid
    session ID, `repeated` runs first. It replaces lines this session has already seen
-   with a reference (`store/repeat.rs`). The hook never cuts long output. Claude Code
+   with a reference (`store/repeat.rs`), if `transcript::visible` finds them in a tool result
+   that the model still has. The transcript is read before the write transaction starts. The hook never cuts long output. Claude Code
    puts stderr in the same text, so a cut could omit an error line.
 3. **`write_replacement` returns the shorter text**, and `shrink::record` records the
    call in `store/filters.rs`. `tessbit stats` reads it back. If the result is not
@@ -88,7 +89,7 @@ cannot use binary modules.
 
 | Crate | Modules | What belongs here |
 |-------|---------|-------------------|
-| Binary (`main.rs`) | `audit`, `cli`, `commands`, `gateway`, `hooks`, `installs`, `pipeline` (Unix), `report`, `summarize` | Commands, agent hooks, and output |
+| Binary (`main.rs`) | `audit`, `cli`, `commands`, `gateway`, `hooks`, `installs`, `pipeline` (Unix), `report`, `summarize`, `transcript` | Commands, agent hooks, and output |
 | Library (`lib.rs`) | `bits`, `metrics`, `store`, `tokens` | Filters, the database, statistics types, and token counting. Tests, benches, and examples use these too |
 
 `tests/gateway.rs` also compiles `src/gateway.rs`, through `#[path]`. The `#[path]`
@@ -121,6 +122,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `summarize/mod.rs` | bin | `Kind` registry, and the two ways to keep the original: `--keep <file>` and `--store` | `summarize::run`, `summarize::stored` |
 | `summarize/<tool>.rs` | bin | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh` (`gh-list`), `gh_checks`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
 | `pipeline.rs` | bin | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
+| `transcript.rs` | bin | Reads the agent's own transcript: the tool results the model still has after cuts, compactions and rewinds. Follows a Codex session across the files that a revert starts | `transcript::visible` |
 | `hooks.rs` | bin | Declares the hook modules below | — |
 | `hooks/shared.rs` | bin | Helpers every hook module uses: event reading, Bash event parsing, shell quoting of the tessbit path | `shared::bash_event`, `shared::shell_path` |
 | `hooks/claude.rs` | bin | `tessbit hook claude`: Claude Code PostToolUse adapter | `hooks::claude::run` |
@@ -215,7 +217,7 @@ column are under `tests/`. Commands that only call `Workspace` are tested with t
 | `store/usage.rs` | `store/workspace/usage_import.rs`, `pr32_regressions.rs` |
 | `store/memory.rs` | `store/memory_delivery.rs`, `store/memory_notes.rs`, `store/memory_search.rs`, `store/memory_spaces.rs` |
 | `store/original.rs`, `store/recall.rs` | `store/store_original.rs`, `store/recall.rs` |
-| `store/repeat.rs` | `hooks/hook_repeat.rs` |
+| `store/repeat.rs`, `transcript.rs` | `hooks/hook_repeat.rs` |
 | `store/sessions.rs` | `store/local_sessions.rs` |
 | `store/gateway.rs` | `gateway/forwarding.rs` |
 | `metrics.rs`, `report/text.rs`, `report/json.rs` | `report/token_report.rs`, `report/report_bytes.rs`, `report/stats_display.rs`, `report/stats_json.rs` |

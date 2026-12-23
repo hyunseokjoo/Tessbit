@@ -59,19 +59,29 @@ impl Project {
     }
 
     fn claude(&self, args: &[&str], command: &str, stdout: &str) -> String {
+        let transcript = self.0.join("s1.jsonl");
         let event = json!({
             "session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_input": {"command": command},
+            "tool_input": {"command": command}, "transcript_path": transcript,
             "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}
         });
         let args = [&["claude"], args].concat();
-        match self.hook(&args, &event) {
+        let shown = match self.hook(&args, &event) {
             Some(out) => out["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
                 .as_str()
                 .unwrap()
                 .to_owned(),
             None => stdout.to_owned(),
-        }
+        };
+        let mut lines = fs::read_to_string(&transcript).unwrap_or_default();
+        let at = lines.lines().count();
+        let result = json!({
+            "uuid": at.to_string(), "parentUuid": at.checked_sub(1).map(|at| at.to_string()),
+            "message": {"content": [{"type": "tool_result", "content": shown.trim_end()}]}
+        });
+        lines.push_str(&format!("{result}\n"));
+        fs::write(&transcript, lines).unwrap();
+        shown
     }
 
     fn codex(&self, args: &[&str], command: &str) -> Option<String> {
