@@ -661,6 +661,30 @@ fn parallel_results_on_a_rewound_branch_are_shown_again() {
 }
 
 #[test]
+fn parallel_results_after_the_one_rewound_to_are_shown_again() {
+    let order = [1, 0, 2];
+    for kept in 1..=order.len() {
+        let sandbox = Sandbox::new();
+        let event = json!({"session_id": "s1"});
+        let path = sandbox.transcript(&event);
+        let texts = blocks();
+        for text in &texts {
+            assert_eq!(sandbox.hook(&event, "cat F", text), None);
+        }
+        parallel(&sandbox, &texts, &order);
+        let lines = fs::read_to_string(&path).unwrap();
+        let result: Value =
+            serde_json::from_str(lines.lines().nth(texts.len() + kept - 1).unwrap()).unwrap();
+        let fork = result["uuid"].as_str().map(str::to_owned);
+        sandbox.send_after(&event, fork, "after the rewind");
+        for (at, &block) in order.iter().enumerate() {
+            let again = sandbox.post("s1", "cat F", &texts[block]);
+            assert_eq!(again.is_some(), at < kept, "{kept} {at}");
+        }
+    }
+}
+
+#[test]
 fn a_missing_or_unknown_transcript_folds_nothing() {
     let sandbox = Sandbox::new();
     let event = json!({"session_id": "s1"});
@@ -786,6 +810,53 @@ fn a_revert_whose_earlier_file_is_missing_or_unknown_folds_only_its_own_lines() 
         assert_eq!(sandbox.codex(CODEX, &kept), kept);
         assert!(sandbox.codex(CODEX, &new).starts_with("[= 40 lines"));
     }
+}
+
+#[test]
+fn a_revert_that_points_past_the_end_of_the_earlier_file_ignores_that_file() {
+    let sandbox = Sandbox::new();
+    let [old, new, _] = <[String; 3]>::try_from(blocks()).unwrap();
+    let base = sandbox.rollout_file("2026/12/23", CODEX);
+    for text in [&old, &new] {
+        assert_eq!(sandbox.codex(CODEX, text), *text);
+    }
+    append(&base, codex_output(&old));
+    let next = sandbox.revert("2026/12/23", CODEX, &base, SEGMENTS[0], size(&base) + 1);
+    append(&next, codex_output(&new));
+    assert_eq!(sandbox.codex(CODEX, &old), old);
+    assert!(sandbox.codex(CODEX, &new).starts_with("[= 40 lines"));
+}
+
+#[test]
+fn an_empty_codex_home_means_the_default_folder() {
+    let sandbox = Sandbox::new();
+    let text = source(40).concat();
+    assert_eq!(sandbox.codex(CODEX, &text), text);
+    sandbox.rollout_output(CODEX, &text);
+    let session = format!("codex:{CODEX}");
+    let mut child = sandbox
+        .command(env!("CARGO_BIN_EXE_tessbit"))
+        .env("CODEX_HOME", "")
+        .args([
+            "filter",
+            "--mode",
+            "text",
+            "--pipeline",
+            "--session",
+            &session,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.stdout.starts_with(b"[= 40 lines"));
 }
 
 #[test]
