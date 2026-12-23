@@ -139,7 +139,7 @@ impl Drop for Sandbox {
 
 fn source(count: usize) -> String {
     (1..=count)
-        .map(|i| format!("    let value_{i} = compute({i}, \"row {i}\");\n"))
+        .map(|i| format!("    let value_{i} = compute({i}, {{row {i}}});\n"))
         .collect()
 }
 

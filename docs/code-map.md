@@ -35,8 +35,10 @@ command that Claude Code checks and runs is always the one the model wrote.
 1. **After the command succeeds**, `hooks::claude::run` reads the `PostToolUse` event.
    `BashOutput::parse` skips images, results that Claude Code saved to a file, commands
    that already pipe into Tessbit, and, with the hook's `--store`, `tessbit recall`.
-2. **`shrink::shrink` shortens the output**, always with the `logs` mode.
-   `tessbit bit disable` can turn that mode off. With the hook's `--store` and a valid
+2. **`shrink::shrink` shortens the output** with the `logs` mode, or with the `text`
+   mode if `route::reads_file` finds a command that reads a file. `text` is `logs`
+   without the folding of lines that differ only in their numbers (`bits/logs/rows.rs`).
+   `tessbit bit disable compression.logs` turns both off. With the hook's `--store` and a valid
    session ID, `repeated` runs first. It replaces lines this session has already seen
    with a reference (`store/repeat.rs`). The hook never cuts long output. Claude Code
    puts stderr in the same text, so a cut could omit an error line.
@@ -114,8 +116,8 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `bits/mod.rs` | lib | `Mode` registry, `Bit` trait, `OutputGuard` | `Mode::ALL`, `Mode::parse` |
 | `bits/engine.rs` | lib | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
 | `bits/spool.rs` | lib | Bounded temporary storage for large input | — |
-| `bits/policy.rs` | lib | `Toggle` and `BitPolicy`, the on/off switch for the `logs` and `json` modes (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
-| `bits/<name>.rs` | lib | One filter each: `diff`, `git_branch`, `git_push`, `git_status`, `json`, `logs` (+ `logs/large.rs` and its tests, `logs/large/tests.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs) |
+| `bits/policy.rs` | lib | `Toggle` and `BitPolicy`, the on/off switch for the `logs`, `text` and `json` modes (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
+| `bits/<name>.rs` | lib | One filter each: `diff`, `git_branch`, `git_push`, `git_status`, `json`, `logs` (the `logs` and `text` modes, + `logs/rows.rs`, which folds lines that differ only in their numbers, and `logs/large.rs` with its tests, `logs/large/tests.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs, `TextBit` for text) |
 | `summarize/mod.rs` | bin | `Kind` registry, and the two ways to keep the original: `--keep <file>` and `--store` | `summarize::run`, `summarize::stored` |
 | `summarize/<tool>.rs` | bin | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh` (`gh-list`), `gh_checks`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
 | `pipeline.rs` | bin | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
@@ -124,7 +126,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `hooks/claude.rs` | bin | `tessbit hook claude`: Claude Code PostToolUse adapter | `hooks::claude::run` |
 | `hooks/codex.rs` | bin | `tessbit hook codex`: Codex PreToolUse adapter | `hooks::codex::run` |
 | `hooks/rewrite.rs` | bin | Add `tessbit filter` or `tessbit summarize` to the pipelines of a Codex command | `rewrite::rewrite` |
-| `hooks/route.rs` | bin | Pick the summarizer or lossless filter mode for one pipeline | `route::route` |
+| `hooks/route.rs` | bin | Pick the summarizer or lossless filter mode for one pipeline, and tell whether a command reads a file (`text` mode) | `route::route`, `route::reads_file` |
 | `hooks/shell.rs` | bin | Split a Bash command into lists, pipelines, and stages | `shell::parse` |
 | `hooks/install.rs` | bin | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
 | `hooks/install/settings.rs` | bin | Read, edit, and atomically write the agent's settings JSON, keeping its key order | `read_settings`, `write_atomically` |

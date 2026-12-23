@@ -2,6 +2,8 @@ use super::shell::{Stage, program};
 use crate::summarize::Kind;
 use tessbit::Mode;
 
+const READS: &[&str] = &["cat", "head", "nl", "sed", "tail"];
+
 pub(super) enum Route {
     Summarize(Kind),
     Filter(Mode),
@@ -30,6 +32,26 @@ pub(super) fn route(pipeline: &[Stage], single: bool, store: bool) -> Option<Rou
     }
     let mode = mode(&words).or((single && words == ["cargo", "test"]).then_some(Mode::Logs))?;
     Some(Route::Filter(mode))
+}
+
+pub(super) fn reads_file(command: &str) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || "_-.+".contains(c);
+    let mut at = 0;
+    let named = command.split(|c| !name(c)).any(|word| {
+        let before = command[..at].trim_end_matches([' ', '\t']);
+        at += word.len();
+        at += command[at..].chars().next().map_or(0, char::len_utf8);
+        let piped = before.ends_with('|') && !before.ends_with("||");
+        READS.contains(&word) && !(piped && matches!(word, "head" | "sed" | "tail"))
+    });
+    let mut words = command
+        .split_whitespace()
+        .skip_while(|word| *word != "show");
+    named || words.any(names_blob)
+}
+
+fn names_blob(word: &str) -> bool {
+    !word.starts_with('-') && word.contains(':')
 }
 
 fn line_count(tail: bool, args: &[&str]) -> bool {
@@ -96,7 +118,7 @@ fn summary(words: &[&str]) -> Option<Kind> {
             let has = |prefix: &str| rest.iter().any(|a| a.starts_with(prefix));
             match sub {
                 "diff" if !has("--name-only") && patch(rest) => Kind::Diff,
-                "show" => Kind::GitShow,
+                "show" if !rest.iter().any(|a| names_blob(a)) => Kind::GitShow,
                 "log" if !has("--oneline") && !has("--format") && !has("--pretty") => Kind::GitLog,
                 _ => return None,
             }
@@ -187,10 +209,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_counts_anywhere_except_as_a_filter_after_a_pipe() {
+        for (command, expected) in [
+            ("cat a", true),
+            ("cd x && sed -n 1,9p a", true),
+            ("make || tail -5 log", true),
+            ("make | tail -5", false),
+            ("make 2>&1 |head", false),
+            ("make | cat - a", true),
+            ("x=$(head -3 a); echo $x", true),
+            ("한글 && /usr/bin/nl a", true),
+            ("./cat-stats --head=3x", false),
+            ("./tail.sh; python3 cat.py", false),
+            ("git show HEAD", false),
+            ("git show --format=%h:%s HEAD", false),
+            ("git show HEAD:a", true),
+            ("curl http://localhost:80", false),
+        ] {
+            assert_eq!(reads_file(command), expected, "{command}");
+        }
+    }
+
+    #[test]
     fn summary_table() {
         for (words, expected) in [
             (&["git", "diff", "A", "B"][..], Some(Kind::Diff)),
             (&["git", "-C", "d", "show", "HEAD"], Some(Kind::GitShow)),
+            (&["git", "show", "HEAD:a"], None),
             (&["git", "log", "-3"], Some(Kind::GitLog)),
             (&["git", "log", "--format=%H"], None),
             (&["git", "log", "--pretty=oneline"], None),

@@ -1,6 +1,8 @@
 #[path = "common/child.rs"]
 mod child;
 mod common;
+#[path = "common/rows.rs"]
+mod rows;
 
 #[path = "bits/bit_engine.rs"]
 mod bit_engine;
