@@ -4,11 +4,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::{
-        OnceLock,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::OnceLock,
 };
+
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::{TempDir, isolated};
 
 const BASELINE: &str = include_str!("fixtures/task_cost_eval/baseline.jsonl");
 const EXPERIMENT: &str = include_str!("fixtures/task_cost_eval/experiment.jsonl");
@@ -48,19 +49,14 @@ fn executable() -> &'static Path {
 }
 
 struct Sandbox {
-    root: PathBuf,
+    root: TempDir,
     baseline: PathBuf,
     experiment: PathBuf,
 }
 
 impl Sandbox {
     fn new(experiment: &str) -> Self {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-task-cost-eval-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("home/.tessbit")).unwrap();
         fs::create_dir(root.join("work")).unwrap();
         fs::create_dir(root.join("inputs")).unwrap();
@@ -85,7 +81,7 @@ impl Sandbox {
         let work = self.root.join("work");
         #[cfg(target_os = "macos")]
         let mut command = {
-            let mut command = Command::new("/usr/bin/sandbox-exec");
+            let mut command = isolated("/usr/bin/sandbox-exec", &home);
             let profile = format!(
                 "(version 1)(allow default)(deny network*)(deny process-fork)\
                  (deny file-read* file-write* (subpath {:?}) (subpath {:?}))",
@@ -96,12 +92,9 @@ impl Sandbox {
             command
         };
         #[cfg(not(target_os = "macos"))]
-        let mut command = Command::new(executable());
+        let mut command = isolated(executable(), &home);
         let output = command
             .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
             .env("XDG_CONFIG_HOME", &home)
             .env("XDG_DATA_HOME", &home)
             .env("XDG_STATE_HOME", &home)
@@ -129,12 +122,6 @@ impl Sandbox {
 
     fn compare(&self) -> Output {
         self.run(&[self.baseline.as_os_str(), self.experiment.as_os_str()])
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 

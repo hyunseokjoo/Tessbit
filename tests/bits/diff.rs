@@ -1,3 +1,4 @@
+use super::sandbox::{TempDir, feed};
 use tessbit::count_tokens;
 
 fn compact(input: &str) -> String {
@@ -711,10 +712,8 @@ fn diff_short_input_and_second_compaction_are_byte_exact() {
 #[cfg(unix)]
 #[test]
 fn summarize_diff_keeps_the_original_and_prints_a_recovery_line() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let dir = std::env::temp_dir().join(format!("tessbit-diff-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    use std::process::Command;
+    let dir = TempDir::new();
     let context: String = (0..8)
         .map(|i| format!(" unchanged line {i}();\n"))
         .collect();
@@ -722,28 +721,20 @@ fn summarize_diff_keeps_the_original_and_prints_a_recovery_line() {
         "src/panel.rs",
         &format!("@@ -1,9 +1,9 @@\n{context}-old\n+new\n"),
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-        .args(["summarize", "diff", "--keep", "full.log"])
-        .current_dir(&dir)
-        .env("HOME", &dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-    let original = std::fs::read(dir.join("full.log")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(original, input.as_bytes());
-    assert_eq!(
-        out,
-        "src/panel.rs\n@@ -1,9 +1,9 @@\n-old\n+new\n[12 omitted | cat -- full.log]\n"
+    let result = feed(
+        Command::new(env!("CARGO_BIN_EXE_tessbit"))
+            .args(["summarize", "diff", "--keep", "full.log"])
+            .current_dir(&*dir)
+            .env("HOME", &*dir),
+        input.as_bytes(),
     );
+    assert_eq!(
+        std::str::from_utf8(&result.stdout).unwrap(),
+        "src/panel.rs\n@@ -1,9 +1,9 @@\n-old\n+new\n[12 omitted | cat -- full.log]\n",
+        "{result:?}"
+    );
+    let original = std::fs::read(dir.join("full.log")).unwrap();
+    assert_eq!(original, input.as_bytes());
 }
 
 #[test]

@@ -346,6 +346,7 @@ fn cli_provider_configuration_is_validated_before_listening_without_secret_outpu
         ),
         UNAUTHORIZED
     );
+    assert_eq!(fs::read(&database).unwrap(), before);
     let response = exchange(
         address,
         request(&format!("X-Tessbit-Token: {CONFIGURED}\r\n"), "{}").as_bytes(),
@@ -357,11 +358,18 @@ fn cli_provider_configuration_is_validated_before_listening_without_secret_outpu
         "RFC 9110 section 8.6 forbids Content-Length on 204"
     );
     assert_eq!(body, "");
+    assert_eq!(
+        exchange(address, request("", "{}").as_bytes()),
+        UNAUTHORIZED,
+        "requests are served in turn, so this reply follows the record of the 204"
+    );
     running.stop();
     assert_eq!(running.error(), "");
     mock.join().unwrap();
     assert_no_connection(&other);
-    assert_eq!(fs::read(database).unwrap(), before);
+    let rows = forwarding::gateway_rows(&database);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].1.as_str(), rows[0].2), ("completed", Some(204)));
     fn assert_clean(root: &std::path::Path) {
         for entry in fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();

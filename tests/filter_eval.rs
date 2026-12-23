@@ -4,11 +4,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::{
-        OnceLock,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::OnceLock,
 };
+
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::{TempDir, isolated};
 
 fn executable() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
@@ -45,12 +46,7 @@ fn executable() -> &'static Path {
 }
 
 fn invoke(args: &[&OsStr]) -> Output {
-    static SEQ: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "tessbit-filter-eval-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = TempDir::new();
     let home = root.join("home");
     let work = root.join("work");
     fs::create_dir_all(home.join(".tessbit")).unwrap();
@@ -62,7 +58,7 @@ fn invoke(args: &[&OsStr]) -> Output {
 
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = Command::new("/usr/bin/sandbox-exec");
+        let mut command = isolated("/usr/bin/sandbox-exec", &home);
         let profile = format!(
             "(version 1)(allow default)(deny network*)(deny process-fork)\
              (deny file-read* file-write* (subpath {:?}) (subpath {:?}))",
@@ -73,13 +69,10 @@ fn invoke(args: &[&OsStr]) -> Output {
         command
     };
     #[cfg(not(target_os = "macos"))]
-    let mut command = Command::new(executable());
+    let mut command = isolated(executable(), &home);
 
     let output = command
         .args(args)
-        .env_clear()
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", &home)
         .env("XDG_DATA_HOME", &home)
         .env("XDG_STATE_HOME", &home)
@@ -98,7 +91,6 @@ fn invoke(args: &[&OsStr]) -> Output {
     assert_eq!(fs::read_dir(&work).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
     assert_eq!(fs::read_dir(home.join(".tessbit")).unwrap().count(), 1);
-    fs::remove_dir_all(root).unwrap();
     output
 }
 
