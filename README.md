@@ -293,8 +293,10 @@ With `tessbit init --agent codex --store`, the hook keeps the original output of
 summarized segment. `tessbit run --store -- <program>` does the same for one command.
 
 Known limits of these references: neither agent documents its transcript format as stable.
-If the transcript is missing, unreadable, not written yet or in an unknown form, nothing is
-folded. Only its last 8 MiB are read. If an agent drops an old result from its requests without
+If the transcript is missing, unreadable or not written yet, or the format of its tool results
+changes, nothing is folded. If only the way it marks a compaction or a rewind changes, Tessbit
+can take results from before that mark as still visible and refer to lines the model no longer
+has. Only the last 8 MiB are read. If an agent drops an old result from its requests without
 recording that in the transcript, Tessbit cannot tell and may still refer to it.
 
 Recall an original with `tessbit recall <ref>` and delete it with
