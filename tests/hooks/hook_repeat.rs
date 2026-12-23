@@ -2,7 +2,7 @@
 
 use futures_executor::block_on;
 use serde_json::{Value, json};
-use sqlx_core::{connection::ConnectOptions, query_scalar::query_scalar};
+use sqlx_core::{connection::ConnectOptions, query::query, query_scalar::query_scalar};
 use sqlx_sqlite::SqliteConnectOptions;
 use std::{
     fs,
@@ -174,19 +174,27 @@ impl Sandbox {
     }
 
     fn rollout(&self, id: &str, line: Value) {
-        let day = self.0.join("home/.codex/sessions/2026/12/23");
+        append(&self.rollout_file("2026/12/23", id), line);
+    }
+
+    fn rollout_file(&self, day: &str, name: &str) -> PathBuf {
+        let day = self.0.join("home/.codex/sessions").join(day);
+        day.join(format!("rollout-2026-12-23T11-00-00-{name}.jsonl"))
+    }
+
+    fn revert(&self, day: &str, id: &str, from: &Path, segment: &str, end: u64) -> PathBuf {
+        let base = from.file_stem().unwrap().to_str().unwrap();
+        let path = self.rollout_file(day, &format!("{id}_{segment}"));
         append(
-            &day.join(format!("rollout-2026-12-23T11-00-00-{id}.jsonl")),
-            line,
+            &path,
+            json!({"type": "session_meta", "payload": {"id": id, "history_base": {
+                "thread_id": &base[base.len() - 36..], "end_byte_offset": end}}}),
         );
+        path
     }
 
     fn rollout_output(&self, id: &str, text: &str) {
-        self.rollout(
-            id,
-            json!({"type": "response_item", "payload": {"type": "function_call_output",
-                "call_id": "c", "output": format!("Process exited with code 0\nOutput:\n{text}")}}),
-        );
+        self.rollout(id, codex_output(text));
     }
 
     fn recall(&self, output: &[u8]) -> Vec<u8> {
@@ -214,6 +222,22 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+const CODEX: &str = "01a2a0fa-f596-7d70-bd9e-4ed10ca1e9e4";
+const OTHER: &str = "01a2a0fa-ffff-7d70-bd9e-4ed10ca1e9e4";
+const SEGMENTS: [&str; 2] = [
+    "01a2a0fb-0000-7cc2-9218-e68895ee6014",
+    "01a2a0fc-0000-7322-ba71-c61d09e7d90b",
+];
+
+fn codex_output(text: &str) -> Value {
+    json!({"type": "response_item", "payload": {"type": "function_call_output",
+        "call_id": "c", "output": format!("Process exited with code 0\nOutput:\n{text}")}})
+}
+
+fn size(path: &Path) -> u64 {
+    fs::metadata(path).unwrap().len()
 }
 
 fn next_id() -> String {
@@ -495,11 +519,11 @@ fn a_reference_that_breaks_a_smaller_mode_output_is_not_used() {
         let args = [&["filter", "--mode", "paths"], args].concat();
         sandbox.tessbit(&args, input.concat().as_bytes()).stdout
     };
-    let first = filter(&["--session", "codex:s1"], &paths[100..141]);
-    sandbox.rollout_output("s1", &paths[100..141].concat());
-    sandbox.rollout_output("s1", std::str::from_utf8(&first).unwrap());
+    let first = filter(&["--session", &format!("codex:{CODEX}")], &paths[100..141]);
+    sandbox.rollout_output(CODEX, &paths[100..141].concat());
+    sandbox.rollout_output(CODEX, std::str::from_utf8(&first).unwrap());
     let plain = filter(&[], &paths);
-    let session = filter(&["--session", "codex:s1"], &paths);
+    let session = filter(&["--session", &format!("codex:{CODEX}")], &paths);
     assert!(
         session.len() <= plain.len(),
         "{} > {}",
@@ -559,26 +583,81 @@ fn lines_on_a_rewound_branch_are_shown_again_and_parallel_calls_still_count() {
     assert_eq!(sandbox.post("s1", "cat F", &text), None);
     sandbox.send_after(&event, fork, "after the rewind");
     assert_eq!(sandbox.post("s1", "cat F", &text), None);
+}
 
-    let calls = [next_id(), next_id()];
-    let parent = last_uuid(&path);
-    for (call, parent) in calls.iter().zip([parent.as_ref(), Some(&calls[0])]) {
-        append(&path, json!({"uuid": call, "parentUuid": parent}));
-    }
-    let other = source(90)[45..].concat();
-    assert_eq!(sandbox.hook(&event, "cat G", &other), None);
-    for (call, text) in calls.iter().zip([other.as_str(), "second"]) {
+fn parallel(sandbox: &Sandbox, texts: &[String], order: &[usize]) {
+    let event = json!({"session_id": "s1"});
+    let path = sandbox.transcript(&event);
+    let calls: Vec<String> = texts.iter().map(|_| next_id()).collect();
+    let mut parent = last_uuid(&path);
+    for call in &calls {
         append(
             &path,
-            json!({"uuid": next_id(), "parentUuid": call, "message": {"content": [
-                {"type": "tool_result", "content": [{"type": "text", "text": text}]}]}}),
+            json!({"type": "assistant", "uuid": call, "parentUuid": parent, "message": {
+                "id": calls[0], "content": [{"type": "tool_use", "id": call}]}}),
+        );
+        parent = Some(call.clone());
+    }
+    for &at in order {
+        append(
+            &path,
+            json!({"type": "user", "uuid": next_id(), "parentUuid": calls[at], "message": {
+                "content": [{"type": "tool_result", "content": [
+                    {"type": "text", "text": texts[at].trim_end()}]}]}}),
         );
     }
-    let again = sandbox.post("s1", "cat G", &other).unwrap();
-    assert!(
-        again.starts_with("[= 45 lines shown earlier: cat G"),
-        "{again}"
-    );
+}
+
+fn blocks() -> Vec<String> {
+    let lines = source(120);
+    lines.chunks(40).map(|chunk| chunk.concat()).collect()
+}
+
+#[test]
+fn every_result_of_parallel_calls_folds_whichever_call_ends_last() {
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let sandbox = Sandbox::new();
+        let event = json!({"session_id": "s1"});
+        let texts = blocks();
+        for text in &texts {
+            assert_eq!(sandbox.hook(&event, "cat F", text), None);
+        }
+        parallel(&sandbox, &texts, &order);
+        sandbox.send(&event, "next");
+        for text in &texts {
+            let again = sandbox.post("s1", "cat F", text);
+            assert!(
+                again.is_some_and(|text| text.starts_with("[= 40 lines")),
+                "{order:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parallel_results_on_a_rewound_branch_are_shown_again() {
+    for at_call in [false, true] {
+        let sandbox = Sandbox::new();
+        let event = json!({"session_id": "s1"});
+        let path = sandbox.transcript(&event);
+        let texts = blocks();
+        sandbox.send(&event, "start");
+        let start = last_uuid(&path);
+        for text in &texts {
+            assert_eq!(sandbox.hook(&event, "cat F", text), None);
+        }
+        parallel(&sandbox, &texts, &[2, 1, 0]);
+        let lines = fs::read_to_string(&path).unwrap();
+        let first_call: Value = serde_json::from_str(lines.lines().nth(2).unwrap()).unwrap();
+        let fork = match at_call {
+            true => first_call["uuid"].as_str().map(str::to_owned),
+            false => start,
+        };
+        sandbox.send_after(&event, fork, "after the rewind");
+        for text in &texts {
+            assert_eq!(sandbox.post("s1", "cat F", text), None, "{at_call}");
+        }
+    }
 }
 
 #[test]
@@ -590,8 +669,8 @@ fn a_missing_or_unknown_transcript_folds_nothing() {
     assert_eq!(sandbox.hook(&event, "cat F", &text), None);
     append(&sandbox.transcript(&event), json!({"future": text}));
     assert_eq!(sandbox.hook(&event, "cat F", &text), None);
-    assert_eq!(sandbox.codex("t1", &text), text);
-    assert_eq!(sandbox.codex("t1", &text), text);
+    assert_eq!(sandbox.codex(CODEX, &text), text);
+    assert_eq!(sandbox.codex(CODEX, &text), text);
 }
 
 #[test]
@@ -601,14 +680,14 @@ fn codex_lines_cut_or_never_returned_are_shown_again() {
     let text = lines.concat();
     for (id, sent) in [
         (
-            "cut",
+            CODEX,
             format!(
                 "Warning: truncated output\n{}…1100 tokens truncated…{}",
                 lines[..3].concat(),
                 lines[148..].concat()
             ),
         ),
-        ("yielded", String::new()),
+        (OTHER, String::new()),
     ] {
         assert_eq!(sandbox.codex(id, &text), text);
         sandbox.rollout_output(id, &sent);
@@ -625,11 +704,11 @@ fn codex_lines_seen_before_a_compaction_or_rollback_are_shown_again() {
     let text = source(40).concat();
     for (id, event) in [
         (
-            "compacted",
+            CODEX,
             json!({"type": "compacted", "payload": {"replacement_history": []}}),
         ),
         (
-            "rolled-back",
+            OTHER,
             json!({"type": "event_msg", "payload": {"type": "thread_rolled_back"}}),
         ),
     ] {
@@ -656,4 +735,155 @@ fn a_repeat_of_output_that_was_shown_shortened_still_folds() {
         again.starts_with("[= 29 lines shown earlier: ./job"),
         "{again}"
     );
+}
+
+#[test]
+fn codex_lines_seen_only_before_a_revert_are_shown_again() {
+    let sandbox = Sandbox::new();
+    let [kept, first, second] = <[String; 3]>::try_from(blocks()).unwrap();
+    let base = sandbox.rollout_file("2026/12/23", CODEX);
+    let folds = |text: &str| sandbox.codex(CODEX, text).starts_with("[= 40 lines");
+    for text in [&kept, &first, &second] {
+        assert!(!folds(text));
+    }
+    sandbox.rollout_output(CODEX, &kept);
+    let end = size(&base);
+    sandbox.rollout_output(CODEX, &first);
+    assert!(folds(&kept) && folds(&first));
+
+    let next = sandbox.revert("2026/12/24", CODEX, &base, SEGMENTS[0], end);
+    assert!(folds(&kept) && !folds(&first));
+    let end = size(&next);
+    append(&next, codex_output(&second));
+    assert!(folds(&second));
+
+    let last = sandbox.revert("2026/12/22", CODEX, &next, SEGMENTS[1], end);
+    assert!(folds(&kept) && !folds(&first) && !folds(&second));
+    append(&last, codex_output(&first));
+    assert!(folds(&first));
+
+    append(&last, json!({"type": "compacted", "payload": {}}));
+    assert!(!folds(&kept) && !folds(&first) && !folds(&second));
+}
+
+#[test]
+fn a_revert_whose_earlier_file_is_missing_or_unknown_folds_only_its_own_lines() {
+    let sandbox = Sandbox::new();
+    let [kept, new, _] = <[String; 3]>::try_from(blocks()).unwrap();
+    let base = sandbox.rollout_file("2026/12/23", CODEX);
+    let other = sandbox.rollout_file("2026/12/23", OTHER);
+    for text in [&kept, &new] {
+        assert_eq!(sandbox.codex(CODEX, text), *text);
+    }
+    append(&base, codex_output(&kept));
+    append(&other, codex_output(&kept));
+    for (from, segment) in [(&other, SEGMENTS[0]), (&base, SEGMENTS[1])] {
+        let path = sandbox.revert("2026/12/23", CODEX, from, segment, size(from));
+        append(&path, codex_output(&new));
+        if from == &base {
+            fs::remove_file(&base).unwrap();
+        }
+        assert_eq!(sandbox.codex(CODEX, &kept), kept);
+        assert!(sandbox.codex(CODEX, &new).starts_with("[= 40 lines"));
+    }
+}
+
+#[test]
+fn only_a_whole_codex_session_id_selects_a_transcript() {
+    let sandbox = Sandbox::new();
+    let text = source(40).concat();
+    sandbox.rollout_output(CODEX, &text);
+    let shorter = &CODEX[1..];
+    let prefixed = format!("0{CODEX}");
+    for id in [&CODEX[24..], shorter, &prefixed, "00", OTHER, "s", ""] {
+        assert_eq!(sandbox.codex(id, &text), text, "{id}");
+        assert_eq!(sandbox.codex(id, &text), text, "{id}");
+    }
+    assert_eq!(sandbox.codex(CODEX, &text), text);
+    assert!(sandbox.codex(CODEX, &text).starts_with("[= 40 lines"));
+}
+
+#[test]
+fn a_workflow_subagent_folds_what_its_own_transcript_shows() {
+    let sandbox = Sandbox::new();
+    let event = json!({"session_id": "s1", "agent_id": "a1"});
+    let text = source(40).concat();
+    let runs = sandbox
+        .0
+        .join("home/.claude/projects/p/s/subagents/workflows");
+    let result = json!({"uuid": "r", "parentUuid": null, "message": {"content": [
+        {"type": "tool_result", "content": text.trim_end()}]}});
+    append(&runs.join("wf_1/agent-a2.jsonl"), result.clone());
+    append(&runs.join("wf_1/journal.jsonl"), result.clone());
+    assert_eq!(sandbox.hook(&event, "cat F", &text), None);
+    assert_eq!(sandbox.hook(&event, "cat F", &text), None);
+    append(&runs.join("wf_2/agent-a1.jsonl"), result);
+    let again = sandbox.hook(&event, "cat F", &text).unwrap();
+    assert!(
+        again.starts_with("[= 40 lines shown earlier: cat F"),
+        "{again}"
+    );
+}
+
+#[test]
+fn only_a_regular_file_is_read_as_a_transcript() {
+    let sandbox = Sandbox::new();
+    let event = json!({"session_id": "s1"});
+    let path = sandbox.transcript(&event);
+    let text = source(40).concat();
+    assert_eq!(sandbox.post("s1", "cat F", &text), None);
+    let real = path.with_file_name("real");
+    fs::rename(&path, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &path).unwrap();
+    assert!(sandbox.hook(&event, "cat F", &text).is_some());
+
+    fs::remove_file(&path).unwrap();
+    let pipe = sandbox.command("mkfifo").arg(&path).status().unwrap();
+    assert!(pipe.success());
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let release = path.clone();
+    std::thread::spawn(move || {
+        if wait
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_err()
+        {
+            let _ = fs::OpenOptions::new().read(true).write(true).open(release);
+        }
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(sandbox.hook(&event, "cat F", &text), None);
+    assert!(started.elapsed().as_secs() < 4);
+    let _ = done.send(());
+}
+
+#[test]
+fn the_transcript_is_read_before_the_database_is_locked() {
+    let sandbox = Sandbox::new();
+    let event = json!({"session_id": "s1"});
+    let text = source(40).concat();
+    assert_eq!(sandbox.post("s1", "cat F", &text), None);
+    let mut conn = block_on(
+        SqliteConnectOptions::new()
+            .filename(sandbox.0.join("home/.tessbit/tessbit.db"))
+            .connect(),
+    )
+    .unwrap();
+    let mut run = |sql: &'static str| block_on(query(sql).execute(&mut conn)).unwrap();
+    run("BEGIN IMMEDIATE");
+    let shown = std::thread::scope(|scope| {
+        let hook = scope.spawn(|| sandbox.hook(&event, "cat F", &text));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        run(
+            "INSERT INTO session_output(session_id, command, sha256, windows)
+             SELECT session_id, 'cat OTHER', sha256, windows FROM session_output",
+        );
+        run("DELETE FROM session_output WHERE command = 'cat F'");
+        run("COMMIT");
+        hook.join().unwrap().unwrap()
+    });
+    assert!(
+        shown.starts_with("[= 40 lines shown earlier: cat F, lines 1-40 | "),
+        "{shown}"
+    );
+    assert_eq!(sandbox.recall(shown.as_bytes()), text.as_bytes());
 }
