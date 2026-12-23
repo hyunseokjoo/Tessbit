@@ -1,23 +1,15 @@
+use crate::sandbox::TempDir;
 use futures_executor::block_on;
 use sqlx_core::{connection::ConnectOptions, query::query, raw_sql::raw_sql};
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::fs;
 use tessbit::{OptimizationStats, Report, Workspace};
 
-struct Project(PathBuf);
+struct Project(TempDir);
 
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-token-report-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["a", "b"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -35,12 +27,6 @@ impl Project {
             .connect()
             .await
             .unwrap()
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

@@ -54,10 +54,12 @@ pub fn isolated(program: impl AsRef<OsStr>, home: &Path) -> Command {
     command
 }
 
+#[allow(dead_code)]
 pub fn tessbit(home: &Path) -> Command {
     isolated(env!("CARGO_BIN_EXE_tessbit"), home)
 }
 
+#[allow(dead_code)]
 pub fn feed(command: &mut Command, input: &[u8]) -> Output {
     let mut child = command
         .stdin(Stdio::piped())

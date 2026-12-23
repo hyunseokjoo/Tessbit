@@ -1,24 +1,15 @@
+use crate::sandbox::{TempDir, tessbit};
 use futures_executor::block_on;
 use sqlx_core::{connection::ConnectOptions, query::query};
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::fs;
 use tessbit::{ByteCounts, Mode, Workspace, filter};
 
-struct Project(PathBuf);
+struct Project(TempDir);
 
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-report-bytes-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("project")).unwrap();
         Self(root)
     }
@@ -37,7 +28,7 @@ impl Project {
     }
 
     fn cli(&self, daily: bool) -> std::process::Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
+        let mut command = tessbit(&self.0);
         command.arg("stats");
         if daily {
             command.arg("--daily");
@@ -45,10 +36,6 @@ impl Project {
         command.arg("--json");
         let out = command
             .current_dir(self.0.join("project"))
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .output()
             .unwrap();
         eprintln!(
@@ -64,12 +51,6 @@ impl Project {
             String::from_utf8_lossy(&out.stderr)
         );
         out
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

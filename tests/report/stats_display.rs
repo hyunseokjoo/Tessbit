@@ -1,28 +1,18 @@
+use crate::sandbox::{TempDir, feed, tessbit};
 use futures_executor::block_on;
 use sqlx_core::{connection::ConnectOptions, query::query};
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::fs;
 use tessbit::{FilterStats, MeasurementStats, OptimizationStats, Report, Workspace};
 
 #[path = "../../src/report/text.rs"]
 mod display;
 
-struct Project(PathBuf);
+struct Project(TempDir);
 
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-stats-display-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("project")).unwrap();
         Self(root)
     }
@@ -41,25 +31,12 @@ impl Project {
     }
 
     fn cli(&self, args: &[&str], input: &str) -> String {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .current_dir(self.0.join("project"))
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = feed(
+            tessbit(&self.0)
+                .args(args)
+                .current_dir(self.0.join("project")),
+            input.as_bytes(),
+        );
         assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
@@ -74,12 +51,6 @@ impl Project {
             },
             "",
         )
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
