@@ -12,7 +12,7 @@ use tessbit::MAX_INPUT;
 pub fn visible(session: &str, transcript: Option<&Path>) -> Vec<String> {
     match (session.split_once(':'), transcript) {
         (Some(("claude", _)), Some(path)) => {
-            let (text, _) = tail(path, u64::MAX, MAX_INPUT).unwrap_or_default();
+            let (text, _) = tail(path, None, MAX_INPUT).unwrap_or_default();
             claude(&text)
         }
         (Some(("codex", id)), _) => codex(&rollout(id).unwrap_or_default()),
@@ -20,12 +20,12 @@ pub fn visible(session: &str, transcript: Option<&Path>) -> Vec<String> {
     }
 }
 
-fn tail(path: &Path, end: u64, budget: u64) -> Option<(String, bool)> {
+fn tail(path: &Path, end: Option<u64>, budget: u64) -> Option<(String, bool)> {
     let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() {
+    let end = end.unwrap_or(metadata.len());
+    if !metadata.is_file() || end > metadata.len() {
         return None;
     }
-    let end = end.min(metadata.len());
     let start = end.saturating_sub(budget);
     let mut file = File::open(path).ok()?;
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -92,19 +92,17 @@ fn claude(text: &str) -> Vec<String> {
             })
         })
         .collect();
-    let answered: HashSet<&String> = outputs
-        .iter()
-        .filter(|output| output.in_chain)
-        .filter_map(|output| output.call)
-        .collect();
-    let seen = |output: &Outputs| {
-        output.in_chain || output.call.is_some_and(|call| answered.contains(call))
-    };
-    outputs
-        .iter()
-        .filter(|output| seen(output))
-        .flat_map(|output| output.texts.clone())
-        .collect()
+    let mut answered = HashSet::new();
+    let mut seen = Vec::new();
+    for output in outputs.into_iter().rev() {
+        if output.in_chain {
+            answered.extend(output.call);
+        }
+        if output.in_chain || output.call.is_some_and(|call| answered.contains(call)) {
+            seen.extend(output.texts);
+        }
+    }
+    seen
 }
 
 fn codex(text: &str) -> Vec<String> {
@@ -140,7 +138,7 @@ fn texts(content: &Value) -> Vec<String> {
 
 fn rollout(session: &str) -> Option<String> {
     let id = session.rsplit('/').next().filter(|id| uuid(id))?;
-    let home = match env::var_os("CODEX_HOME") {
+    let home = match env::var_os("CODEX_HOME").filter(|home| !home.is_empty()) {
         Some(home) => PathBuf::from(home),
         None => PathBuf::from(env::var_os("HOME")?).join(".codex"),
     };
@@ -149,7 +147,7 @@ fn rollout(session: &str) -> Option<String> {
     let newest = files
         .keys()
         .max_by_key(|segment| (*segment != id, *segment));
-    let mut next = newest.cloned().map(|segment| (segment, u64::MAX));
+    let mut next = newest.cloned().map(|segment| (segment, None));
     let mut budget = MAX_INPUT;
     let mut parts = Vec::new();
     while let Some(path) = next.as_ref().and_then(|(segment, _)| files.remove(segment)) {
@@ -165,11 +163,11 @@ fn rollout(session: &str) -> Option<String> {
     Some(parts.join("\n"))
 }
 
-fn earlier(text: &str) -> Option<(String, u64)> {
+fn earlier(text: &str) -> Option<(String, Option<u64>)> {
     let meta: Value = serde_json::from_str(text.lines().next()?).ok()?;
     let base = &meta["payload"]["history_base"];
     let segment = base["thread_id"].as_str()?.to_owned();
-    Some((segment, base["end_byte_offset"].as_u64()?))
+    Some((segment, Some(base["end_byte_offset"].as_u64()?)))
 }
 
 fn segments(dir: &Path, id: &str, depth: usize, files: &mut HashMap<String, PathBuf>) {
@@ -186,14 +184,10 @@ fn segments(dir: &Path, id: &str, depth: usize, files: &mut HashMap<String, Path
     }
 }
 
-fn segment<'a>(name: &'a str, id: &str) -> Option<&'a str> {
-    let ids = name
-        .strip_prefix("rollout-")?
-        .strip_suffix(".jsonl")?
-        .get("2026-12-23T11-00-00".len()..)?
-        .strip_prefix('-')?;
-    let (thread, segment) = ids.split_once('_').unwrap_or((ids, ids));
-    (thread == id && uuid(segment)).then_some(segment)
+fn segment<'a>(name: &'a str, id: &'a str) -> Option<&'a str> {
+    let ids = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let (thread, segment) = ids.split_once('_').unwrap_or((ids, id));
+    (thread.ends_with(id) && uuid(segment)).then_some(segment)
 }
 
 fn uuid(id: &str) -> bool {
