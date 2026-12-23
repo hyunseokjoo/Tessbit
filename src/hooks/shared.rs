@@ -61,7 +61,7 @@ pub(crate) fn shell_path(exe: &Path) -> Option<String> {
     Some(quote(exe.to_str()?))
 }
 
-pub(crate) fn quote(word: &str) -> String {
+fn quote(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()

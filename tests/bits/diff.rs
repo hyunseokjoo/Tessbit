@@ -24,6 +24,10 @@ fn unchanged(input: &str) {
     assert_eq!(compact(input), input);
 }
 
+fn headerless(input: &str) -> String {
+    input.replace("diff --git a/src/panel.rs b/src/panel.rs\n", "")
+}
+
 fn changes(text: &str) -> Vec<&str> {
     text.split_inclusive('\n')
         .filter(|line| {
@@ -171,17 +175,72 @@ fn diff_zero_length_ranges_and_omitted_counts_are_validated() {
 }
 
 #[test]
-fn diff_truncated_later_hunk_returns_the_entire_original() {
-    let input = format!("{}@@ -8,2 +8,2 @@ later\n-old\n+new\n", basic());
+fn diff_input_cut_inside_a_hunk_keeps_every_row_and_says_so() {
+    let context: String = (0..8)
+        .map(|i| format!(" unchanged line {i}();\n"))
+        .collect();
+    let added: String = (0..12).map(|i| format!("+added {i}\n")).collect();
+    let first = "@@ -1,9 +1,9 @@ first\n";
+    let second = "@@ -40,20 +40,32 @@ second\n";
+    let whole = git_file(
+        "src/panel.rs",
+        &format!("{first}{context}-old\n+new\n{second}{context}-gone\n{added}"),
+    );
+    let lines: Vec<_> = whole.split_inclusive('\n').collect();
+    let hunk_ends = 5 + 10;
+    for end in 5..=lines.len() {
+        let input = lines[..end].concat();
+        assert_eq!(compact(&input), headerless(&input));
+        let output = summary(&input);
+        assert_eq!(changes(&output), changes(&input), "{output}");
+        for header in [first, second] {
+            assert_eq!(output.contains(header), input.contains(header));
+        }
+        assert_eq!(
+            output.ends_with("… input ends inside this hunk\n"),
+            end != hunk_ends,
+            "{output}"
+        );
+    }
+    for end in 1..5 {
+        let input = lines[..end].concat();
+        unchanged(&input);
+        assert_eq!(tessbit::diff_summary(&input), None);
+    }
+}
+
+#[test]
+fn diff_cut_after_a_no_newline_marker_without_a_newline_is_byte_exact() {
+    let input = git_file(
+        "src/a.rs",
+        "@@ -1,2 +1,2 @@\n keep\n-old\n\\ No newline at end of file",
+    );
     unchanged(&input);
+    assert_eq!(tessbit::diff_summary(&input), None);
+    let whole = format!("{input}\n+new\n\\ No newline at end of file");
+    assert_eq!(
+        summary(&whole),
+        whole
+            .replacen(&whole[..whole.find("@@").unwrap()], "src/a.rs\n", 1)
+            .replace(" keep\n", "")
+    );
+}
+
+#[test]
+fn diff_only_the_last_section_can_be_cut() {
+    let cut = git_file("src/cut.rs", "@@ -1,9 +1,9 @@\n-old\n+new\n");
+    for after in ["done\n".to_owned(), basic()] {
+        let output = summary(&format!("{}{cut}{after}{}", basic(), basic()));
+        assert!(output.contains(&cut), "{output}");
+        assert!(!output.contains("input ends"), "{output}");
+    }
 }
 
 #[test]
 fn diff_count_mismatch_returns_the_entire_original() {
     for body in [
-        "@@ -1,2 +1 @@\n-old\n+new\n",
-        "@@ -1 +1,2 @@\n-old\n+new\n",
-        "@@ -1 +1 @@\n-old\n+new\n+extra\n",
+        "@@ -1,2 +1 @@\n-old\n+new\n+extra\n",
+        "@@ -1 +1,2 @@\n-old\n-extra\n+new\n",
         "@@ -1,2 +1,2 @@\n-old\n+new\n@@ -5 +5 @@\n-a\n+b\n",
     ] {
         unchanged(&git_file("src/counts.rs", body));
@@ -194,7 +253,9 @@ fn diff_binary_input_is_byte_exact() {
         "Binary files a/src/panel.rs and b/src/panel.rs differ\n",
         "GIT binary patch\nliteral 3\nKcmZQzWC8#H2LJ>B\n",
     ] {
-        unchanged(&format!("{}{binary}", basic()));
+        unchanged(&format!(
+            "diff --git a/src/panel.rs b/src/panel.rs\nindex 9ac712a..bf544b2 100644\n{binary}"
+        ));
     }
 }
 
@@ -291,12 +352,269 @@ fn diff_ambiguous_paths_and_headers_are_byte_exact() {
 }
 
 #[test]
-fn diff_unknown_preamble_trailer_or_metadata_is_byte_exact() {
-    unchanged(&format!("warning: partial output\n{}", basic()));
-    unchanged(&format!("{}[output truncated]\n", basic()));
+fn diff_unknown_metadata_and_plain_text_are_byte_exact() {
     unchanged(&basic().replacen("index ", "unknown metadata\nindex ", 1));
     unchanged("not a patch\n");
     unchanged("");
+}
+
+#[test]
+fn diff_rows_outside_sections_stay_while_sections_shrink() {
+    let context: String = (0..8)
+        .map(|i| format!(" unchanged line {i}();\n"))
+        .collect();
+    let section = git_file(
+        "src/panel.rs",
+        &format!("@@ -1,9 +1,9 @@\n{context}-old\n+new\n"),
+    );
+    let status = "On branch main\nChanges not staged for commit:\n\tmodified:   src/panel.rs\n\n";
+    let stat = " src/panel.rs | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\n";
+    let tail = " fn tail() {\n-was\n+is\n@@ -70 +70 @@ fn next() {\n-x\n+y\n";
+    for (before, between, after) in [
+        (status, "", ""),
+        (stat, "", ""),
+        ("", "", "done\n"),
+        ("", "", "done"),
+        (status, "commit 9ac712a\n\n    message\n\n", "done\n"),
+        (tail, "", ""),
+    ] {
+        let input = format!("{before}{section}{between}{section}{after}");
+        assert_eq!(compact(&input), headerless(&input));
+        let shown = summary(&section);
+        assert_eq!(
+            summary(&input),
+            format!("{before}{shown}{between}{shown}{after}")
+        );
+    }
+    unchanged(tail);
+    assert_eq!(tessbit::diff_summary(tail), None);
+}
+
+#[test]
+fn diff_kept_rows_that_read_as_a_dropped_header_keep_the_whole_input() {
+    let git = basic();
+    let bare = headerless(&git);
+    let mode = "diff --git a/src/panel.rs b/src/panel.rs\nold mode 100644\nnew mode 100755\n";
+    for input in [
+        format!("{git}{bare}"),
+        format!("{bare}{git}"),
+        format!("{mode}{git}"),
+        format!(
+            "index 9ac712a..bf544b2 100644\n{}",
+            git.replace("index 9ac712a..bf544b2 100644\n", "")
+        ),
+    ] {
+        unchanged(&input);
+    }
+}
+
+pub(super) fn random_from(case: u64) -> impl FnMut(usize) -> usize {
+    let mut state = case;
+    move |limit| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % limit
+    }
+}
+
+fn restore_diff(output: &str) -> String {
+    let lines: Vec<_> = output.split_inclusive('\n').collect();
+    let mut owner = String::new();
+    let mut starts = std::collections::BTreeMap::new();
+    for (at, line) in lines.iter().enumerate() {
+        if line.starts_with("diff --git ") {
+            owner = line.to_string();
+        }
+        let Some(&[old, new, hunk]) = lines.get(at..at + 3) else {
+            continue;
+        };
+        let name = match (old.strip_prefix("--- "), new.strip_prefix("+++ ")) {
+            (Some("/dev/null\n"), Some(new)) => new.strip_prefix("b/"),
+            (Some(old), Some("/dev/null\n")) => old.strip_prefix("a/"),
+            (Some(old), Some(new)) => new
+                .strip_prefix("b/")
+                .filter(|name| old.strip_prefix("a/") == Some(name)),
+            _ => None,
+        };
+        let Some(name) = name.filter(|_| hunk.starts_with("@@ ")) else {
+            continue;
+        };
+        let name = name.trim_end();
+        let header = format!("diff --git a/{name} b/{name}\n");
+        if std::mem::take(&mut owner) != header {
+            let metadata = lines[..at]
+                .iter()
+                .rev()
+                .take(2)
+                .take_while(|line| line.starts_with("index ") || line.contains(" file mode "))
+                .count();
+            starts.insert(at - metadata, header);
+        }
+    }
+    let mut restored = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        restored.push_str(starts.get(&at).map_or("", String::as_str));
+        restored.push_str(line);
+    }
+    restored
+}
+
+#[test]
+fn diff_random_mixtures_restore_every_byte() {
+    let edit = "@@ -1,3 +1,3 @@ fn edit() {\n keep\n-old\n+new\n keep\n";
+    let signs = "@@ -1,2 +1,2 @@\n--- a/src/a.rs\n-x\n+++ b/src/a.rs\n+y\n@@ -9 +9 @@\n-p\n+q\n";
+    let new_file = "diff --git a/src/n.rs b/src/n.rs\nnew file mode 100644\nindex 0000000..1c01bdf\n--- /dev/null\n+++ b/src/n.rs\n@@ -0,0 +1,2 @@\n+one\n+two\n";
+    let old_file = "diff --git a/src/o.rs b/src/o.rs\ndeleted file mode 100644\nindex 1c01bdf..0000000\n--- a/src/o.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n";
+    let pieces = [
+        git_file("src/a.rs", edit),
+        git_file("src/b.rs", edit),
+        git_file("src/s.rs", signs),
+        new_file.to_owned(),
+        old_file.to_owned(),
+        git_file("src/two words.rs", edit),
+        git_file("src/a.rs", "@@ -1,9 +1 @@\n-old\n+new\n"),
+        "diff --git a/src/a.rs b/src/a.rs\nold mode 100644\nnew mode 100755\n".to_owned(),
+        "diff --git a/x.bin b/x.bin\nindex 9ac712a..bf544b2 100644\nBinary files a/x.bin and b/x.bin differ\n".to_owned(),
+        "On branch main\n\tmodified:   src/a.rs\n\n".to_owned(),
+        " src/a.rs | 2 +-\n\n".to_owned(),
+        "done\n".to_owned(),
+        " tail();\n-was\n+is\n@@ -70 +70 @@\n-x\n+y\n".to_owned(),
+        format!("--- a/src/a.rs\n+++ b/src/a.rs\n{edit}"),
+        format!("--- plain.rs\n+++ plain.rs\n{edit}"),
+        "index 9ac712a..bf544b2 100644\n".to_owned(),
+        "new file mode 100644\n".to_owned(),
+    ];
+    let mut shrunk = 0;
+    for case in 0..600u64 {
+        let mut random = random_from(case);
+        let mut input = String::new();
+        for _ in 0..1 + random(6) {
+            let common = random(3) > 0;
+            input.push_str(&pieces[random(if common { 5 } else { pieces.len() })]);
+            if random(4) == 0 {
+                input.push_str(&pieces[9 + random(3)]);
+            }
+        }
+        if random(3) == 0 {
+            let lines: Vec<_> = input.split_inclusive('\n').collect();
+            input = lines[..1 + random(lines.len())].concat();
+        }
+        if random(8) == 0 {
+            input.pop();
+        }
+        let output = compact(&input);
+        if output != input {
+            shrunk += 1;
+            assert_eq!(restore_diff(&output), input, "case {case}\n{output}");
+        }
+    }
+    assert!(shrunk > 200, "{shrunk}");
+}
+
+#[test]
+fn summary_never_hides_other_output_after_a_cut_hunk() {
+    let numbered = |from: usize, to: usize| -> String {
+        (from..=to)
+            .map(|n| format!("     let value_{n} = compute({n});\n"))
+            .collect()
+    };
+    let stat = " c.txt    | 1 +\n src/a.rs | 6 +++---\n src/b.rs | 6 +++---\n 3 files changed, 7 insertions(+), 6 deletions(-)\n";
+    let before_change = git_file("src/a.rs", &format!("@@ -7,9 +7,9 @@\n{}", numbered(7, 9)));
+    let after_change = git_file(
+        "src/a.rs",
+        &format!("@@ -7,9 +7,9 @@\n{}-old\n+new\n", numbered(7, 9)),
+    );
+    let two_left = format!("{after_change}{}", numbered(11, 13));
+    for (cut, other) in [
+        (&before_change, stat.to_owned()),
+        (&before_change, format!("{stat}- item\n")),
+        (&before_change, format!("{stat}+ item\n")),
+        (&after_change, stat.to_owned()),
+        (&two_left, stat.to_owned()),
+        (&two_left, format!("{stat}- item\ndone\n")),
+    ] {
+        let output = summary(&format!("{cut}{other}"));
+        assert!(output.contains(&other), "{output}");
+        assert!(
+            output.starts_with("src/a.rs\n@@ -7,9 +7,9 @@\n"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_a_whole_hunk_when_the_next_row_could_belong_to_it() {
+    let hunk = "@@ -1,3 +1,3 @@\n lead\n-old\n+new\n tail\n";
+    let section = git_file("src/a.rs", hunk);
+    for other in [" src/a.rs | 2 +-\n", "- item\n", "+extra\n"] {
+        assert_eq!(
+            summary(&format!("{section}{section}{other}")),
+            format!("{}src/a.rs\n{hunk}{other}", summary(&section))
+        );
+    }
+}
+
+#[test]
+fn summary_random_mixtures_keep_every_row_outside_sections() {
+    let mut shrunk = 0;
+    for case in 0..2000u64 {
+        let mut random = random_from(case);
+        let (mut input, mut outside) = (String::new(), Vec::new());
+        for part in 0..1 + random(4) {
+            let long = random(2) == 0;
+            let (lead, tail) = if long { (30, 30) } else { (3, 3) };
+            let (old, new) = (1 + random(2), 1 + random(12));
+            let mut rows: Vec<String> = (0..lead).map(|n| format!(" lead {n}\n")).collect();
+            rows.extend((0..old).map(|n| format!("-old {n}\n")));
+            rows.extend((0..new).map(|n| format!("+new {n}\n")));
+            rows.extend((0..tail).map(|n| format!(" tail {n}\n")));
+            let cut = random(2) == 0;
+            if cut {
+                let earliest = if long { 0 } else { lead + old + new };
+                let latest = if long {
+                    lead + old + new
+                } else {
+                    rows.len() - 1
+                };
+                rows.truncate(earliest + random(latest - earliest + 1));
+            }
+            let context = lead + tail;
+            let body = format!(
+                "@@ -1,{} +1,{} @@\n{}",
+                context + old,
+                context + new,
+                rows.concat()
+            );
+            input.push_str(&git_file("src/a.rs", &body));
+            let count = if cut && !long {
+                4 + random(9)
+            } else {
+                1 + random(12)
+            };
+            for row in 0..count {
+                let sign = match random(12) {
+                    0 if row > 3 => "-",
+                    1 if row > 3 => "+",
+                    2 if row > 3 => "",
+                    _ => " ",
+                };
+                let line = format!("{sign}outside {part} {row}\n");
+                input.push_str(&line);
+                outside.push(line);
+            }
+        }
+        let Some((output, _)) = tessbit::diff_summary(&input) else {
+            continue;
+        };
+        shrunk += 1;
+        let kept: Vec<_> = output
+            .split_inclusive('\n')
+            .filter(|line| line.contains("outside "))
+            .collect();
+        assert_eq!(kept, outside, "case {case}\n{input}\n{output}");
+    }
+    assert!(shrunk > 1000, "{shrunk}");
 }
 
 #[test]
@@ -337,9 +655,7 @@ fn diff_invalid_no_newline_markers_are_byte_exact() {
     for body in [
         "@@ -1 +1 @@\n\\ No newline at end of file\n-old\n+new\n",
         "@@ -1,2 +1 @@\n-old\n\\ No newline at end of file\n-more\n+new\n",
-        "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n\\ No newline at end of file\n",
         "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n@@ -3 +3 @@\n-a\n+b\n",
-        "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file (truncated)\n",
     ] {
         unchanged(&git_file("src/end.rs", body));
     }

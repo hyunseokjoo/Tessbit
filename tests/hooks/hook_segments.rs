@@ -36,7 +36,7 @@ impl Sandbox {
             "tool_input": {"command": command}
         });
         let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(["hook", "claude"])
+            .args(["hook", "codex"])
             .env_clear()
             .env("HOME", self.home())
             .stdin(Stdio::piped())

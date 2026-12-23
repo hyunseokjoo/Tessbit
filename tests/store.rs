@@ -16,6 +16,8 @@ mod migrations;
 mod project_scope;
 #[path = "store/recall.rs"]
 mod recall;
+#[path = "common/sandbox.rs"]
+mod sandbox;
 #[path = "store/store_original.rs"]
 mod store_original;
 #[path = "store/workspace.rs"]

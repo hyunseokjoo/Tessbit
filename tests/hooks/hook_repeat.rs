@@ -65,33 +65,12 @@ impl Sandbox {
     }
 
     fn run(&self, session: Option<&str>, command: &str) -> (Vec<u8>, Vec<u8>) {
-        let mut event = json!({
-            "hook_event_name": "PreToolUse", "tool_name": "Bash",
-            "cwd": self.project(), "tool_input": {"command": command}
-        });
-        if let Some(session) = session {
-            event["session_id"] = json!(session);
-        }
-        let out = self.tessbit(
-            &["hook", "claude", "--store"],
-            &serde_json::to_vec(&event).unwrap(),
-        );
-        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-        let out: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let rewritten = out["hookSpecificOutput"]["updatedInput"]["command"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            rewritten.contains("--session"),
-            session.is_some(),
-            "{rewritten}"
-        );
         let original = self.command("/bin/bash").args(["-c", command]).output();
-        let ran = self.command("/bin/bash").args(["-c", rewritten]).output();
-        let (original, ran) = (original.unwrap(), ran.unwrap());
-        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-        assert!(ran.stderr.is_empty(), "{ran:?}");
-        (original.stdout, ran.stdout)
+        let original = original.unwrap().stdout;
+        let stdout = std::str::from_utf8(&original).unwrap();
+        let shown = self.post_event(json!({"session_id": session}), command, stdout);
+        let shown = shown.map_or_else(|| original.clone(), String::into_bytes);
+        (original, shown)
     }
 
     fn post(&self, session: &str, command: &str, stdout: &str) -> Option<String> {
@@ -105,13 +84,22 @@ impl Sandbox {
         command: &str,
         stdout: &str,
     ) -> Option<String> {
-        let mut event = json!({
-            "session_id": session, "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_input": {"command": command},
-            "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}
-        });
+        let mut ids = json!({"session_id": session});
         if let Some(agent) = agent {
-            event["agent_id"] = json!(agent);
+            ids["agent_id"] = json!(agent);
+        }
+        self.post_event(ids, command, stdout)
+    }
+
+    fn post_event(&self, mut event: Value, command: &str, stdout: &str) -> Option<String> {
+        event["hook_event_name"] = json!("PostToolUse");
+        event["tool_name"] = json!("Bash");
+        event["tool_input"] = json!({"command": command});
+        event["tool_response"] =
+            json!({"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false});
+        if stdout.len() > 30_000 {
+            event["tool_response"]["stdout"] = json!(&stdout[..30_000]);
+            event["tool_response"]["persistedOutputPath"] = json!("/synthetic/output.txt");
         }
         let out = self.tessbit(
             &["hook", "claude", "--store"],
@@ -366,8 +354,7 @@ fn output_larger_than_the_agent_shows_inline_is_neither_indexed_nor_referenced()
     let (original, range) = sandbox.run(Some("s1"), "sed -n '400,520p' F");
     assert_eq!(range, original);
     let (original, again) = sandbox.run(Some("s1"), "cat F");
-    assert!(markers(&again).is_empty());
-    assert_eq!(sandbox.recall(&again), original);
+    assert_eq!(again, original);
 }
 
 #[test]

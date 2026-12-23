@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, isolated, tessbit};
 use futures_executor::block_on;
 use sqlx_core::{
     connection::{ConnectOptions, Connection},
@@ -11,8 +12,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::{Child, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -22,28 +22,19 @@ struct WorkspaceIds {
     scope_id: String,
 }
 
-struct Project(PathBuf);
+struct Project(TempDir);
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
         let temp = std::env::var_os("TESSBIT_IDENTITY_TEMP")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let home = temp.join(format!(
-            "tb-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&home).unwrap();
+        let home = TempDir::new_in(&temp);
         for name in ["a/sub", "b"] {
             fs::create_dir_all(home.join(name)).unwrap();
         }
         for name in ["a", "b"] {
-            let out = Command::new("git")
+            let out = isolated("git", &home)
                 .args(["init", "--quiet"])
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .current_dir(home.join(name))
                 .output()
                 .unwrap();
@@ -52,12 +43,8 @@ impl Project {
         Self(home)
     }
     fn call(&self, dir: &str, args: &[&str], data: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        let mut child = tessbit(&self.0)
             .args(args)
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.0.join(dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -79,12 +66,8 @@ impl Project {
     }
 
     fn git(&self, dir: impl AsRef<Path>, args: &[&str]) {
-        let out = Command::new("git")
+        let out = isolated("git", &self.0)
             .args(args)
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.0.join(dir))
             .output()
             .unwrap();
@@ -123,12 +106,6 @@ impl Project {
         p
     }
 }
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
 fn run_with_isolated_git_env(module: &str, name: &str, run: impl FnOnce()) {
     let name = crate::child::exact(module, name);
     if std::env::var("TESSBIT_IDENTITY_TEST").as_deref() == Ok(name.as_str()) {
@@ -136,14 +113,10 @@ fn run_with_isolated_git_env(module: &str, name: &str, run: impl FnOnce()) {
         return;
     }
     let p = Project::new();
-    let child = Command::new(std::env::current_exe().unwrap())
+    let child = isolated(std::env::current_exe().unwrap(), &p.0)
         .args(["--exact", &name, "--nocapture"])
-        .env_clear()
-        .env("HOME", &p.0)
-        .env("USERPROFILE", &p.0)
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("TESSBIT_IDENTITY_TEST", &name)
-        .env("TESSBIT_IDENTITY_TEMP", &p.0)
+        .env("TESSBIT_IDENTITY_TEMP", &*p.0)
         .env("GIT_DIR", p.0.join("a/.git"))
         .env("GIT_COMMON_DIR", p.0.join("b/.git"))
         .env("GIT_WORK_TREE", p.0.join("a"))

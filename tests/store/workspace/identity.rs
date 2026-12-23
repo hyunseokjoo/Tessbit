@@ -4,13 +4,7 @@ use super::*;
 fn fifo_backlink(p: &Project) {
     let backlink = p.0.join("a/.git/worktrees/linked/gitdir");
     fs::remove_file(&backlink).unwrap();
-    let out = Command::new("mkfifo")
-        .arg(backlink)
-        .env_clear()
-        .env("HOME", &p.0)
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .output()
-        .unwrap();
+    let out = isolated("mkfifo", &p.0).arg(backlink).output().unwrap();
     assert!(out.status.success(), "{out:?}");
 }
 

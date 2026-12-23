@@ -14,70 +14,69 @@ through the code, and then lists every source file.
    that each mode runs.
 5. `src/bits/engine.rs`: `FilterEngine` runs the Bits and returns the original
    if the result is larger.
-6. `src/hooks/claude.rs`, then `src/hooks/segments.rs`: how a Bash command is
+6. `src/hooks/claude.rs`: how the result of a Bash command is shortened for Claude
+   Code. `src/hooks/codex.rs`, then `src/hooks/rewrite.rs`: how a Codex command is
    rewritten to pass through Tessbit.
-7. `src/commands/filter.rs`: what the rewritten command runs.
+7. `src/shrink.rs`: the repeat, mode, and cap steps. `src/commands/filter.rs`: what a
+   rewritten command runs.
 8. `src/store.rs`: `Workspace`, the SQLite database behind statistics, stored
    originals, and memory.
 
 ## How one Bash call passes through
 
-This is the path for Claude Code. `tessbit init --agent claude` registers
-`tessbit hook claude` for the `PreToolUse` and `PostToolUse` events. If you add
-`--store` to that `init` command, it registers `tessbit hook claude --store`, which
-lets the hook store originals. This section calls that the hook's `--store`.
-`filter` and `summarize` each have their own `--store` flag.
+### Claude Code
 
-1. **Before the command runs.** `hooks::claude::run` reads the `PreToolUse`
-   event, and `segments::rewrite` adds Tessbit to the end of each pipeline it
-   recognizes. A command without a pipe is left alone if a pipeline with a pipe
-   comes later in the script or is in the same `&&` or `||` chain. Some commands are
-   never rewritten, such as background commands and ones that read `$?`. For those
-   checks, see the start of `wrap` in `hooks/claude.rs` and of `segments::rewrite`.
-   A command it does not recognize gets the `logs` mode, but only if it is the whole
-   script and has no pipe. `segments::summary` and `segments::mode` choose what to
-   add:
-   - `tessbit summarize --store <kind> --pipeline`, only with the hook's `--store`
-     and a command that has a summarizer
-   - `tessbit filter --mode <mode> --pipeline` otherwise. The hook's `--store` also
-     adds `--cap`, and `--session` with `--label` if the event has a valid session
-     ID. It adds none of them to a command that runs under `time`. The hook never
-     adds `filter --store`.
-2. **The shell runs the rewritten command.** With `--cap`, the shell adds the
-   [trailer](#shell-trailer) after the output.
-3. **`tessbit filter` shrinks the output** in `commands::filter::filter`. The
-   mode's Bits run, unless `tessbit bit disable` turned off the `logs` or `json`
-   mode. `--session` and `--cap` turn on the other steps:
-   1. With `--cap`, `exit_status` removes the trailer.
-   2. With `--session`, `repeated` replaces lines this session has already seen with
-      a reference (`store/repeat.rs`), then runs the mode's Bits. Without
-      `--session`, or if nothing is replaced, the Bits run on the whole output.
-   3. With `--cap`, `capped` stores the original (`store/original.rs`) and cuts
-      output that is still over 8,000 characters. It does this only if the trailer
-      reports exit code 0 and has no stderr mark.
+`tessbit init --agent claude` registers `tessbit hook claude` for the `PostToolUse`
+event. If you add `--store` to that `init` command, it registers
+`tessbit hook claude --store`, which lets the hook store originals. This section calls
+that the hook's `--store`. The hook prints nothing for a `PreToolUse` event, so the
+command that Claude Code checks and runs is always the one the model wrote.
 
-   `tessbit summarize --store` goes through `summarize::stored` instead. It
-   stores the original and prints the summary, or runs the `logs` or `diff`
-   filter if the summary is not smaller or the original cannot be stored. Storing
-   originals and finding repeats both need `tessbit init` in that project.
-4. **`store/filters.rs` records the call**, and `tessbit stats` reads it back.
-   `tessbit filter --pipeline` records only calls whose output got smaller.
-5. **After the command runs.** `hooks::claude::run` gets the `PostToolUse` event.
-   If the command was not rewritten, `BashOutput` applies the same steps to its
-   stdout, always with the `logs` mode. There is no trailer here. The hook's
-   `--store` turns on the repeat step, and the cap if the command wrote nothing to
-   stderr and was not interrupted.
+1. **After the command succeeds**, `hooks::claude::run` reads the `PostToolUse` event.
+   `BashOutput::parse` skips images, results that Claude Code saved to a file, commands
+   that already pipe into Tessbit, and, with the hook's `--store`, `tessbit recall`.
+2. **`shrink::shrink` shortens the output**, always with the `logs` mode.
+   `tessbit bit disable` can turn that mode off. With the hook's `--store` and a valid
+   session ID, `repeated` runs first. It replaces lines this session has already seen
+   with a reference (`store/repeat.rs`). The hook never cuts long output. Claude Code
+   puts stderr in the same text, so a cut could omit an error line.
+3. **`write_replacement` returns the shorter text**, and `shrink::record` records the
+   call in `store/filters.rs`. `tessbit stats` reads it back. If the result is not
+   shorter, the hook prints nothing and records nothing.
 
-Codex takes the same path with these differences:
+A command that fails raises `PostToolUseFailure`. Claude Code does not accept a
+replacement for that output, so Tessbit does not register for the event.
 
-- It has no `PostToolUse` step.
-- `--session` comes without `--label`.
-- `hooks/codex.rs` rewrites commands only if the login shell is bash or zsh.
-- `segments::rewrite` refuses some scripts that it accepts for Claude Code, such as
-  ones with `2>&1`, `$VAR`, or more than one line.
-- A command that is not recognized is left alone. The exception is a plain
-  `cargo test` when the hook runs without its `--store`
-  (`tessbit hook codex --store`). It gets the `logs` mode.
+### Codex
+
+`tessbit init --agent codex` registers `tessbit hook codex` for the `PreToolUse` event.
+Codex has no step after the command.
+
+1. **Before the command runs**, `hooks::codex::run` reads the event, and
+   `rewrite::rewrite` adds Tessbit to the end of each pipeline it recognizes. It
+   rewrites commands only if the login shell is bash or zsh and `rewrite::splits` accepts
+   the command. That is an allowlist: printable ASCII, a program in `PROGRAMS` or a path,
+   words that are plain characters with at most one quoted string at the end, and the
+   operators `&&`, `||`, `;` and `|`. The rewrite only inserts text. A command without a pipe is left alone
+   if a pipeline with a pipe comes later in the script or is in the same `&&` or `||`
+   chain. `route::summary` and `route::mode` choose what to add:
+   - `tessbit summarize --store <kind> --pipeline`, only with the hook's `--store` and a
+     command that has a summarizer
+   - `tessbit filter --mode <mode> --pipeline` otherwise. The hook's `--store` also adds
+     `--session` if the event has a valid session ID.
+
+   A command that is not recognized is left alone. The exception is a plain
+   `cargo test` when the hook runs without its `--store`. It gets the `logs` mode.
+2. **The shell runs the rewritten command.** `set -o pipefail` keeps the exit code of
+   the original command, and stderr reaches Codex without passing through Tessbit.
+3. **`tessbit filter` shrinks the output** in `commands::filter::filter`, through the
+   same `shrink::shrink`, and records only calls whose output got smaller.
+   `tessbit summarize --store` goes through `summarize::stored` instead. It stores the
+   original and prints the summary, or runs the `logs` or `diff` filter if the summary
+   is not smaller or the original cannot be stored. For `json`, repeated values still
+   fold without a stored original if that is smaller.
+
+Storing originals and finding repeats both need `tessbit init` in that project.
 
 ## Binary and library
 
@@ -99,7 +98,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 |------|-------|----------------|-------------|
 | `main.rs` | bin | Binary entry: parse arguments, print usage, map the result to an exit code | `main` |
 | `commands.rs` | bin | Command dispatch and helpers several commands share: `workspace`, `home`, `policy`, `filter`, `stage_input`, `warn` | `commands::run(Command)` |
-| `commands/filter.rs` | bin | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`), `filter --stderr` (`relay`), and the repeat and cap steps the Claude hook shares | `filter::filter`, `filter::repeated`, `filter::capped` |
+| `commands/filter.rs` | bin | `tessbit filter` (`--store`, `--pipeline`, `--session`, `--cap`), `filter --stderr` (`relay`), and reading the trailer | `filter::filter` |
 | `commands/summarize.rs` | bin | `tessbit summarize <kind> --keep` and `summarize --store` | `summarize::summarize`, `summarize::store` |
 | `commands/run.rs` | bin | `tessbit run -- <program>`: spawn, filter, record | `run::run` |
 | `commands/stats.rs` | bin | `tessbit stats` (text or JSON via `report/`), `status`, `usage import` | `stats::stats` |
@@ -122,9 +121,11 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `pipeline.rs` | bin | `tessbit filter --pipeline`: read the previous shell stage (Unix) | `pipeline::StageInput::new` |
 | `hooks.rs` | bin | Declares the hook modules below | — |
 | `hooks/shared.rs` | bin | Helpers every hook module uses: event reading, Bash event parsing, shell quoting of the tessbit path | `shared::bash_event`, `shared::shell_path` |
-| `hooks/claude.rs` | bin | `tessbit hook claude`: Claude Code Bash hook adapter | `hooks::claude::run` |
+| `hooks/claude.rs` | bin | `tessbit hook claude`: Claude Code PostToolUse adapter | `hooks::claude::run` |
 | `hooks/codex.rs` | bin | `tessbit hook codex`: Codex PreToolUse adapter | `hooks::codex::run` |
-| `hooks/segments.rs` | bin | Split a hook's Bash command into pipelines and pick each one's lossless filter mode | `segments::rewrite`, `segments::mode` |
+| `hooks/rewrite.rs` | bin | Add `tessbit filter` or `tessbit summarize` to the pipelines of a Codex command | `rewrite::rewrite` |
+| `hooks/route.rs` | bin | Pick the summarizer or lossless filter mode for one pipeline | `route::route` |
+| `hooks/shell.rs` | bin | Split a Bash command into lists, pipelines, and stages | `shell::parse` |
 | `hooks/install.rs` | bin | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
 | `hooks/install/settings.rs` | bin | Read, edit, and atomically write the agent's settings JSON, keeping its key order | `read_settings`, `write_atomically` |
 | `installs.rs` | bin | `~/.tessbit/installs.jsonl`: when hooks and Bits changed, read by `tessbit audit --compare` | `installs::hook_changed`, `installs::read` |
@@ -151,17 +152,17 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 
 ## Shell trailer
 
-A pipe carries only stdout, so with `--cap` the rewritten command writes up to two
-marks into the output. Both start with the byte `0x1e`, written `\036` in the shell and
-`\x1e` in Rust.
+`tessbit filter --cap` cuts long output only if the shell wrote a trailer after it. The
+hooks do not use `--cap`. A caller that does writes up to two marks into the pipe. Both
+start with the byte `0x1e`, written `\036` in the shell and `\x1e` in Rust.
 
-| Mark | Meaning | Written by | Read by |
-|------|---------|------------|---------|
-| `tessbit-exit:<code>` | The command's exit code. `tessbit filter` exits with it | `STATUS` in `hooks/segments.rs` | `EXIT` and `exit_status` in `commands/filter.rs` |
-| `tessbit-stderr` | The command wrote to stderr, so its output is not cut. Claude Code only, and only for a command without a pipe | `relay` in `commands/filter.rs`, run as `tessbit filter --stderr`. `RELAY` in `hooks/segments.rs` starts it and writes the mark itself if `relay` fails | `STDERR` and `exit_status` in `commands/filter.rs` |
+| Mark | Meaning | Read by |
+|------|---------|---------|
+| `tessbit-exit:<code>` | The command's exit code. `tessbit filter` exits with it, and does not cut unless it is 0 | `EXIT` and `exit_status` in `trailer.rs` |
+| `tessbit-stderr` | The command wrote to stderr, so its output is not cut. `tessbit filter --stderr` writes it (`relay` in `commands/filter.rs`) | `STDERR` and `exit_status` in `trailer.rs` |
 
-If you change a mark, change both files. For input over 8 MiB, `Trailed` removes
-the trailer while streaming, and nothing is cut.
+The tests in `trailer.rs` hold the shell text that writes both marks. For input over
+8 MiB, `Trailed` removes the trailer while streaming, and nothing is cut.
 
 ## Limits and constants
 
@@ -171,10 +172,10 @@ Some values are repeated in several files. Change every place in the row.
 |-------|-------|------------|
 | Largest input held in memory. Larger input is streamed or passed through | 8 MiB | `MAX_INPUT` in `bits/mod.rs` and `bits/diff.rs`; `LIMIT` in `commands/filter.rs`, `commands/run.rs`, and `summarize/mod.rs` |
 | Largest hook event. Larger events are ignored | 8 MiB | `MAX_EVENT_BYTES` in `hooks/shared.rs` |
-| Longest filtered output that is not cut | 8,000 characters | `MAX_CHARS` in `commands/filter.rs` |
-| Kept at each end of a cut output, besides lines that match `ERRORS` | Up to 3,800 characters | `KEEP_CHARS` in `commands/filter.rs` |
-| Longest rewritten command | 10,000 bytes | `MAX_COMMAND` in `hooks/segments.rs` |
-| Command label kept with an output | 120 bytes | `LABEL` in `hooks/segments.rs`, `MAX_LABEL` in `store/repeat.rs` |
+| Longest output that `tessbit filter --cap` does not cut | 8,000 characters | `MAX_CHARS` in `shrink.rs` |
+| Kept at each end of a cut output, besides lines that match `ERRORS` | Up to 3,800 characters | `KEEP_CHARS` in `shrink.rs` |
+| Longest rewritten command | 10,000 bytes | `MAX_COMMAND` in `hooks/rewrite.rs` |
+| Command label kept with an output | 120 bytes | `MAX_LABEL` in `store/repeat.rs` |
 | Shortest repeat that becomes a reference, and the window used to find it | 12 lines, 6 lines | `MIN_LINES`, `WINDOW` in `store/repeat.rs` |
 | Largest output checked for repeats | 30,000 bytes | `MAX_SHOWN` in `store/repeat.rs` |
 | Earlier outputs compared per session | 20 | `RECENT` in `store/repeat.rs` |
@@ -205,7 +206,7 @@ column are under `tests/`. Commands that only call `Workspace` are tested with t
 | `hooks/claude.rs`, `pipeline.rs` | `hooks/hook_claude.rs` |
 | `hooks/codex.rs` | `hooks/hook_codex.rs` |
 | `commands/hook.rs`, `hooks/shared.rs` | `hooks/hook_claude.rs`, `hooks/hook_codex.rs` |
-| `hooks/segments.rs` | `hooks/hook_segments.rs` |
+| `hooks/rewrite.rs`, `hooks/route.rs`, `hooks/shell.rs` | `hooks/hook_segments.rs` |
 | `commands/init.rs`, `hooks/install.rs`, `hooks/install/settings.rs` | `hooks/agent_claude.rs`, `hooks/agent_codex.rs` |
 | `store.rs`, `store/git_root.rs` | `store/migrations.rs`, `store/project_scope.rs`, `store/workspace/identity.rs`, `hooks/hook_uninit.rs`, `pr32_regressions.rs` |
 | `store/filters.rs` | `store/workspace/measurements.rs`, `report/token_report.rs`, `report/report_bytes.rs` |

@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -23,12 +24,10 @@ impl Sandbox {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         let fake = root.join("bin/claude");
-        fs::write(
+        write_script(
             &fake,
-            format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
+        );
         Self(root)
     }
 
@@ -79,12 +78,8 @@ fn exe() -> String {
     }
 }
 
-fn ours() -> (Value, String) {
-    let exe = exe();
-    (
-        json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{exe} hook claude")}]}),
-        format!("Bash({exe} filter:*)"),
-    )
+fn ours() -> Value {
+    json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{} hook claude", exe())}]})
 }
 
 const USER_SETTINGS: &str = r#"{
@@ -112,13 +107,13 @@ fn registering_twice_adds_each_entry_once_and_keeps_user_settings() {
             .contains("already registered")
     );
 
-    let (hook, filter_rule) = ours();
+    let hook = ours();
     let settings = sandbox.json();
     assert_eq!(settings["model"], "opus");
     assert_eq!(settings["zLast"], json!({"keep": [1, 2.5, true]}));
     assert_eq!(
         settings["hooks"]["PreToolUse"],
-        json!([{"matcher": "Edit", "hooks": [{"type": "command", "command": "user-hook"}]}, hook])
+        json!([{"matcher": "Edit", "hooks": [{"type": "command", "command": "user-hook"}]}])
     );
     assert_eq!(settings["hooks"]["PostToolUse"], json!([hook]));
     assert_eq!(
@@ -127,7 +122,7 @@ fn registering_twice_adds_each_entry_once_and_keeps_user_settings() {
     );
     assert_eq!(
         settings["permissions"],
-        json!({"allow": ["Bash(npm test)", "Bash(set -o pipefail)", filter_rule], "deny": ["Bash(rm:*)"]})
+        json!({"allow": ["Bash(npm test)"], "deny": ["Bash(rm:*)"]})
     );
     let text = fs::read_to_string(sandbox.settings()).unwrap();
     let positions: Vec<usize> = ["\"model\"", "\"hooks\"", "\"permissions\"", "\"zLast\""]
@@ -179,7 +174,7 @@ fn unsupported_or_unreadable_settings_are_left_unchanged() {
 fn a_missing_settings_file_is_created_and_a_symlink_is_followed() {
     let sandbox = Sandbox::new("2.1.352");
     sandbox.ok(&["init", "--agent", "claude"]);
-    assert_eq!(sandbox.json()["hooks"]["PreToolUse"], json!([ours().0]));
+    assert_eq!(sandbox.json()["hooks"]["PostToolUse"], json!([ours()]));
 
     let sandbox = Sandbox::new("2.1.352");
     let real = sandbox.0.join("dotfiles-settings.json");
@@ -205,14 +200,14 @@ fn detach_removes_exactly_what_was_registered() {
     let sandbox = Sandbox::new("2.1.352");
     let user = USER_SETTINGS.replace(
         r#""Bash(npm test)""#,
-        r#""Bash(npm test)", "Bash(set -o pipefail)""#,
+        r#""Bash(npm test)", "Bash(tessbit recall:*)""#,
     );
     fs::write(sandbox.settings(), &user).unwrap();
-    sandbox.ok(&["init", "--agent", "claude"]);
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
     assert!(
         sandbox
             .ok(&["detach", "--agent", "claude"])
-            .contains("Removed 3 ")
+            .contains("Removed 1 ")
     );
     let before: Value = serde_json::from_str(&user).unwrap();
     assert_eq!(sandbox.json(), before);
@@ -226,52 +221,41 @@ fn detach_removes_exactly_what_was_registered() {
 }
 
 #[test]
-fn store_registers_the_stored_summary_hook_and_its_allow_rules() {
+fn store_registers_the_storing_hook_and_the_recall_rule() {
     let sandbox = Sandbox::new("2.1.352");
     sandbox.ok(&["init", "--agent", "claude", "--store"]);
     let exe = exe();
     let settings = sandbox.json();
     let hook = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{exe} hook claude --store")}]});
-    assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
-    assert_eq!(settings["hooks"]["PostToolUse"], json!([hook]));
+    assert_eq!(settings["hooks"], json!({"PostToolUse": [hook]}));
     assert_eq!(
         settings["permissions"]["allow"],
-        json!([
-            "Bash(set -o pipefail)",
-            format!("Bash({exe} filter:*)"),
-            format!("Bash({exe} summarize --store:*)"),
-            "Bash(tessbit recall:*)"
-        ])
+        json!(["Bash(tessbit recall:*)"])
     );
     sandbox.ok(&["init", "--agent", "claude"]);
-    let (hook, filter_rule) = ours();
+    let hook = ours();
     let settings = sandbox.json();
-    assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
-    assert_eq!(
-        settings["permissions"]["allow"],
-        json!(["Bash(set -o pipefail)", filter_rule])
-    );
+    assert_eq!(settings, json!({"hooks": {"PostToolUse": [hook]}}));
     assert!(
         sandbox
             .ok(&["detach", "--agent", "claude"])
-            .contains("Removed 4 ")
+            .contains("Removed 1 ")
     );
 }
 
 #[test]
 fn detach_keeps_entries_changed_after_registration() {
     let sandbox = Sandbox::new("2.1.352");
-    sandbox.ok(&["init", "--agent", "claude"]);
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
     let mut settings = sandbox.json();
     settings["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"] = json!(5);
     fs::write(sandbox.settings(), serde_json::to_vec(&settings).unwrap()).unwrap();
     let output = sandbox.tessbit(&["detach", "--agent", "claude"]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Removed 3 "));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Removed 1 "));
     assert!(String::from_utf8_lossy(&output.stderr).contains("kept 1 "));
     let after = sandbox.json();
     assert_eq!(after["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"], 5);
-    assert!(after["hooks"].get("PreToolUse").is_none());
     assert!(after.get("permissions").is_none());
 }
 
@@ -294,7 +278,7 @@ fn edited_sections_keep_key_order_and_number_spelling() {
         "\"defaultMode\"",
         "\"hooks\"",
         "\"Stop\"",
-        "\"PreToolUse\"",
+        "\"PostToolUse\"",
     ]);
     order(&["\"type\"", "\"timeout\"", "\"command\": \"x\""]);
     assert!(text.contains("1e2"), "{text}");
@@ -311,12 +295,12 @@ fn a_failed_settings_write_records_nothing() {
     let record = sandbox.0.join("home/.tessbit/agents/claude.json");
     assert!(!record.exists());
     assert!(!sandbox.settings().exists());
-    let user = r#"{"permissions": {"allow": ["Bash(set -o pipefail)"]}}"#;
+    let user = r#"{"permissions": {"allow": ["Bash(tessbit recall:*)"]}}"#;
     fs::write(sandbox.settings(), user).unwrap();
-    sandbox.ok(&["init", "--agent", "claude"]);
-    sandbox.ok(&["init", "--agent", "claude"]);
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
     let recorded: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-    assert_eq!(recorded.as_array().unwrap().len(), 3, "{recorded}");
+    assert_eq!(recorded.as_array().unwrap().len(), 1, "{recorded}");
     sandbox.ok(&["detach", "--agent", "claude"]);
     assert_eq!(sandbox.json(), serde_json::from_str::<Value>(user).unwrap());
 }
@@ -350,9 +334,9 @@ fn detach_edits_the_file_registered_and_ignores_an_empty_config_dir() {
     assert!(!sandbox.0.join("project/settings.json").exists());
     sandbox.ok(&["detach", "--agent", "claude"]);
 
-    let user = r#"{"permissions": {"allow": ["Bash(set -o pipefail)"]}}"#;
+    let user = r#"{"permissions": {"allow": ["Bash(tessbit recall:*)"]}}"#;
     fs::write(sandbox.settings(), user).unwrap();
-    run(&["init", "--agent", "claude"], Some(&alt));
+    run(&["init", "--agent", "claude", "--store"], Some(&alt));
     sandbox.ok(&["detach", "--agent", "claude"]);
     assert_eq!(fs::read_to_string(sandbox.settings()).unwrap(), user);
     let alt_settings: Value =
@@ -398,16 +382,11 @@ fn registering_from_another_path_replaces_the_old_entries() {
     assert!(output.status.success(), "{output:?}");
 
     sandbox.ok(&["init", "--agent", "claude"]);
-    let (hook, filter) = ours();
+    let hook = ours();
     let settings = sandbox.json();
-    assert_eq!(settings["hooks"]["PreToolUse"], json!([hook]));
-    assert_eq!(settings["hooks"]["PostToolUse"], json!([hook]));
-    assert_eq!(
-        settings["permissions"]["allow"],
-        json!(["Bash(set -o pipefail)", filter])
-    );
+    assert_eq!(settings, json!({"hooks": {"PostToolUse": [hook]}}));
     let removed = sandbox.ok(&["detach", "--agent", "claude"]);
-    assert!(removed.contains("Removed 4 "), "{removed}");
+    assert!(removed.contains("Removed 1 "), "{removed}");
     assert_eq!(sandbox.json(), json!({}));
 }
 
@@ -461,9 +440,9 @@ fn init_and_detach_recover_after_a_failed_record_write() {
     let after_failure = fs::read_to_string(sandbox.settings()).unwrap();
 
     sandbox.ok(&["init", "--agent", "claude"]);
-    assert_eq!(sandbox.json()["hooks"]["PostToolUse"], json!([ours().0]));
+    assert_eq!(sandbox.json()["hooks"]["PostToolUse"], json!([ours()]));
     let removed = sandbox.ok(&["detach", "--agent", "claude"]);
-    assert!(removed.contains("Removed 4 "), "{removed}");
+    assert!(removed.contains("Removed 1 "), "{removed}");
     assert_eq!(
         sandbox.json(),
         serde_json::from_str::<Value>(USER_SETTINGS).unwrap()
@@ -485,9 +464,41 @@ fn a_failed_settings_write_keeps_the_earlier_record() {
     assert!(!output.status.success());
     assert_eq!(fs::read_to_string(&record).unwrap(), before);
     let removed = sandbox.ok(&["detach", "--agent", "claude"]);
-    assert!(removed.contains("Removed 4 "), "{removed}");
+    assert!(removed.contains("Removed 1 "), "{removed}");
     assert_eq!(
         sandbox.json(),
         serde_json::from_str::<Value>(USER_SETTINGS).unwrap()
+    );
+}
+
+#[test]
+fn registering_again_removes_the_entries_an_older_version_added() {
+    let sandbox = Sandbox::new("2.1.352");
+    let exe = exe();
+    let hook = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": format!("{exe} hook claude --store")}]});
+    let allow = [
+        "Bash(set -o pipefail)".to_owned(),
+        format!("Bash({exe} filter:*)"),
+        format!("Bash({exe} summarize --store:*)"),
+        "Bash(tessbit recall:*)".to_owned(),
+    ];
+    let settings = json!({
+        "hooks": {"PreToolUse": [hook], "PostToolUse": [hook]},
+        "permissions": {"allow": allow}
+    });
+    fs::write(sandbox.settings(), settings.to_string()).unwrap();
+    let path = sandbox.settings().canonicalize().unwrap();
+    let mut record = vec![json!([path, 0, hook]), json!([path, 1, hook])];
+    record.extend(allow.iter().map(|rule| json!([path, 2, rule])));
+    let agents = sandbox.0.join("home/.tessbit/agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::write(agents.join("claude.json"), json!(record).to_string()).unwrap();
+    sandbox.ok(&["init", "--agent", "claude", "--store"]);
+    assert_eq!(
+        sandbox.json(),
+        json!({
+            "hooks": {"PostToolUse": [hook]},
+            "permissions": {"allow": ["Bash(tessbit recall:*)"]}
+        })
     );
 }

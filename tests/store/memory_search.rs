@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, feed, isolated, tessbit};
 use futures_executor::block_on;
 use sqlx_core::{
     connection::{ConnectOptions, Connection},
@@ -5,25 +6,14 @@ use sqlx_core::{
     query_scalar::query_scalar,
 };
 use sqlx_sqlite::SqliteConnectOptions;
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::{fs, process::Output};
 use tessbit::Workspace;
 
-struct Home(PathBuf);
+struct Home(TempDir);
 
 impl Home {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-memory-search-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["main", "other"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -42,14 +32,11 @@ impl Home {
             ],
             &["worktree", "add", "--quiet", "-b", "linked", "../linked"],
         ] {
-            let out = Command::new("git")
+            let out = isolated("git", &root)
                 .args(args)
                 .current_dir(root.join("main"))
-                .env_clear()
-                .env("HOME", &root)
                 .env("XDG_CONFIG_HOME", root.join("config"))
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
@@ -66,27 +53,14 @@ impl Home {
     }
 
     fn tessbit(&self, dir: &str, args: &[&str], stdin: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .current_dir(self.0.join(dir))
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("XDG_CONFIG_HOME", self.0.join("config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            tessbit(&self.0)
+                .args(args)
+                .current_dir(self.0.join(dir))
+                .env("XDG_CONFIG_HOME", self.0.join("config"))
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+            stdin.as_bytes(),
+        )
     }
 
     fn add(&self, dir: &str, note: &str) -> i64 {
@@ -99,12 +73,6 @@ impl Home {
             .into_iter()
             .map(|(id, _)| id)
             .collect()
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
