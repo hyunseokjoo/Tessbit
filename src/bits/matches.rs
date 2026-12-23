@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::{self, Write};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -15,30 +16,28 @@ impl super::Bit for MatchesBit {
 
 fn record(line: &str) -> Option<(&str, &str)> {
     let (path, rest) = line.split_once(':')?;
-    if path.is_empty() || path.chars().any(char::is_control) {
-        return None;
-    }
-    let (number, body) = rest.split_once(':')?;
-    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    if !plain(body) {
-        return None;
-    }
-    let body = body
-        .strip_suffix("\r\n")
-        .or_else(|| body.strip_suffix('\n'))
-        .unwrap_or(body);
-    let mut fields = body.split(':');
-    while let Some(field) = fields.next() {
-        if !field.is_empty()
-            && field.bytes().all(|byte| byte.is_ascii_digit())
-            && fields.clone().next().is_some()
-        {
-            return None;
-        }
-    }
-    Some((path, rest))
+    let (number, _) = rest.split_once(':')?;
+    (!path.is_empty()
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && !clock(path, rest))
+    .then_some((path, rest))
+}
+
+fn clock(before: &str, rest: &str) -> bool {
+    let words = before.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    matches!(before.len() - words.len(), 1 | 2)
+        && words.ends_with([' ', '[', '('])
+        && matches!(rest.as_bytes(), [a, b, b':', c, d, after @ ..]
+            if [a, b, c, d].iter().all(|byte| byte.is_ascii_digit())
+                && !after.first().is_some_and(u8::is_ascii_digit))
+}
+
+fn ambiguous(rest: &str) -> bool {
+    let mut fields = rest.trim_end_matches(['\n', '\r']).split(':');
+    fields.next();
+    fields.next_back();
+    fields.any(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn plain(line: &str) -> bool {
@@ -49,23 +48,18 @@ fn plain(line: &str) -> bool {
     !body.chars().any(|ch| ch.is_control() && ch != '\t')
 }
 
-fn context<'a>(line: &'a str, paths: &[&'a str]) -> Option<(&'a str, &'a str)> {
-    let mut found = paths.iter().filter_map(|&path| {
-        let rest = line.strip_prefix(path)?.strip_prefix('-')?;
+fn contexts<'a>(line: &'a str, paths: &[&'a str]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    line.match_indices('-').filter_map(move |(at, _)| {
+        let (path, rest) = (&line[..at], &line[at + 1..]);
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        (digits > 0 && rest[digits..].starts_with('-')).then_some((path, rest))
-    });
-    let first = found.next()?;
-    (found.next().is_none() && plain(first.1)).then_some(first)
+        (digits > 0 && rest[digits..].starts_with('-') && paths.binary_search(&path).is_ok())
+            .then_some((path, rest))
+    })
 }
 
 fn unnumbered(line: &str) -> Option<(&str, &str)> {
     let (path, _) = line.split_once(':')?;
-    if path.is_empty()
-        || !path.contains(['/', '.'])
-        || path.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        || !plain(line)
-    {
+    if path.is_empty() || !path.contains(['/', '.']) || path.chars().any(char::is_whitespace) {
         return None;
     }
     Some((path, &line[path.len()..]))
@@ -98,7 +92,10 @@ fn flush(output: &mut String, rests: &mut Vec<&str>) {
             Some((first, sep, _)) => rests[i..]
                 .iter()
                 .zip(std::iter::successors(Some(first), |n| n.checked_add(1)))
-                .take_while(|(rest, n)| rest.starts_with(&format!("{n}{sep}")))
+                .take_while(|(rest, n)| {
+                    rest.strip_prefix(&format!("{n}{sep}"))
+                        .is_some_and(|body| !body.is_empty())
+                })
                 .count(),
             None => 1,
         };
@@ -118,48 +115,63 @@ fn flush(output: &mut String, rests: &mut Vec<&str>) {
     rests.clear();
 }
 
+fn row_shaped(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.starts_with(':') || (digits > 0 && line[digits..].starts_with([':', '-']))
+}
+
+fn path_shaped(line: &str) -> bool {
+    let line = line.trim_end_matches(['\n', '\r']);
+    line.contains(['/', '.']) && !line.contains(|ch: char| ch == ':' || ch.is_whitespace())
+}
+
 fn factor(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let records: Vec<_> = lines.iter().map(|line| record(line)).collect();
-    let mut paths: Vec<&str> = records.iter().flatten().map(|&(path, _)| path).collect();
-    paths.sort_unstable();
-    paths.dedup();
-    let numbered = !paths.is_empty();
-    let mut previous = None;
-    let mut groups: Vec<Result<(&str, &str), &str>> = Vec::with_capacity(lines.len());
-    for (&line, record) in lines.iter().zip(records) {
-        let (path, rest) = match record {
-            Some(_) if context(line, &paths).is_some() => return None,
-            Some(found) => found,
-            None if numbered && separator(line) => {
-                groups.push(Err(line));
-                continue;
-            }
-            None if numbered => context(line, &paths)?,
-            None => unnumbered(line)?,
-        };
-        let digits = path.bytes().take_while(u8::is_ascii_digit).count();
-        if path == "--" || (digits > 0 && path[digits..].starts_with('-')) {
-            return None;
-        }
-        groups.push(Ok((path, rest)));
-    }
-
-    if groups.iter().flatten().any(|(_, rest)| {
-        header_shaped(rest)
-            || self::numbered(rest).is_some_and(|(_, _, body)| body.starts_with("… "))
-    }) {
+    if !lines.iter().all(|line| plain(line)) {
         return None;
     }
+    let mut paths: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| Some(record(line)?.0))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut numbered = false;
+    let mut unclear = HashSet::new();
+    for &line in &lines {
+        let hit = record(line);
+        if let Some((path, rest)) = hit {
+            if ambiguous(rest) {
+                unclear.insert(path);
+            } else {
+                numbered = true;
+            }
+        }
+        let owners: Vec<_> = hit.into_iter().chain(contexts(line, &paths)).collect();
+        if owners.len() > 1 {
+            unclear.extend(owners.iter().map(|&(path, _)| path));
+        }
+    }
+
     let mut output = String::with_capacity(text.len());
     let mut rests = Vec::new();
-    for item in groups {
-        match item {
-            Err(separator) => {
-                flush(&mut output, &mut rests);
-                output.push_str(separator);
-            }
-            Ok((path, rest)) => {
+    let mut previous = None;
+    for &line in &lines {
+        if separator(line) {
+            flush(&mut output, &mut rests);
+            output.push_str(line);
+            continue;
+        }
+        let found = if numbered {
+            record(line).or_else(|| contexts(line, &paths).next())
+        } else {
+            unnumbered(line)
+        };
+        match found {
+            Some((path, rest)) if !(numbered && unclear.contains(path)) => {
+                if path == "--" || row_shaped(path) || header_shaped(rest) {
+                    return None;
+                }
                 if previous != Some(path) {
                     flush(&mut output, &mut rests);
                     output.push_str(path);
@@ -168,10 +180,21 @@ fn factor(text: &str) -> Option<String> {
                 }
                 rests.push(rest);
             }
+            _ => {
+                if row_shaped(line) || (found.is_none() && path_shaped(line)) {
+                    return None;
+                }
+                flush(&mut output, &mut rests);
+                output.push_str(line);
+                previous = None;
+            }
         }
     }
     flush(&mut output, &mut rests);
-    Some(output)
+    output
+        .split_inclusive('\n')
+        .all(|line| !line.starts_with("… "))
+        .then_some(output)
 }
 
 pub(super) fn compact(text: &str) -> Cow<'_, [u8]> {

@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, isolated};
 use futures_executor::block_on;
 use sqlx_core::{
     connection::{ConnectOptions, Connection},
@@ -9,24 +10,18 @@ use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::{Child, Stdio},
     time::{Duration, Instant},
 };
 use tessbit::Workspace;
 
 const CLAUDE: Option<&str> = Some("claude");
 
-struct Home(PathBuf);
+struct Home(TempDir);
 
 impl Home {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-memory-delivery-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("work")).unwrap();
         let home = Self(root);
         block_on(home.ws().init()).unwrap();
@@ -53,12 +48,6 @@ impl Home {
             .connect()
             .await
             .unwrap()
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -130,14 +119,9 @@ fn database_problems_return_an_error_not_a_body() {
     });
     assert!(block_on(home.ws().deliver_pinned(CLAUDE, Some("session-a"))).is_err());
 
-    let uninitialized = std::env::temp_dir().join(format!(
-        "tessbit-memory-delivery-none-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&uninitialized).unwrap();
+    let uninitialized = TempDir::new();
     let ws = Workspace::new(&uninitialized, &uninitialized).unwrap();
     assert!(block_on(ws.deliver_pinned(CLAUDE, Some("session-a"))).is_err());
-    fs::remove_dir_all(uninitialized).unwrap();
 }
 
 struct Peer(Child);
@@ -181,16 +165,13 @@ fn two_processes_deliver_exactly_once() {
         let session = format!("synthetic-start-{round}");
         let mut peers: Vec<_> = (0..2)
             .map(|peer| {
-                let child = Command::new(std::env::current_exe().unwrap())
+                let child = isolated(std::env::current_exe().unwrap(), &home.0)
                     .args([
                         "--exact",
                         &crate::child::exact(module_path!(), "delivery_child"),
                         "--nocapture",
                     ])
-                    .env_clear()
-                    .env("HOME", &home.0)
-                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                    .env("TESSBIT_DELIVERY_TEST_ROOT", &home.0)
+                    .env("TESSBIT_DELIVERY_TEST_ROOT", &*home.0)
                     .env("TESSBIT_DELIVERY_TEST_PEER", format!("{round}-{peer}"))
                     .env("TESSBIT_DELIVERY_TEST_SESSION", &session)
                     .current_dir(home.0.join("work"))

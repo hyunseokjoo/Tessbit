@@ -1,3 +1,4 @@
+use crate::sandbox::{TempDir, isolated};
 use futures_executor::block_on;
 use sqlx_core::{
     connection::{ConnectOptions, Connection},
@@ -6,24 +7,14 @@ use sqlx_core::{
     raw_sql::raw_sql,
 };
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::fs;
 use tessbit::Workspace;
 
-struct Fixture(PathBuf);
+struct Fixture(TempDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-memory-spaces-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["main", "other"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -43,15 +34,11 @@ impl Fixture {
             ],
             vec!["worktree", "add", "--quiet", "-b", "linked", "../linked"],
         ] {
-            let out = Command::new("git")
+            let out = isolated("git", &fixture.0)
                 .args(args)
                 .current_dir(fixture.0.join("main"))
-                .env_clear()
-                .env("HOME", &fixture.0)
-                .env("USERPROFILE", &fixture.0)
                 .env("XDG_CONFIG_HOME", fixture.0.join("config"))
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
@@ -121,12 +108,6 @@ impl Fixture {
                 .unwrap();
         }
         conn
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
