@@ -187,7 +187,10 @@ fn segments(dir: &Path, id: &str, depth: usize, files: &mut HashMap<String, Path
 fn segment<'a>(name: &'a str, id: &'a str) -> Option<&'a str> {
     let ids = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
     let (thread, segment) = ids.split_once('_').unwrap_or((ids, id));
-    (thread.ends_with(id) && uuid(segment)).then_some(segment)
+    let thread = thread
+        .get("2026-12-23T11-00-00".len()..)?
+        .strip_prefix('-')?;
+    (thread == id && uuid(segment)).then_some(segment)
 }
 
 fn uuid(id: &str) -> bool {
@@ -196,4 +199,25 @@ fn uuid(id: &str) -> bool {
             8 | 13 | 18 | 23 => byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_timestamped_rollouts_are_segments() {
+        let id = "019b4a00-0000-7000-8000-000000000001";
+        let next = "019b4a00-0000-7000-8000-000000000002";
+        let time = "2026-12-23T11-00-00";
+        for (name, expected) in [
+            (format!("rollout-{time}-{id}.jsonl"), Some(id)),
+            (format!("rollout-{time}-{id}_{next}.jsonl"), Some(next)),
+            (format!("rollout-copy-{id}.jsonl"), None),
+            (format!("rollout-copy-{id}_{next}.jsonl"), None),
+            (format!("rollout-{id}.jsonl"), None),
+        ] {
+            assert_eq!(segment(&name, id), expected, "{name}");
+        }
+    }
 }
