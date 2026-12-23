@@ -308,6 +308,9 @@ reference can point to lines from the part that was taken back. If an agent drop
 from its requests without recording that in the transcript, Tessbit cannot tell and may still
 refer to it. In each case `tessbit recall <ref>` prints the lines.
 
+If Tessbit shortened an output before the model saw it, a later copy with even one changed line
+is usually not folded. The model gets the shortened output again.
+
 Recall an original with `tessbit recall <ref>` and delete it with
 `tessbit forget <ref>`. Originals are stored unmasked in `~/.tessbit/tessbit.db`
 (directory 0700, file 0600), at most 256 per scope and 64 MiB compressed; older ones are
