@@ -2,23 +2,20 @@
 
 use std::{
     fs,
-    path::PathBuf,
     process::{Command, Output},
-    sync::atomic::{AtomicU32, Ordering},
 };
+
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::{TempDir, tessbit};
 
 const CHILD: &str = r#"printf 'connecting to db\r\n%.0s' $(seq 40); printf '연결됨 ✓\r\n마지막 줄\n'; echo '경고: stderr 원문' >&2; exit 7"#;
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-run-recall-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["home", "a", "b"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -26,10 +23,8 @@ impl Sandbox {
     }
 
     fn call(&self, dir: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        tessbit(&self.0.join("home"))
             .args(args)
-            .env_clear()
-            .env("HOME", self.0.join("home"))
             .env("PATH", "/usr/bin:/bin")
             .current_dir(self.0.join(dir))
             .output()
@@ -40,12 +35,6 @@ impl Sandbox {
         let out = self.call(dir, args);
         assert!(out.status.success(), "{args:?}: {out:?}");
         out
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

@@ -3,31 +3,26 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
 };
 
+#[path = "common/sandbox.rs"]
+mod sandbox;
 #[path = "common/script.rs"]
 mod script;
+use sandbox::{TempDir, feed, tessbit};
 
 struct Sandbox {
-    root: PathBuf,
+    root: TempDir,
     home: PathBuf,
     cwd: PathBuf,
 }
 
 impl Sandbox {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-run-cli-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let home = root.join("home");
         let cwd = root.join("working directory");
         fs::create_dir(&home).unwrap();
@@ -36,26 +31,19 @@ impl Sandbox {
     }
 
     fn call(&self, args: &[&OsStr], input: &[u8]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("XDG_CONFIG_HOME", &self.home)
-            .env("XDG_DATA_HOME", &self.home)
-            .env("XDG_STATE_HOME", &self.home)
-            .env("XDG_CACHE_HOME", &self.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("TB_RUN_MARKER", self.root.join("executions"))
-            .current_dir(&self.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            tessbit(&self.home)
+                .args(args)
+                .env("PATH", "/usr/bin:/bin")
+                .env("XDG_CONFIG_HOME", &self.home)
+                .env("XDG_DATA_HOME", &self.home)
+                .env("XDG_STATE_HOME", &self.home)
+                .env("XDG_CACHE_HOME", &self.home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("TB_RUN_MARKER", self.root.join("executions"))
+                .current_dir(&self.cwd),
+            input,
+        )
     }
 
     fn ok(&self, args: &[&str]) -> Output {
@@ -91,12 +79,6 @@ impl Sandbox {
         assert_eq!(filters.len(), 1, "{stats}");
         assert_eq!(filters[0]["mode"], mode, "{stats}");
         assert_eq!(filters[0]["calls"], 1, "{stats}");
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 
@@ -251,10 +233,8 @@ fn termination_signal_still_delivers_filtered_output_and_child_status() {
         sandbox.script("printf 'first\\nfirst\\n'\n: > \"$TB_RUN_MARKER\"\nexec sleep 30");
     for signal in ["TERM", "INT", "HUP"] {
         let _ = fs::remove_file(&marker);
-        let child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+        let child = tessbit(&sandbox.home)
             .args([OsStr::new("run"), OsStr::new("--"), program.as_os_str()])
-            .env_clear()
-            .env("HOME", &sandbox.home)
             .env("PATH", "/usr/bin:/bin")
             .env("TB_RUN_MARKER", &marker)
             .current_dir(&sandbox.cwd)

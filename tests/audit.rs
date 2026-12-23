@@ -2,11 +2,14 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
-    process::Command,
+    path::Path,
     time::{Duration, SystemTime},
 };
 use tessbit::count_tokens;
+
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::{TempDir, tessbit};
 
 fn write(path: &Path, rows: &[Value]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -30,9 +33,8 @@ const BASH_OUT: &str = "SECRET_BODY line one\nSECRET_BODY line two\n";
 const READ_OUT: &str = "SECRET_FILE contents";
 const CODEX_OUT: &str = "SECRET_CODEX_OUT done";
 
-fn fixture() -> PathBuf {
-    let root = std::env::temp_dir().join(format!("tessbit-audit-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+fn fixture() -> TempDir {
+    let root = TempDir::new();
     let projects = root.join(".claude/projects/-secret-project");
     let bash = json!([{"type": "tool_use", "id": "t1", "name": "Bash",
         "input": {"command": "cd /secret/path && git status --short SECRET_ARG"}}]);
@@ -142,13 +144,8 @@ fn fixture() -> PathBuf {
 }
 
 fn audit(root: &Path, config: Option<&Path>, args: &[&str]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
-    command
-        .arg("audit")
-        .args(args)
-        .env_clear()
-        .env("HOME", root)
-        .env("USERPROFILE", root);
+    let mut command = tessbit(root);
+    command.arg("audit").args(args);
     if let Some(config) = config {
         command.env("CLAUDE_CONFIG_DIR", config);
     }
@@ -295,13 +292,11 @@ fn audit_matches_hand_computed_tables_and_leaks_nothing() {
             assert!(!output.contains(secret), "{secret} leaked");
         }
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn results_with_the_same_id_in_different_files_count_separately() {
-    let root = std::env::temp_dir().join(format!("tessbit-audit-fork-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = TempDir::new();
     let session = root.join(".claude/projects/p/s.jsonl");
     let spawn = json!([{"type": "tool_use", "id": "t1", "name": "Agent", "input": {}}]);
     write(
@@ -351,7 +346,6 @@ fn results_with_the_same_id_in_different_files_count_separately() {
         json!({"name": "Agent", "results": 2, "tokens": bash + read,
                "lifetime_tokens": bash + 2 * read, "percent": 100.0 * (bash + 2 * read) as f64 / 610.0})
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 const SYS: &str = "You are SECRET_SYSTEM.\n";
@@ -448,8 +442,7 @@ fn check_components(
 
 #[test]
 fn prefix_composition_matches_hand_computed_split_and_leaks_nothing() {
-    let root = std::env::temp_dir().join(format!("tessbit-audit-prefix-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = TempDir::new();
     let projects = root.join(".claude/projects/p");
     let bash_tool = json!({"name": "Bash", "description": "SECRET_TOOL_DESC", "input_schema": {"type": "object"}});
     let mcp_tool =
@@ -671,12 +664,10 @@ fn prefix_composition_matches_hand_computed_split_and_leaks_nothing() {
             assert!(!output.contains(secret), "{secret} leaked");
         }
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
-fn codex_lists(name: &str, files: &[&[Value]]) -> Value {
-    let root = std::env::temp_dir().join(format!("tessbit-audit-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+fn codex_lists(files: &[&[Value]]) -> Value {
+    let root = TempDir::new();
     for (i, rows) in files.iter().enumerate() {
         write(
             &root.join(format!(".codex/sessions/2099/01/01/r{i}.jsonl")),
@@ -684,7 +675,6 @@ fn codex_lists(name: &str, files: &[&[Value]]) -> Value {
         );
     }
     let report: Value = serde_json::from_str(&audit(&root, None, &["--json"])).unwrap();
-    let _ = fs::remove_dir_all(&root);
     report["providers"][1]["prefix_composition"]["listed_vs_used"].clone()
 }
 
@@ -704,13 +694,10 @@ fn developer(text: &str) -> Value {
 
 #[test]
 fn codex_mcp_call_inside_exec_counts_for_its_server() {
-    let lists = codex_lists(
-        "exec-mcp",
-        &[&[exec(
-            "c1",
-            "text(await tools.mcp__node_repl__js({code:\"1\"}))",
-        )]],
-    );
+    let lists = codex_lists(&[&[exec(
+        "c1",
+        "text(await tools.mcp__node_repl__js({code:\"1\"}))",
+    )]]);
     assert_eq!(
         listed(&lists["mcp_servers"]),
         rows4(&[("node_repl", 0, 0, 1)])
@@ -726,17 +713,14 @@ fn codex_skill_read_inside_exec_counts_for_its_namespace() {
     let listing = developer(
         "<skills_instructions>\n- `r0` = `/secret/skills`\n- ponytail: SECRET (file: r0/ponytail/SKILL.md)\n- pstack:poteto-mode: SECRET (file: r1/skills/poteto-mode/SKILL.md)\n- pstack:tdd: SECRET (file: r1/skills/tdd/SKILL.md)\n</skills_instructions>",
     );
-    let lists = codex_lists(
-        "exec-skill",
-        &[&[
-            listing,
-            usage_record("r1"),
-            exec(
-                "c1",
-                "cat /secret/skills/ponytail/SKILL.md ${p}/poteto-mode/SKILL.md /x/{tdd,unlisted}/SKILL.md /secret/skills/ponytail/SKILL.md",
-            ),
-        ]],
-    );
+    let lists = codex_lists(&[&[
+        listing,
+        usage_record("r1"),
+        exec(
+            "c1",
+            "cat /secret/skills/ponytail/SKILL.md ${p}/poteto-mode/SKILL.md /x/{tdd,unlisted}/SKILL.md /secret/skills/ponytail/SKILL.md",
+        ),
+    ]]);
     assert_eq!(
         listed(&lists["skills"]),
         rows4(&[("pstack", 1, 2, 2), ("(none)", 1, 1, 1)])
@@ -752,13 +736,10 @@ fn codex_apps_calls_split_by_listed_server_and_copied_calls_count_once() {
         "c1",
         "await tools.mcp__codex_apps__github_get_pr_info({}); await tools.mcp__codex_apps__github_fetch_issue ({}); tools.mcp__codex_apps__linear_list_issues({}); tools.mcp__headroom__headroom_retrieve({}); typeof tools.mcp__headroom__x",
     );
-    let lists = codex_lists(
-        "exec-apps",
-        &[
-            &[listing.clone(), usage_record("r1"), call.clone()],
-            &[listing, usage_record("r2"), call],
-        ],
-    );
+    let lists = codex_lists(&[
+        &[listing.clone(), usage_record("r1"), call.clone()],
+        &[listing, usage_record("r2"), call],
+    ]);
     assert_eq!(
         listed(&lists["mcp_servers"]),
         rows4(&[
@@ -789,8 +770,7 @@ fn cost(usage: &[[u64; 6]]) -> f64 {
 
 #[test]
 fn long_context_tables_match_hand_computed_values_and_leak_nothing() {
-    let root = std::env::temp_dir().join(format!("tessbit-audit-long-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = TempDir::new();
     let projects = root.join(".claude/projects/p");
     let main: [(&str, &str, [u64; 6]); 10] = [
         ("00:00:00", "m-a", [0, 30_000, 30_000, 0, 100, 0]),
@@ -1017,5 +997,4 @@ fn long_context_tables_match_hand_computed_values_and_leak_nothing() {
             assert!(!output.contains(secret), "{secret} leaked");
         }
     }
-    let _ = fs::remove_dir_all(&root);
 }

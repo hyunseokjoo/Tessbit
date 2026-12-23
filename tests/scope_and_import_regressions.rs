@@ -1,20 +1,13 @@
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::{fs, process::Output};
 
-struct Project(PathBuf);
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::{TempDir, feed, isolated, tessbit};
+
+struct Project(TempDir);
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-pr32-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("projects/.git")).unwrap();
         for dir in ["one", "two"] {
             fs::create_dir(root.join("projects").join(dir)).unwrap();
@@ -34,26 +27,14 @@ impl Project {
         path: &str,
         env: &[(&str, &str)],
     ) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("PATH", path)
-            .envs(env.iter().copied())
-            .current_dir(self.0.join(dir))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(data.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = feed(
+            tessbit(&self.0)
+                .args(args)
+                .env("PATH", path)
+                .envs(env.iter().copied())
+                .current_dir(self.0.join(dir)),
+            data.as_bytes(),
+        );
         println!(
             "cwd={dir} tessbit {}\nstdin={data}\nexit={}\nstdout={}stderr={}",
             args.join(" "),
@@ -80,20 +61,13 @@ impl Project {
     }
 
     fn git(&self, args: &[&str]) {
-        let out = Command::new("/usr/bin/git")
-            .env_clear()
-            .env("HOME", &self.0)
+        let out = isolated("/usr/bin/git", &self.0)
             .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.0)
+            .current_dir(&*self.0)
             .args(args)
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
-    }
-}
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -307,7 +281,6 @@ fn p1_real_git_roots_worktrees_environment_and_missing_git() {
     assert_eq!(String::from_utf8(poisoned.stdout).unwrap(), expected);
     let missing_git = p.call_with_path("projects/one/sub", &["status"], "", "", &[]);
     assert!(missing_git.status.success());
-    // The root is read from disk, so the scope no longer depends on git being on PATH.
     assert_eq!(String::from_utf8(missing_git.stdout).unwrap(), expected);
 }
 
