@@ -155,7 +155,7 @@ fn several_suites_become_one_total_and_recover_exact_bytes() {
     let failure = failing_run()
         .replace(&passes(), "")
         .replace("failures:\n    panel", "    panel");
-    let total = "cargo test: 120 passed; 1 failed; 0 ignored; 4 filtered out (3 suites; unverified suites above not counted)\n";
+    let total = "cargo test: unverified suites above are not counted, read their results; 3 verified suites: 120 passed; 1 failed; 0 ignored; 4 filtered out\n";
     let shown = format!("{mixed}\n{failure}{error}{total}");
     let omitted = input.lines().count() + 1 - shown.lines().count();
     assert_eq!(

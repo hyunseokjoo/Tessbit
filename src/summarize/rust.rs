@@ -110,6 +110,27 @@ fn group(size: usize, text: &str) -> Option<Group> {
     }
 }
 
+fn suite_header(line: &str) -> bool {
+    let command = line.trim_end().strip_prefix("     Running `");
+    let builds = command.is_some_and(|command| {
+        command.contains("rustc --crate-name ")
+            || command
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.starts_with("build-script-"))
+    });
+    !builds && (line.starts_with("     Running ") || line.starts_with("   Doc-tests "))
+}
+
+fn runs_doctests(line: &str, before: &str) -> bool {
+    line.starts_with("     Running `")
+        && line.contains("rustdoc --")
+        && before
+            .lines()
+            .next_back()
+            .is_some_and(|header| header.starts_with("   Doc-tests "))
+}
+
 pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     let mut output = String::new();
     let mut sum = [0; 4];
@@ -119,6 +140,7 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     let mut open = false;
     let mut header = false;
     let mut kept = 0;
+    let mut verbatim = 0;
     let mut at = 0;
     while let Some(line) = text[at..].split_inclusive('\n').next() {
         at += line.len();
@@ -148,8 +170,8 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
             }
             open = true;
             unverified = true;
-        } else if line.starts_with("     Running ") || line.starts_with("   Doc-tests ") {
-            if header {
+        } else if suite_header(line) {
+            if header && !runs_doctests(line, &text[..at - line.len()]) {
                 unverified = true;
                 kept = output.len();
             }
@@ -171,7 +193,9 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
         } else if line.starts_with("test result:")
             || (line.starts_with("test ") && line.contains(" ... "))
         {
-            output = text[..at].to_owned();
+            output.truncate(verbatim);
+            output.push_str(&text[verbatim..at]);
+            verbatim = at;
             sum = [0; 4];
             suites = 0;
             folded = false;
@@ -195,14 +219,17 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
         }
         let [passed, failed, ignored, filtered] = sum;
         let plural = if suites == 1 { "" } else { "s" };
-        let rest = if unverified || header {
-            "; unverified suites above not counted"
+        let rest = format!("{ignored} ignored; {filtered} filtered out");
+        output.push_str(&if !(unverified || header) {
+            format!("cargo test: {passed} passed; {failed} failed; {rest} ({suites} suite{plural})\n")
         } else {
-            ""
-        };
-        output.push_str(&format!(
-            "cargo test: {passed} passed; {failed} failed; {ignored} ignored; {filtered} filtered out ({suites} suite{plural}{rest})\n"
-        ));
+            let failed = if failed == 0 {
+                String::new()
+            } else {
+                format!("{failed} failed; ")
+            };
+            format!("cargo test: unverified suites above are not counted, read their results; {suites} verified suite{plural}: {passed} passed; {failed}{rest}\n")
+        });
     }
     Some((output, omitted))
 }
@@ -231,6 +258,13 @@ mod tests {
 
     fn suite(name: &str, group: &str) -> String {
         format!("     Running tests/{name}.rs (target/debug/deps/{name}-0123456789abcdef)\n{group}")
+    }
+
+    fn partial(suites: usize, passed: usize) -> String {
+        format!(
+            "cargo test: unverified suites above are not counted, read their results; {suites} verified suite{}: {passed} passed; 0 ignored; 0 filtered out\n",
+            if suites == 1 { "" } else { "s" }
+        )
     }
 
     fn check(input: &str) -> String {
@@ -332,24 +366,98 @@ mod tests {
             );
             assert_eq!(
                 check(&input),
-                format!(
-                    "{}\ncargo test: 2 passed; 0 failed; 0 ignored; 0 filtered out (2 suites; unverified suites above not counted)\n",
-                    bad.trim_end()
-                )
+                format!("{}\n{}", bad.trim_end(), partial(2, 2))
             );
         }
+    }
+
+    #[test]
+    fn the_last_line_of_a_failed_run_never_says_zero_failed() {
+        let failed = suite(
+            "zfail",
+            "\nrunning 2 tests\ntest sp - should panic ... ok\ntest bad ... FAILED\n\nfailures:\n\n---- bad stdout ----\n\nthread 'bad' (7) panicked at tests/zfail.rs:2:18:\nassertion `left == right` failed\n  left: 1\n right: 2\n\n\nfailures:\n    bad\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--test zfail`\n",
+        );
+        let target = "error: 1 target failed:\n    `--test zfail`\n";
+        let ok = suite("ok", &passing(&["one"], 0));
+        let doc = format!(
+            "   Doc-tests demo\n{}",
+            passing(&["src/lib.rs - add (line 1)"], 0)
+        );
+        assert_eq!(
+            check(&format!("{BUILD}{ok}{failed}{doc}{target}")),
+            format!("{failed}{target}{}", partial(2, 2))
+        );
+        let counted = check(&format!("{failed}{}{ok}", suite("broken", MIXED)));
+        assert!(
+            counted
+                .ends_with("; 2 verified suites: 2 passed; 1 failed; 1 ignored; 0 filtered out\n"),
+            "{counted}"
+        );
+    }
+
+    #[test]
+    fn a_silent_suite_is_not_covered_by_the_next_one() {
+        let silent = suite("silent", "");
+        let input = format!("{silent}{}", suite("two", &passing(&["x"], 0)));
+        assert_eq!(check(&input), format!("{silent}{}", partial(1, 1)));
+    }
+
+    #[test]
+    fn suites_before_a_stray_row_are_neither_folded_nor_counted() {
+        let start = format!(
+            "{}test stray ... ok\n",
+            suite("one", &passing(&["x", "y"], 0))
+        );
+        let input = format!("{start}{}", suite("two", &passing(&["z"], 0)));
+        assert_eq!(check(&input), format!("{start}{}", partial(1, 1)));
+    }
+
+    #[test]
+    fn verbose_commands_are_not_suites() {
+        let build = "     Running `rustc --crate-name build_script_build --edition=2024 build.rs`\n     Running `/work/demo/target/debug/build/demo-0123456789abcdef/build-script-build`\n     Running `/bin/rustc --crate-name demo --edition=2024 src/lib.rs --test`\n";
+        let one = format!(
+            "     Running `/work/demo/target/debug/deps/one-0123456789abcdef`\n{}",
+            passing(&["a"], 0)
+        );
+        let header = "   Doc-tests demo\n     Running `rustdoc --edition=2024 --crate-name demo --test src/lib.rs`\n";
+        let doc = format!("{header}{}", passing(&["src/lib.rs - add (line 1)"], 0));
+        let input = format!(
+            "   Compiling demo v0.1.0 (/work/demo)\n{build}    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.81s\n{one}{doc}"
+        );
+        assert_eq!(
+            check(&input),
+            format!(
+                "{build}cargo test: 2 passed; 0 failed; 0 ignored; 0 filtered out (2 suites)\n"
+            )
+        );
+        let silent =
+            "     Running `/work/build-script-demo/target/debug/deps/one-0123456789abcdef`\n";
+        for unfinished in [header, "   Doc-tests demo\n", silent] {
+            assert_eq!(
+                check(&format!("{unfinished}{doc}")),
+                format!("{unfinished}{}", partial(1, 1))
+            );
+            assert_eq!(
+                check(&format!("{one}{unfinished}")),
+                format!("{unfinished}{}", partial(1, 1))
+            );
+        }
+        let rustdoc = doc.split_once('\n').unwrap().1;
+        assert!(check(&format!("{silent}{rustdoc}")).ends_with(&partial(1, 1)));
+        let split = "   Doc-tests demo\n     Running tests/one.rs (target/debug/deps/one-0123456789abcdef)\n";
+        assert!(check(&format!("{split}{}", passing(&["a"], 0))).ends_with(&partial(1, 1)));
     }
 
     #[test]
     fn cut_off_output_never_reads_as_a_complete_pass() {
         let first = suite("one", &passing(&["x"], 0));
         let second = suite("two", &passing(&["y", "z"], 0));
-        let total = "cargo test: 1 passed; 0 failed; 0 ignored; 0 filtered out (1 suite; unverified suites above not counted)\n";
+        let total = partial(1, 1);
         for end in "     Running t".len()..second.trim_end().len() {
             let input = format!("{first}{}", &second[..end]);
             let short = tests(&input).unwrap().0;
             assert!(short.starts_with(second[..end].trim_end()), "{short}");
-            assert!(short.ends_with(total), "{short}");
+            assert!(short.ends_with(&total), "{short}");
         }
         let tail = second.split_once("test y").unwrap().1;
         assert_eq!(
@@ -387,9 +495,7 @@ mod tests {
         assert!(tests(&format!("{first}{outer}")).is_none());
         assert_eq!(
             check(&format!("{outer}{first}")),
-            format!(
-                "{outer}cargo test: 1 passed; 0 failed; 0 ignored; 0 filtered out (1 suite; unverified suites above not counted)\n"
-            )
+            format!("{outer}{}", partial(1, 1))
         );
         let stray = format!("{MIXED}test extra ... FAILED\n");
         assert!(tests(&stray).is_none());
