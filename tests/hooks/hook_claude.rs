@@ -1,29 +1,22 @@
+use crate::sandbox::{TempDir, feed, tessbit};
 #[cfg(unix)]
-use crate::script::write_script;
+use crate::{sandbox::isolated, script::write_script};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
 };
 
 struct Sandbox {
-    root: PathBuf,
+    root: TempDir,
     home: PathBuf,
     project: PathBuf,
 }
 
 impl Sandbox {
     fn new() -> Self {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-hook-claude-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let home = root.join("home");
         let project = root.join("project");
         fs::create_dir(&home).unwrap();
@@ -42,26 +35,19 @@ impl Sandbox {
     }
 
     fn call(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("XDG_CONFIG_HOME", &self.home)
-            .env("XDG_DATA_HOME", &self.home)
-            .env("XDG_STATE_HOME", &self.home)
-            .env("XDG_CACHE_HOME", &self.home)
-            .env("APPDATA", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("RUST_TEST_THREADS", "1")
-            .current_dir(&self.project)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = feed(
+            tessbit(&self.home)
+                .args(args)
+                .env("XDG_CONFIG_HOME", &self.home)
+                .env("XDG_DATA_HOME", &self.home)
+                .env("XDG_STATE_HOME", &self.home)
+                .env("XDG_CACHE_HOME", &self.home)
+                .env("APPDATA", &self.home)
+                .env("LOCALAPPDATA", &self.home)
+                .env("RUST_TEST_THREADS", "1")
+                .current_dir(&self.project),
+            input,
+        );
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -73,12 +59,6 @@ impl Sandbox {
 
     fn hook(&self, input: &[u8]) -> Vec<u8> {
         self.invoke(&["hook", "claude"], input).stdout
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 
@@ -320,10 +300,8 @@ fn a_signalled_pipeline_still_delivers_filtered_output() {
         "set -o pipefail; ./hang.sh 2>&1 | {} filter --mode logs --pipeline",
         env!("CARGO_BIN_EXE_tessbit")
     );
-    let child = Command::new("/bin/bash")
+    let child = isolated("/bin/bash", &sandbox.home)
         .args(["-c", &command])
-        .env_clear()
-        .env("HOME", &sandbox.home)
         .env("PATH", "/usr/bin:/bin")
         .current_dir(&sandbox.project)
         .stdin(Stdio::null())
@@ -365,7 +343,7 @@ fn finish(mut child: Child) -> Output {
 fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time::Duration) {
     use std::os::unix::process::CommandExt;
     let started = std::time::Instant::now();
-    let child = Command::new(shell)
+    let child = isolated(shell, &sandbox.home)
         .args([
             "-c",
             &format!(
@@ -373,8 +351,6 @@ fn pipeline(sandbox: &Sandbox, shell: &str, command: &str) -> (Output, std::time
                 env!("CARGO_BIN_EXE_tessbit")
             ),
         ])
-        .env_clear()
-        .env("HOME", &sandbox.home)
         .env("PATH", "/usr/bin:/bin")
         .current_dir(&sandbox.project)
         .stdin(Stdio::null())
@@ -526,11 +502,9 @@ fn a_program_that_writes_the_input_itself_can_pause() {
         ("socket", &direct[..]),
         ("fifo", &direct[..]),
     ] {
-        let child = Command::new("perl")
+        let child = isolated("/usr/bin/perl", &sandbox.home)
             .args(["-e", WRITER, kind])
             .args(args)
-            .env_clear()
-            .env("HOME", &sandbox.home)
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&sandbox.project)
             .stdin(Stdio::null())

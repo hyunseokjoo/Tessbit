@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, feed, isolated};
 use futures_executor::block_on;
 use serde_json::{Value, json};
 use sqlx_core::{connection::ConnectOptions, query::query, query_scalar::query_scalar};
@@ -8,25 +9,19 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     sync::atomic::{AtomicU32, Ordering},
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-hook-repeat-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new_in(&std::env::temp_dir().canonicalize().unwrap());
         for dir in ["home", "project"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let sandbox = Self(root.canonicalize().unwrap());
+        let sandbox = Self(root);
         assert!(sandbox.tessbit(&["init"], b"").status.success());
         sandbox
     }
@@ -36,10 +31,8 @@ impl Sandbox {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+        let mut command = isolated(program, &self.0.join("home"));
         command
-            .env_clear()
-            .env("HOME", self.0.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.0.join("home/.claude"))
             .env("CODEX_HOME", self.0.join("home/.codex"))
             .env("PATH", "/usr/bin:/bin")
@@ -48,16 +41,10 @@ impl Sandbox {
     }
 
     fn tessbit(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = self
-            .command(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            self.command(env!("CARGO_BIN_EXE_tessbit")).args(args),
+            input,
+        )
     }
 
     fn write(&self, lines: &[String]) {
@@ -215,12 +202,6 @@ impl Sandbox {
                 .unwrap();
             query_scalar(sql).fetch_all(&mut conn).await.unwrap()
         })
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -834,29 +815,21 @@ fn an_empty_codex_home_means_the_default_folder() {
     assert_eq!(sandbox.codex(CODEX, &text), text);
     sandbox.rollout_output(CODEX, &text);
     let session = format!("codex:{CODEX}");
-    let mut child = sandbox
-        .command(env!("CARGO_BIN_EXE_tessbit"))
-        .env("CODEX_HOME", "")
-        .args([
-            "filter",
-            "--mode",
-            "text",
-            "--pipeline",
-            "--session",
-            &session,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.stdout.starts_with(b"[= 40 lines"));
+    let out = feed(
+        sandbox
+            .command(env!("CARGO_BIN_EXE_tessbit"))
+            .env("CODEX_HOME", "")
+            .args([
+                "filter",
+                "--mode",
+                "text",
+                "--pipeline",
+                "--session",
+                &session,
+            ]),
+        text.as_bytes(),
+    );
+    assert!(out.stdout.starts_with(b"[= 40 lines"), "{out:?}");
 }
 
 #[test]
@@ -909,7 +882,11 @@ fn only_a_regular_file_is_read_as_a_transcript() {
     assert!(sandbox.hook(&event, "cat F", &text).is_some());
 
     fs::remove_file(&path).unwrap();
-    let pipe = sandbox.command("mkfifo").arg(&path).status().unwrap();
+    let pipe = sandbox
+        .command("/usr/bin/mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap();
     assert!(pipe.success());
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let release = path.clone();

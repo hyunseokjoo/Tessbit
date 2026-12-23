@@ -1,24 +1,20 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, isolated, tessbit};
 use crate::script::write_script;
 use std::{
+    ffi::OsStr,
     fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output},
-    sync::atomic::{AtomicU32, Ordering},
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new(version: &str) -> Self {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-agent-codex-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["home/.codex", "home/.claude", "bin", "project"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -39,33 +35,29 @@ impl Sandbox {
         fs::read_to_string(self.path(relative)).unwrap()
     }
 
-    fn tessbit_with(&self, args: &[&str], env: &[(&str, PathBuf)]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
+    fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = isolated(program, &self.path("home"));
         command
-            .args(args)
-            .env_clear()
-            .env("HOME", self.path("home"))
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
             )
             .current_dir(self.path("project"));
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        command.output().unwrap()
+        command
+    }
+
+    fn tessbit_with(&self, args: &[&str], env: &[(&str, PathBuf)]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_tessbit"))
+            .args(args)
+            .envs(env.iter().map(|(key, value)| (key, value)))
+            .output()
+            .unwrap()
     }
 
     fn ok(&self, args: &[&str]) -> String {
         let output = self.tessbit_with(args, &[]);
         assert!(output.status.success(), "{args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -240,15 +232,9 @@ fn registering_from_another_path_replaces_the_old_hook() {
         .status()
         .unwrap();
     assert!(copied.success());
-    let output = Command::new(&old)
+    let output = sandbox
+        .command(&old)
         .args(["init", "--agent", "codex"])
-        .env_clear()
-        .env("HOME", sandbox.path("home"))
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", sandbox.path("bin").display()),
-        )
-        .current_dir(sandbox.path("project"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -313,10 +299,9 @@ fn codex_home_is_resolved_before_it_is_recorded() {
         "{output:?}"
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_tessbit"))
+    let output = tessbit(&sandbox.path("home"))
         .args(["detach", "--agent", "codex"])
-        .env_clear()
-        .env("HOME", sandbox.path("home"))
+        .env_remove("PATH")
         .current_dir(sandbox.path("home"))
         .output()
         .unwrap();

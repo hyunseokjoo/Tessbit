@@ -21,7 +21,6 @@ mod hook_uninit;
 #[cfg(unix)]
 #[path = "common/rows.rs"]
 mod rows;
-#[cfg(unix)]
 #[path = "common/sandbox.rs"]
 mod sandbox;
 #[cfg(unix)]

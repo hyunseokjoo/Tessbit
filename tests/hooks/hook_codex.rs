@@ -1,25 +1,19 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, feed, isolated, tessbit};
 use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::Output,
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new() -> Self {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-hook-codex-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("home")).unwrap();
         fs::create_dir_all(root.join("project")).unwrap();
         Self(root)
@@ -30,18 +24,12 @@ impl Sandbox {
     }
 
     fn tessbit(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .env_clear()
-            .env("HOME", self.home())
-            .current_dir(self.0.join("project"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = feed(
+            tessbit(&self.home())
+                .args(args)
+                .current_dir(self.0.join("project")),
+            input,
+        );
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
         output
     }
@@ -50,12 +38,6 @@ impl Sandbox {
         let output = self.tessbit(&["hook", "codex"], &serde_json::to_vec(event).unwrap());
         assert!(output.stderr.is_empty(), "{output:?}");
         output.stdout
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -114,10 +96,8 @@ fn cargo_test_is_rewritten_once_and_keeps_its_exit_code_and_one_record() {
         &bin.join("cargo"),
         "#!/bin/sh\nfor i in 1 2 3 4 5; do echo '   Compiling demo v0.1.0'; done\necho 'test result: FAILED. 0 passed; 1 failed'\necho 'error: test failed' >&2\nexit 101\n",
     );
-    let ran = Command::new(&shell)
+    let ran = isolated(&shell, &sandbox.home())
         .args(["-lc", command])
-        .env_clear()
-        .env("HOME", sandbox.home())
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .current_dir(sandbox.0.join("project"))
         .output()

@@ -1,32 +1,25 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, feed, isolated};
 use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     sync::atomic::{AtomicU32, Ordering},
 };
 
 const TRAILER: &[u8] = b"\x1etessbit-exit:";
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new(init: bool) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-hook-cap-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new_in(&std::env::temp_dir().canonicalize().unwrap());
         for dir in ["home", "project"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let sandbox = Self(root.canonicalize().unwrap());
+        let sandbox = Self(root);
         if init {
             assert!(sandbox.tessbit(&["init"], b"").status.success());
         }
@@ -34,10 +27,8 @@ impl Sandbox {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+        let mut command = isolated(program, &self.0.join("home"));
         command
-            .env_clear()
-            .env("HOME", self.0.join("home"))
             .env("CLAUDE_CONFIG_DIR", self.0.join("home/.claude"))
             .env("CODEX_HOME", self.0.join("home/.codex"))
             .env("PATH", "/usr/bin:/bin")
@@ -46,16 +37,10 @@ impl Sandbox {
     }
 
     fn tessbit(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = self
-            .command(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            self.command(env!("CARGO_BIN_EXE_tessbit")).args(args),
+            input,
+        )
     }
 
     fn script(&self, name: &str, body: &str) {
@@ -128,12 +113,6 @@ impl Sandbox {
 
     fn stats(&self) -> Value {
         serde_json::from_slice(&self.tessbit(&["stats", "--json"], b"").stdout).unwrap()
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
