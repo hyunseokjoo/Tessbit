@@ -113,7 +113,7 @@ input data and staging files live under temporary directories and are removed.
 The executable PATH contains Node and npm only, and an assertion proves Cargo is
 unavailable. Tests compare the installed command with that exact binary, including
 stdout/stderr bytes and status, using the version/pass/invalid-mode inputs from
-`tests/cli.rs`, `src/bits/mod.rs` and `src/cli.rs`. Repeated version queries leave no state. A 9 MiB
+`tests/cli.rs`, `src/bits.rs` and `src/cli.rs`. Repeated version queries leave no state. A 9 MiB
 binary stream also checks that the launcher imposes no capture buffer limit.
 
 The suite executes the recovery commands in isolated consumers: an omitted

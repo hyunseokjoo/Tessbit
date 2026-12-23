@@ -8,7 +8,7 @@ from compare import execute
 from usage import ROOT, counter
 
 COMMANDS = [
-    ("cat", "pass", ["cat", "src/bits/mod.rs"]),
+    ("cat", "pass", ["cat", "src/bits.rs"]),
     ("sed", "pass", ["sed", "-n", "1,170p", "src/tokens.rs"]),
     ("rg", "pass", ["rg", "--sort", "path", "-n", "filter", "src"]),
     ("paths", "pass", ["git", "ls-files", "src"]),
