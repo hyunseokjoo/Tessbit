@@ -197,3 +197,24 @@ fn uuid(id: &str) -> bool {
             _ => byte.is_ascii_hexdigit(),
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_timestamped_rollouts_are_segments() {
+        let id = "019b4a00-0000-7000-8000-000000000001";
+        let next = "019b4a00-0000-7000-8000-000000000002";
+        let time = "2026-12-23T11-00-00";
+        for (name, expected) in [
+            (format!("rollout-{time}-{id}.jsonl"), Some(id)),
+            (format!("rollout-{time}-{id}_{next}.jsonl"), Some(next)),
+            (format!("rollout-copy-{id}.jsonl"), None),
+            (format!("rollout-copy-{id}_{next}.jsonl"), None),
+            (format!("rollout-{id}.jsonl"), None),
+        ] {
+            assert_eq!(segment(&name, id), expected, "{name}");
+        }
+    }
+}
