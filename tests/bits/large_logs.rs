@@ -247,28 +247,13 @@ fn bounded_memory_child() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use crate::sandbox::TempDir;
     use std::{
         fs,
-        path::PathBuf,
         process::{Command, Stdio},
         sync::{Arc, Barrier},
         thread,
     };
-
-    struct Home(PathBuf);
-    impl Home {
-        fn new(label: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("tessbit-large-{label}-{}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-    impl Drop for Home {
-        fn drop(&mut self) {
-            fs::remove_dir(&self.0).expect("no raw log or account state may remain");
-        }
-    }
 
     #[test]
     fn file_limit_with_default_sigxfsz_and_pipe_returns_all_original_bytes() {
@@ -282,22 +267,22 @@ mod unix {
 
     fn run_cli(file_limit: bool) {
         use std::{io::Write, os::unix::process::CommandExt};
-        let home = Home::new(if file_limit { "limit" } else { "create" });
+        let home = TempDir::new();
         let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
         command
             .args(["filter", "--mode", "logs"])
             .env_clear()
-            .env("HOME", &home.0)
-            .env("USERPROFILE", &home.0)
+            .env("HOME", &*home)
+            .env("USERPROFILE", &*home)
             .env(
                 "TMPDIR",
                 if file_limit {
-                    home.0.clone()
+                    home.to_path_buf()
                 } else {
-                    home.0.join("missing")
+                    home.join("missing")
                 },
             )
-            .current_dir(&home.0)
+            .current_dir(&*home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -350,6 +335,10 @@ mod unix {
         assert!(output.stderr.is_empty());
         assert_eq!(output.stdout.len(), 8_400_000);
         assert_eq!(output.stdout, expected);
+        assert!(
+            fs::read_dir(&*home).unwrap().next().is_none(),
+            "no raw log or account state may remain"
+        );
     }
 
     #[test]

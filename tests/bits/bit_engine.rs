@@ -1,9 +1,7 @@
+use super::sandbox::{TempDir, feed};
 use std::{
     cell::Cell,
-    fs,
     io::{self, Read, Write},
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 use tessbit::{
     Bit, ByteCounts, FilterEngine, JsonBit, LogBit, Mode, Optimization, OutputGuard, Unmeasured,
@@ -256,25 +254,6 @@ fn counter_failures_preserve_byte_guard_and_the_exact_reason() {
     }
 }
 
-struct Home(PathBuf);
-impl Home {
-    fn new() -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "tessbit-engine-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Home {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
 #[test]
 fn write_and_final_flush_errors_at_both_sizes_never_produce_success_records() {
     struct Broken(bool);
@@ -290,8 +269,8 @@ fn write_and_final_flush_errors_at_both_sizes_never_produce_success_records() {
             Err(io::ErrorKind::BrokenPipe.into())
         }
     }
-    let home = Home::new();
-    let ws = Workspace::new(&home.0, &home.0).unwrap();
+    let home = TempDir::new();
+    let ws = Workspace::new(&home, &home).unwrap();
     futures_executor::block_on(ws.init()).unwrap();
     for guard in [OutputGuard::Tokens, OutputGuard::Bytes] {
         for size in [8, LARGE] {
@@ -324,12 +303,12 @@ fn real_cli_failed_output_does_not_record_small_or_large_calls() {
         os::{fd::OwnedFd, unix::net::UnixStream},
         process::{Command, Stdio},
     };
-    let home = Home::new();
+    let home = TempDir::new();
     let run = |args: &[&str]| {
         let result = Command::new(env!("CARGO_BIN_EXE_tessbit"))
             .args(args)
-            .env("HOME", &home.0)
-            .current_dir(&home.0)
+            .env("HOME", &*home)
+            .current_dir(&*home)
             .output()
             .unwrap();
         assert!(
@@ -345,8 +324,8 @@ fn real_cli_failed_output_does_not_record_small_or_large_calls() {
         drop(closed);
         let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
             .args(["filter", "--mode", "logs"])
-            .env("HOME", &home.0)
-            .current_dir(&home.0)
+            .env("HOME", &*home)
+            .current_dir(&*home)
             .stdin(Stdio::piped())
             .stdout(Stdio::from(OwnedFd::from(output)))
             .stderr(Stdio::piped())
@@ -454,24 +433,17 @@ fn custom_bit_errors_are_not_mistaken_for_storage_fallback() {
 
 #[test]
 fn real_cli_token_rejection_records_original_bytes_and_zero_savings() {
-    use std::process::{Command, Stdio};
-    let home = Home::new();
+    use std::process::Command;
+    let home = TempDir::new();
     let command = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
-        command.args(args).env("HOME", &home.0).current_dir(&home.0);
+        command.args(args).env("HOME", &*home).current_dir(&*home);
         command
     };
     let initialized = command(&["init"]).output().unwrap();
     assert!(initialized.status.success());
-    let mut child = command(&["filter", "--mode", "logs"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
     let input = b"-----\n-----\n";
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let result = child.wait_with_output().unwrap();
+    let result = feed(&mut command(&["filter", "--mode", "logs"]), input);
     assert!(
         result.status.success(),
         "{}",

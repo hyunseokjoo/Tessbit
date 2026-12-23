@@ -3,6 +3,8 @@ mod child;
 mod common;
 #[path = "common/rows.rs"]
 mod rows;
+#[path = "common/sandbox.rs"]
+mod sandbox;
 
 #[path = "bits/bit_engine.rs"]
 mod bit_engine;

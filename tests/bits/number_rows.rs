@@ -1,6 +1,6 @@
 use super::rows::restore;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use super::sandbox::{TempDir, feed};
+use std::process::Command;
 use tessbit::{Mode, count_tokens};
 
 const CARGO: &str = include_str!("../fixtures/logs/cargo-test-results.log");
@@ -251,21 +251,16 @@ fn text_mode_folds_repeats_but_never_number_rows() {
 #[test]
 fn a_pipeline_stage_prints_the_same_bytes() {
     let run = |args: &[&str], input: &str| {
-        let home = std::env::temp_dir();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(["filter", "--mode", "logs"])
-            .args(args)
-            .current_dir(&home)
-            .env("HOME", &home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(input.as_bytes()).unwrap();
-        drop(stdin);
-        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+        let home = TempDir::new();
+        let result = feed(
+            Command::new(env!("CARGO_BIN_EXE_tessbit"))
+                .args(["filter", "--mode", "logs"])
+                .args(args)
+                .current_dir(&*home)
+                .env("HOME", &*home),
+            input.as_bytes(),
+        );
+        String::from_utf8(result.stdout).unwrap()
     };
     for input in [CARGO, PING, ROWS] {
         assert_eq!(run(&[], input), logs(input));
