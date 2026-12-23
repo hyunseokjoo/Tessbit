@@ -1,41 +1,21 @@
 #![cfg(unix)]
-use std::{
-    fs,
-    io::Write,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use crate::sandbox::{TempDir, feed};
+use std::{fs, process::Command};
 
 fn run(input: &str) -> (String, Option<String>) {
     run_kind("git-show", input)
 }
 
 fn run_kind(kind: &str, input: &str) -> (String, Option<String>) {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tessbit-git-show-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&dir).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-        .args(["summarize", kind, "--keep", "full.log"])
-        .current_dir(&dir)
-        .env("HOME", &dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let result = child.wait_with_output().unwrap();
+    let dir = TempDir::new();
+    let result = feed(
+        Command::new(env!("CARGO_BIN_EXE_tessbit"))
+            .args(["summarize", kind, "--keep", "full.log"])
+            .current_dir(&*dir)
+            .env("HOME", &*dir),
+        input.as_bytes(),
+    );
     let original = fs::read_to_string(dir.join("full.log")).ok();
-    fs::remove_dir_all(&dir).unwrap();
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
     (String::from_utf8(result.stdout).unwrap(), original)
