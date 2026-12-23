@@ -47,15 +47,17 @@ impl Workspace {
         let label = label.and_then(clean);
         let windows = windows(&lines);
         let sha256 = Sha256::digest(output).to_vec();
-        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-        let session = self.session_id(&mut tx, agent, external_id).await?;
         let earlier: Vec<Earlier> = query_as::<_, (Option<String>, Vec<u8>, Vec<u8>)>(
             "SELECT command, sha256, windows FROM session_output
-             WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+             WHERE session_id = (SELECT id FROM local_session
+                 WHERE scope_id = ? AND agent = ? AND external_id = ?)
+             ORDER BY id DESC LIMIT ?",
         )
-        .bind(session)
+        .bind(self.scope_id())
+        .bind(agent)
+        .bind(external_id)
         .bind(RECENT)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut conn)
         .await?
         .into_iter()
         .map(|(label, sha256, windows)| {
@@ -91,6 +93,8 @@ impl Workspace {
                         .zip(shorter(output))
                         .is_some_and(|(candidate, plain)| candidate.len() < plain.len())
             };
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        let session = self.session_id(&mut tx, agent, external_id).await?;
         let replaced = match replaced {
             true => {
                 let reference = self.insert_original(&mut tx, output).await?;
@@ -260,7 +264,11 @@ impl Visible {
     fn holds(&self, text: &[u8]) -> bool {
         std::str::from_utf8(text).is_ok_and(|text| {
             let text = format!("\n{}\n", text.trim_matches('\n'));
-            self.results.iter().any(|result| result.contains(&text))
+            let lines: Vec<&[u8]> = text.as_bytes()[1..]
+                .split_inclusive(|&b| b == b'\n')
+                .collect();
+            windows(&lines).iter().all(|w| self.windows.contains(w))
+                && self.results.iter().any(|result| result.contains(&text))
         })
     }
 }

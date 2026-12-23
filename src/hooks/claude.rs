@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
-    env,
+    env, fs,
     io::{self, Read, Write},
     path::PathBuf,
 };
@@ -87,12 +87,20 @@ impl BashOutput {
 
 fn transcript(event: &Object) -> Option<PathBuf> {
     let path = event.field::<PathBuf>("transcript_path")?;
-    Some(match event.field::<String>("agent_id") {
-        Some(agent) => path
-            .with_extension("")
-            .join(format!("subagents/agent-{agent}.jsonl")),
-        None => path,
-    })
+    let Some(agent) = event.field::<String>("agent_id") else {
+        return Some(path);
+    };
+    let agents = path.with_extension("").join("subagents");
+    let name = format!("agent-{agent}.jsonl");
+    let direct = agents.join(&name);
+    if direct.exists() {
+        return Some(direct);
+    }
+    let mut runs = fs::read_dir(agents.join("workflows"))
+        .ok()?
+        .filter_map(|run| Some(run.ok()?.path().join(&name)))
+        .filter(|path| path.exists());
+    runs.next().filter(|_| runs.next().is_none())
 }
 
 pub fn run(
