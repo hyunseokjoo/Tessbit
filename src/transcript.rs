@@ -187,7 +187,10 @@ fn segments(dir: &Path, id: &str, depth: usize, files: &mut HashMap<String, Path
 fn segment<'a>(name: &'a str, id: &'a str) -> Option<&'a str> {
     let ids = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
     let (thread, segment) = ids.split_once('_').unwrap_or((ids, id));
-    (thread.ends_with(id) && uuid(segment)).then_some(segment)
+    let thread = thread
+        .get("2026-12-23T11-00-00".len()..)?
+        .strip_prefix('-')?;
+    (thread == id && uuid(segment)).then_some(segment)
 }
 
 fn uuid(id: &str) -> bool {
