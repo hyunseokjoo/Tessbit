@@ -1,3 +1,4 @@
+use super::blocks::Run;
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -56,6 +57,16 @@ pub fn summary(text: &str) -> Option<(String, usize)> {
     }
     let display = parse(text, Fold::ContextAndAdded, &mut omitted)?;
     Some((display, omitted))
+}
+
+pub(super) fn leading(lines: &[&str]) -> Run {
+    let mut len = 0;
+    while lines.get(len).is_some_and(|line| line.starts_with(GIT))
+        && let Some(section) = file(lines, len, Fold::Nothing)
+    {
+        len = section.end;
+    }
+    Run { len, whole: true }
 }
 
 fn unsupported(text: &str) -> bool {

@@ -6,7 +6,7 @@ mod tokens;
 pub use bits::policy as bit_policy;
 pub use bits::{
     Bit, ByteCounts, FilterEngine, Filtered, JsonBit, LogBit, MAX_INPUT, Mode, OutputGuard,
-    diff_summary, filter, filter_with_counter,
+    diff_summary, filter, filter_with_counter, shorten_blocks,
 };
 pub use metrics::{
     FilterStats, InputDetails, MeasurementStats, OptimizationStats, Report, ResponseUsage,

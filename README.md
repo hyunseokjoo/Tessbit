@@ -272,7 +272,37 @@ If the original cannot be saved, only the first step applies. In output that is 
 The Claude Code hook never changes a command. It shortens the result after the command
 succeeds. Claude Code gives the hook no way to replace the output of a command that
 failed, so that output stays whole. When Claude Code saves a long output to a file and
-shows a preview, the hook leaves the result alone. The Codex hook adds only
+shows a preview, the hook leaves the result alone.
+
+In a Claude Code result, the hook also finds blocks of five kinds and applies the matching
+lossless mode to each block. It changes a block only if the command names a program that prints
+that kind:
+
+| Block | Mode | The command names |
+| --- | --- | --- |
+| Diff sections that start with `diff --git` | `diff` | `git diff` |
+| 2 or more `path:line:` rows, with their context rows | `matches` | `grep`, `rg` or `git grep`, with `-n` |
+| 3 or more rows that have a `/` in them and no spaces | `paths` | `find`, `fd`, `tree`, `ls`, `git ls-files`, `--name-only`, `rg --files` or `rg -l` |
+| 3 or more `ls -l` rows | `ls-long` | `ls -l` |
+| A status that starts with `On branch` | `git-status` | `git status` |
+
+The lines around the blocks go through `logs` as before. A block keeps its original lines if the
+next line could be read as part of the shortened block, or if the result has fewer tokens without
+blocks. The hook changes no block in these cases:
+
+- The command prints file contents: one of the programs listed for `filter --mode text`, `git show`,
+  `awk`, `cut`, `jq`, `perl`, `sort`, `strings`, `tac` or `uniq` (except right after a pipe), a
+  search without `-n`, `$(<file)`, `done < file`, or a script that calls a function such as `open(`
+  or `read(`. `cat > file` and `cat >> file` print nothing, so they do not count.
+- The command was interrupted.
+- The rest of the output has a repeat reference, or the output already has a line that looks like
+  a `logs` reference or template.
+- `tessbit bit disable compression.logs` is set.
+
+Known limit: the hook reads only the command text. If a script file prints file contents and the
+same command also runs `git diff`, a diff in those contents is shortened too.
+
+The Codex hook adds only
 `set -o pipefail;` and `| tessbit …` to a command and keeps every other byte, so Codex can
 still read it segment by segment. It changes only printable ASCII commands made of known
 program names or paths, plain or quoted words, and `&&`, `||`, `;` or `|`. Every other command runs

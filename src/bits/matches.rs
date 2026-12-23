@@ -1,3 +1,4 @@
+use super::{blocks::Run, paths};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -76,6 +77,47 @@ fn numbered(rest: &str) -> Option<(u64, char, &str)> {
         .next()
         .filter(|c| matches!(c, ':' | '-'))?;
     Some((rest[..digits].parse().ok()?, sep, &rest[digits + 1..]))
+}
+
+fn hit(line: &str) -> Option<&str> {
+    let (path, _) = record(line)?;
+    let file = path.contains(['/', '.'])
+        && path.starts_with(paths::name_start)
+        && path.contains(char::is_alphabetic)
+        && !path.contains(char::is_whitespace);
+    (file && plain(line)).then_some(path)
+}
+
+pub(super) fn hit_paths<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut paths: Vec<_> = lines.iter().filter_map(|line| hit(line)).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+pub(super) fn row(line: &str, paths: &[&str]) -> bool {
+    hit(line).is_some() || contexts(line, paths).next().is_some()
+}
+
+pub(super) fn leading(lines: &[&str], paths: &[&str]) -> Run {
+    let run = lines
+        .iter()
+        .take_while(|line| row(line, paths) || separator(line))
+        .count();
+    let last = lines[..run].iter().rposition(|line| !separator(line));
+    let len = match separator(lines[0]) {
+        true => 0,
+        false => last.map_or(0, |last| last + 1),
+    };
+    let hits = lines[..len].iter().filter(|line| hit(line).is_some());
+    Run {
+        len,
+        whole: hits.count() >= 2,
+    }
+}
+
+pub(super) fn joins(next: &str) -> bool {
+    row_shaped(next) || path_shaped(next)
 }
 
 fn header_shaped(rest: &str) -> bool {

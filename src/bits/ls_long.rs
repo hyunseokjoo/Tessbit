@@ -1,14 +1,4 @@
-//! POSIX `ls -l` with each run of entries that share permissions, link count,
-//! owner and group printing that prefix once on its own line. The entries
-//! follow as their unchanged remainders, which start with the original
-//! spaces before the size, so `prefix + remainder` restores every line.
-//!
-//! Other lines (`total N`, headers, or the rest of a compound command's
-//! output) stay as they are. A remainder run ends at the first line that does
-//! not start with a space, so a run is left unfolded when the line after it
-//! starts with one. A bare `permissions links owner group` line in the input
-//! would read as a prefix, so it passes the whole input through, as do ANSI
-//! and CRLF input.
+use super::blocks::Run;
 use std::io::{self, Write};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -23,13 +13,11 @@ impl super::Bit for LsLongBit {
     }
 }
 
-/// `(permissions .. group, remainder)` for one long-format entry.
 fn entry(line: &str) -> Option<(&str, &str)> {
     let perms = line.as_bytes().get(..10)?;
     if !b"-dlcbps".contains(&perms[0]) || !perms[1..].iter().all(|b| b"rwxsStT-".contains(b)) {
         return None;
     }
-    // Four whitespace-separated fields: permissions, links, owner, group.
     let mut end = 0;
     for field in 0..4 {
         let rest = &line[end..];
@@ -47,9 +35,19 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     (!rest.trim().is_empty()).then_some((&line[..end], rest))
 }
 
-/// `drwxr-xr-x  2 owner group` with nothing after it: what a prefix looks like.
 fn bare_prefix(line: &str) -> bool {
     entry(&format!("{line} x")).is_some_and(|(prefix, _)| prefix == line)
+}
+
+pub(super) fn leading(lines: &[&str]) -> Run {
+    let len = lines
+        .iter()
+        .take_while(|line| entry(line).is_some() && line[10..].starts_with([' ', '@', '+', '.']))
+        .count();
+    Run {
+        len,
+        whole: len >= 3,
+    }
 }
 
 fn compact(text: &str) -> Option<String> {

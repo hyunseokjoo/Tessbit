@@ -1,5 +1,5 @@
 use super::rewrite;
-use super::route::reads_file;
+use super::route::{block_modes, reads_file};
 use super::shared::{Object, bash_event, read, session};
 use crate::shrink;
 use serde::Serialize;
@@ -18,6 +18,7 @@ struct BashOutput {
     session: Option<String>,
     transcript: Option<PathBuf>,
     command: Option<String>,
+    interrupted: bool,
 }
 
 impl BashOutput {
@@ -34,7 +35,7 @@ impl BashOutput {
         let response: Object = event.field("tool_response")?;
         let stdout = response.field::<String>("stdout")?;
         response.field::<String>("stderr")?;
-        response.field::<bool>("interrupted")?;
+        let interrupted = response.field::<bool>("interrupted")?;
         let persisted = response.field::<String>("persistedOutputPath").is_some();
         if persisted || response.field::<bool>("isImage")? || stdout.contains('\0') {
             return None;
@@ -45,6 +46,7 @@ impl BashOutput {
             session: session(&event).filter(|_| store),
             transcript: transcript(&event),
             command,
+            interrupted,
         })
     }
 
@@ -123,10 +125,17 @@ pub fn run(
         true => Mode::Text,
         false => Mode::Logs,
     };
+    let blocks = match (&response.command, response.interrupted) {
+        (Some(command), false) => block_modes(command),
+        _ => Vec::new(),
+    };
     let mut shown = Vec::new();
     let (name, measured) = shrink::shrink(
         Some(workspace),
-        mode,
+        shrink::Filters {
+            mode,
+            blocks: &blocks,
+        },
         session.as_deref().map(|id| shrink::Session {
             id,
             label: response.command.as_deref(),

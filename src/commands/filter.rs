@@ -70,7 +70,7 @@ pub fn filter(
             let ws = workspace().ok();
             shrink::shrink(
                 ws.as_ref(),
-                mode,
+                shrink::Filters { mode, blocks: &[] },
                 session.as_deref().map(|id| shrink::Session {
                     id,
                     label: label.as_deref(),

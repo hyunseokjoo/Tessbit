@@ -1,3 +1,4 @@
+use super::blocks::Run;
 use super::paths::{directory, push_names, push_token};
 use std::io::{self, Write};
 use std::iter::Peekable;
@@ -23,6 +24,12 @@ const STATUSES: [(&str, char); 4] = [
 ];
 
 const LITERAL: [&str; 3] = ["HEAD detached ", "No commits yet", "nothing to commit"];
+
+const SECTIONS: [&str; 3] = [
+    "Changes to be committed:",
+    "Changes not staged for commit:",
+    "Untracked files:",
+];
 
 const DROPPED: [&str; 2] = [
     "no changes added to commit",
@@ -82,6 +89,38 @@ fn entry<'a>(line: &'a str, section: &str) -> Option<(String, &'a str)> {
         return None;
     }
     Some((code, path))
+}
+
+pub(super) fn leading(lines: &[&str]) -> Run {
+    const INSIDE: [&str; 5] = [
+        "\t",
+        "  (use \"git ",
+        "Your branch ",
+        "and have ",
+        "No commits yet",
+    ];
+    let mut len = usize::from(lines[0].starts_with("On branch "));
+    for (at, line) in lines.iter().enumerate().skip(1) {
+        let body = line.trim_end_matches('\n');
+        let starts = |text: &&str| body.starts_with(text);
+        let last = starts(&"nothing to commit") || DROPPED.iter().any(starts);
+        if len == 0
+            || !(last || body.is_empty() || SECTIONS.contains(&body) || INSIDE.iter().any(starts))
+        {
+            break;
+        }
+        if !body.is_empty() {
+            len = at + 1;
+        }
+        if last {
+            break;
+        }
+    }
+    Run { len, whole: true }
+}
+
+pub(super) fn short_entry(line: &str) -> bool {
+    matches!(line.as_bytes(), [a, b, b' ', ..] if [a, b].iter().all(|c| b" MADRCTU?!#".contains(c)))
 }
 
 fn compact(text: &str) -> Option<String> {
