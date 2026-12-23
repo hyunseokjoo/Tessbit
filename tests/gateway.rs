@@ -12,23 +12,19 @@ use std::{
 #[allow(dead_code)]
 #[path = "../src/gateway.rs"]
 mod gateway;
+#[path = "common/sandbox.rs"]
+mod sandbox;
+use sandbox::TempDir;
 
 const CONFIGURED: &str = "synthetic-configured-secret-TB60";
 const INPUT_TOKEN: &str = "synthetic-input-secret-TB60";
 const BODY: &str = "synthetic-private-body-TB60";
 
-struct Project(PathBuf);
+struct Project(TempDir);
 
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-gateway-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        Self(root)
+        Self(TempDir::new())
     }
 
     fn spawn(&self, args: &[&str]) -> Running {
@@ -85,15 +81,15 @@ impl Project {
         }
         let child = command
             .args(args)
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("XDG_CONFIG_HOME", &self.0)
-            .env("XDG_DATA_HOME", &self.0)
-            .env("XDG_STATE_HOME", &self.0)
-            .env("XDG_CACHE_HOME", &self.0)
-            .env("APPDATA", &self.0)
-            .env("LOCALAPPDATA", &self.0)
-            .current_dir(&self.0)
+            .env("HOME", &*self.0)
+            .env("USERPROFILE", &*self.0)
+            .env("XDG_CONFIG_HOME", &*self.0)
+            .env("XDG_DATA_HOME", &*self.0)
+            .env("XDG_STATE_HOME", &*self.0)
+            .env("XDG_CACHE_HOME", &*self.0)
+            .env("APPDATA", &*self.0)
+            .env("LOCALAPPDATA", &*self.0)
+            .current_dir(&*self.0)
             .stdin(Stdio::piped())
             .stdout(File::create(&stdout).unwrap())
             .stderr(File::create(&stderr).unwrap())
@@ -118,12 +114,6 @@ impl Project {
         assert!(running.wait().success(), "{}", running.error());
         assert_eq!(running.error(), "");
         running.output()
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

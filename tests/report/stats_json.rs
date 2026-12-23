@@ -1,26 +1,17 @@
+use crate::sandbox::{TempDir, tessbit};
 use futures_executor::block_on;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx_core::{connection::ConnectOptions, query::query};
 use sqlx_sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::fs;
 use tessbit::Workspace;
 
-struct Project(PathBuf);
+struct Project(TempDir);
 
 impl Project {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-stats-json-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         fs::create_dir_all(root.join("work")).unwrap();
         Self(root)
     }
@@ -39,18 +30,12 @@ impl Project {
     }
 
     fn stats(&self, daily: bool) -> Vec<u8> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
+        let mut command = tessbit(&self.0);
         command.args(["stats", "--json"]);
         if daily {
             command.arg("--daily");
         }
-        let output = command
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .current_dir(self.0.join("work"))
-            .output()
-            .unwrap();
+        let output = command.current_dir(self.0.join("work")).output().unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
         assert!(output.stderr.is_empty(), "{:?}", output.stderr);
         assert_eq!(output.stdout.last(), Some(&b'\n'));
@@ -89,12 +74,6 @@ impl Project {
         assert_eq!(actual["schema_version"], 1);
         assert_eq!(actual["daily"], daily);
         tokens
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
