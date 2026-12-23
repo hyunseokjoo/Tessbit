@@ -71,9 +71,11 @@ Codex has no step after the command.
 
    A command that is not recognized is left alone. The exception is a plain
    `cargo test` when the hook runs without its `--store`. It gets the `logs` mode.
-2. **The shell runs the rewritten command.** If the original command has no pipe, the
-   rewrite puts `set -o pipefail` before it, which keeps its exit code. The stderr of the
-   command reaches Codex without passing through Tessbit.
+2. **The shell runs the rewritten command.** The first time the rewrite changes
+   a command without a pipe, it puts `set -o pipefail` before that command, or before the
+   whole `&&` or `||` chain that contains it. The option stays on for the rest of the
+   script and keeps the exit code of the command. The stderr of the command reaches Codex
+   without passing through Tessbit.
 3. **`tessbit filter` shrinks the output** in `commands::filter::filter`, and records only
    calls whose output got smaller. With `--session` it calls the same `shrink::shrink`, so
    repeats are replaced too. Without it, only the mode runs (`shrink::filter`).
@@ -146,7 +148,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `gateway/tls_tests.rs` | bin | TLS tests for `gateway/transport.rs` (test-only) | — |
 | `store.rs` | lib | `Workspace`: SQLite path, migrations, scope/project ids | `Workspace::new`, `init` |
 | `store/git_root.rs` | lib | Finds the git worktree root that identifies a scope and its project | `worktree_root`, `verified_common_dir` |
-| `store/*.rs` | lib | One table group each: `filters` (`stats`, `filter --store`), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original`, `policy` (`bit`), `recall` (`recall`, `forget`), `repeat` (`filter --session`), `sessions` | `impl Workspace` methods |
+| `store/*.rs` | lib | One table group each: `filters` (`stats`, and the record of each filtered call), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original` (`filter --store`, `run --store`, `summarize --store`), `policy` (`bit`), `recall` (`recall`, `forget`), `repeat` (`filter --session`), `sessions` | `impl Workspace` methods |
 | `store/NNN_*.sql` | lib | Schema migrations, applied in number order. Each one is also listed in `MIGRATIONS` in `store.rs` | — |
 | `tokens.rs` | lib | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
 | `tokens/vocabulary.rs` | lib | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
@@ -180,7 +182,7 @@ The tests in `trailer.rs` hold the shell text that writes both marks. For input 
 
 | Limit | Value | Defined in |
 |-------|-------|------------|
-| Largest input held in memory. Larger input is streamed or passed through | 8 MiB | `MAX_INPUT` in `bits.rs` |
+| Largest command output held in memory. Larger output is streamed or passed through, except that `tessbit filter --store` holds all of it | 8 MiB | `MAX_INPUT` in `bits.rs` |
 | Largest hook event. Larger events are ignored | 8 MiB | `MAX_EVENT_BYTES` in `hooks/shared.rs` |
 | Longest output that `tessbit filter --cap` does not cut | 8,000 characters | `MAX_CHARS` in `shrink.rs` |
 | Kept at each end of a cut output, besides lines that match `ERRORS` | Up to 3,800 characters | `KEEP_CHARS` in `shrink.rs` |
