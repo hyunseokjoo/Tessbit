@@ -46,11 +46,12 @@ impl Drop for TempDir {
 
 pub fn isolated(program: impl AsRef<OsStr>, home: &Path) -> Command {
     let mut command = Command::new(program);
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    for (key, _) in std::env::vars_os() {
+        if !key.eq_ignore_ascii_case("PATH") {
+            command.env_remove(key);
+        }
+    }
+    command.env("HOME", home).env("USERPROFILE", home);
     command
 }
 
