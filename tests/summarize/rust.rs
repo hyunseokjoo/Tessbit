@@ -119,7 +119,7 @@ fn success_and_unusable_reference() {
     }
     let result = dir.run(input.as_bytes(), "out", 0);
     assert!(result.status.success());
-    assert!(result.stdout.ends_with(b"[40 omitted | cat -- out]\n"));
+    assert!(result.stdout.ends_with(b"[42 omitted | cat -- out]\n"));
     assert_eq!(fs::read(dir.0.join("out")).unwrap(), input.as_bytes());
 }
 
@@ -134,4 +134,108 @@ fn preserves_invalid_and_truncated_bytes_without_creating_a_file() {
         assert_eq!(dir.run(input, "out", 0).stdout, input);
     }
     assert!(!dir.0.join("out").exists());
+}
+
+#[test]
+fn several_suites_become_one_total_and_recover_exact_bytes() {
+    let dir = Dir(TempDir::new());
+    let passed = format!(
+        "\nrunning 40 tests\n{}\ntest result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s\n\n",
+        passes()
+    );
+    let mixed = "     Running tests/mixed.rs (target/debug/deps/mixed-0123456789abcdef)\n\nrunning 2 tests\ntest a ... test b ... ok\nok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let error = "error: test failed, to rerun pass `--lib`\n";
+    let input = format!(
+        "     Running tests/one.rs (target/debug/deps/one-0123456789abcdef)\n{passed}{mixed}\n{}{error}   Doc-tests demo\n{passed}",
+        failing_run()
+    );
+    let result = dir.run(input.as_bytes(), "full.log", 101);
+    assert_eq!(result.status.code(), Some(101));
+    let text = String::from_utf8(result.stdout).unwrap();
+    let failure = failing_run()
+        .replace(&passes(), "")
+        .replace("failures:\n    panel", "    panel");
+    let total = "cargo test: pass not confirmed, check any rows above and the exit code; 3 verified suites: 120 passed; 1 failed; 0 ignored; 4 filtered out\n";
+    let shown = format!("{mixed}\n{failure}{error}{total}");
+    let omitted = input.lines().count() + 1 - shown.lines().count();
+    assert_eq!(
+        text,
+        format!("{shown}[{omitted} omitted | cat -- full.log]\n")
+    );
+    assert_eq!(fs::read(dir.0.join("full.log")).unwrap(), input.as_bytes());
+}
+
+#[test]
+fn real_runs_without_a_confirmed_pass_never_say_zero_failed() {
+    let dir = Dir(TempDir::new());
+    let mut wrong = Vec::new();
+    for (name, input, status, counts) in [
+        (
+            "exit-abort",
+            include_str!("../fixtures/cargo/test-exit-abort.log"),
+            101,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "exit-abort-stdout",
+            include_str!("../fixtures/cargo/test-exit-abort-stdout.log"),
+            101,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "pass-stdout",
+            include_str!("../fixtures/cargo/test-pass-stdout.log"),
+            0,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "quiet-abort",
+            include_str!("../fixtures/cargo/test-quiet-abort.log"),
+            101,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "then-build-error",
+            include_str!("../fixtures/cargo/test-then-build-error.log"),
+            101,
+            "1 verified suite: 1 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "silent-abort",
+            include_str!("../fixtures/cargo/test-silent-abort.log"),
+            101,
+            "3 verified suites: 2 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "silent-exit",
+            include_str!("../fixtures/cargo/test-silent-exit.log"),
+            0,
+            "3 verified suites: 2 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "silent-argument",
+            include_str!("../fixtures/cargo/test-silent-argument.log"),
+            101,
+            "1 verified suite: 0 passed; 0 ignored; 1 filtered out",
+        ),
+    ] {
+        let result = dir.run(input.as_bytes(), name, status);
+        assert_eq!(result.status.code(), Some(status.into()));
+        assert_eq!(fs::read(dir.0.join(name)).unwrap(), input.as_bytes());
+        let text = String::from_utf8(result.stdout).unwrap();
+        let total = text.lines().rev().nth(1).unwrap();
+        let expected = format!(
+            "cargo test: pass not confirmed, check any rows above and the exit code; {counts}"
+        );
+        if total != expected {
+            wrong.push(format!("{name}: {total}"));
+        }
+        for line in input.lines().filter(|line| {
+            line.starts_with("error")
+                || (line.starts_with("     Running ") && line.contains("/deps/mute-"))
+        }) {
+            assert!(text.lines().any(|shown| shown == line), "{name}: {line}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

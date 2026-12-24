@@ -1,0 +1,15 @@
+       Fresh c2 v0.1.0 (/work/demo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running `/work/demo/target/debug/deps/mute-eb726ea4399e4889 tests/build-script-x`
+error: test failed, to rerun pass `--test mute`
+
+Caused by:
+  process didn't exit successfully: `/work/demo/target/debug/deps/mute-eb726ea4399e4889 tests/build-script-x` (signal: 6, SIGABRT: process abort signal)
+     Running `/work/demo/target/debug/deps/ok-1e51a2258e95302c tests/build-script-x`
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `--test mute`
