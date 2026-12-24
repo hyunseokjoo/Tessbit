@@ -38,7 +38,11 @@ command that Claude Code checks and runs is always the one the model wrote.
 2. **`shrink::shrink` shortens the output** with the `logs` mode, or with the `text`
    mode if `route::reads_file` finds a command that reads a file. `text` is `logs`
    without the folding of lines that differ only in their numbers (`bits/logs/rows.rs`).
-   `tessbit bit disable compression.logs` turns both off. With the hook's `--store` and a valid
+   `route::block_modes` names the kinds of block that the command can print. If there are any,
+   `bits::shorten_blocks` finds those blocks (diffs, search results, path lists
+   and `ls -l` rows), applies each one's own mode, and applies `logs` between them.
+   `shrink` uses that text if it has fewer tokens, and records the call as `blocks`.
+   `tessbit bit disable compression.logs` turns all of this off. With the hook's `--store` and a valid
    session ID, `repeated` runs first. It replaces lines this session has already seen
    with a reference (`store/repeat.rs`), if `transcript::visible` finds them in a tool result
    that the model still has. The transcript is read before the write transaction starts. The hook never cuts long output. Claude Code
@@ -123,10 +127,11 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `bits/engine.rs` | lib | Runs Bits in order, decides the final output once | `FilterEngine::filter` |
 | `bits/spool.rs` | lib | Bounded temporary storage for large input | — |
 | `bits/policy.rs` | lib | `Toggle` and `BitPolicy`, the on/off switch for the `logs`, `text` and `json` modes (`tessbit bit`), re-exported as `tessbit::bit_policy` | `BitPolicy::filter_with` |
+| `bits/blocks.rs` | lib | Finds diff, search, path and `ls -l` blocks in mixed output and applies each one's mode. The `leading` function in each filter file measures the block | `shorten_blocks` |
 | `bits/<name>.rs` | lib | One filter each: `diff`, `git_branch`, `git_push`, `git_status`, `json`, `logs` (the `logs` and `text` modes, + `bits/logs/rows.rs`, which folds lines that differ only in their numbers, and `bits/logs/large.rs` with its tests, `bits/logs/large/tests.rs`), `ls_long`, `matches`, `paths`, `read_blocks`, `wc` | one `…Bit` type each (`LogBit` for logs, `TextBit` for text) |
 | `summarize.rs` | bin | `Kind` registry, and the two ways to keep the original: `--keep <file>` and `--store` | `summarize::run`, `summarize::stored` |
 | `summarize/<tool>.rs` | bin | One tool each: `cargo`, `rust` (cargo test), `pytest`, `jest`, `vitest`, `tsc`, `gh` (`gh-list`), `gh_checks`, `git_log`, `git_show`, `json`, `logs`. The `diff` kind reuses `bits/diff.rs` | `summarize(text)` (`rust::tests` for cargo test) |
-| `shrink.rs` | bin | Shortens one output for `hooks/claude.rs` and `commands/filter.rs`: repeats, then the mode, then the cap. Also records the call | `shrink::shrink`, `shrink::record` |
+| `shrink.rs` | bin | Shortens one output for `hooks/claude.rs` and `commands/filter.rs`: repeats, then the mode (with blocks for Claude Code), then the cap. Also records the call | `shrink::shrink`, `shrink::record` |
 | `trailer.rs` | bin | Reads and removes the [shell trailer](#shell-trailer) | `trailer::strip`, `Trailed::new` |
 | `pipeline.rs` | bin | `--pipeline` for `tessbit filter` and `tessbit summarize --store`: reads the previous shell stage, and on Unix does not wait for its background children. Also `warn` | `pipeline::stage_input`, `pipeline::finish_stage` |
 | `transcript.rs` | bin | Reads the agent's own transcript: the tool results the model still has after cuts, compactions and rewinds. Follows a Codex session across the files that a revert starts | `transcript::visible` |
@@ -135,7 +140,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `hooks/claude.rs` | bin | `tessbit hook claude`: Claude Code PostToolUse adapter | `hooks::claude::run` |
 | `hooks/codex.rs` | bin | `tessbit hook codex`: Codex PreToolUse adapter | `hooks::codex::run` |
 | `hooks/rewrite.rs` | bin | Add `tessbit filter` or `tessbit summarize` to the pipelines of a Codex command | `rewrite::rewrite` |
-| `hooks/route.rs` | bin | Pick the summarizer or lossless filter mode for one pipeline, and tell whether a command reads a file (`text` mode) | `route::route`, `route::reads_file` |
+| `hooks/route.rs` | bin | Pick the summarizer or lossless filter mode for one pipeline, tell whether a command reads a file (`text` mode), and list the block kinds a command can print | `route::route`, `route::reads_file`, `route::block_modes` |
 | `hooks/shell.rs` | bin | Split a Bash command into lists, pipelines, and stages | `shell::parse` |
 | `hooks/install.rs` | bin | `tessbit init/detach --agent claude\|codex`: add or remove Tessbit's hooks in the agent's user settings | `hooks::install::register`, `hooks::install::detach` |
 | `hooks/install/settings.rs` | bin | Read, edit, and atomically write the agent's settings JSON, keeping its key order | `read_settings`, `write_atomically` |
@@ -150,7 +155,7 @@ attributes inside `gateway.rs` let that second build find `src/gateway/`.
 | `store/git_root.rs` | lib | Finds the git worktree root that identifies a scope and its project | `worktree_root`, `verified_common_dir` |
 | `store/*.rs` | lib | One table group each: `filters` (`stats`, and the record of each filtered call), `usage` (`usage import`), `gateway`, `memory` (`memory …`), `original` (`filter --store`, `run --store`, `summarize --store`), `policy` (`bit`), `recall` (`recall`, `forget`), `repeat` (`filter --session`), `sessions` | `impl Workspace` methods |
 | `store/NNN_*.sql` | lib | Schema migrations, applied in number order. Each one is also listed in `MIGRATIONS` in `store.rs` | — |
-| `tokens.rs` | lib | Offline `o200k_base` token counting (ranks in `assets/`) | `count_tokens` |
+| `tokens.rs` | lib | Offline `o200k_base` token counting (ranks in `assets/`). The Claude Code hook runs inside `count_each_text_once`, so each text is counted once per call | `count_tokens` |
 | `tokens/vocabulary.rs` | lib | The embedded `o200k_base` rank table: header, format, and the loader that validates it | `short_ranks` |
 | `metrics.rs` | lib | Stats and usage report types (re-exported as `tessbit::Report` and friends) | `Report` |
 | `report.rs` | bin | Declares the binary's report modules below | — |
@@ -206,7 +211,7 @@ column are under `tests/`. Commands that only call `Workspace` are tested with t
 |--------|-------|
 | `cli.rs`, `main.rs` | `cli.rs` |
 | `commands/filter.rs` | `hooks/hook_cap.rs`, `hooks/hook_repeat.rs`, `store/store_original.rs` |
-| `shrink.rs` | `hooks/hook_cap.rs`, `hooks/hook_repeat.rs` |
+| `shrink.rs` | `hooks/hook_cap.rs`, `hooks/hook_repeat.rs`, `hooks/hook_blocks.rs` |
 | `trailer.rs` | `hooks/hook_cap.rs` |
 | `commands/run.rs` | `run.rs`, `run_recall.rs` |
 | `commands/summarize.rs`, `summarize.rs` | `summarize/store.rs`, `hooks/hook_recall.rs` |
@@ -216,13 +221,14 @@ column are under `tests/`. Commands that only call `Workspace` are tested with t
 | `bits/logs/large.rs`, `bits/spool.rs` | `bits/large_logs.rs` |
 | `bits.rs`, `bits/json.rs`, `bits/logs.rs` | `cli.rs` |
 | `bits/logs/rows.rs` | `bits/number_rows.rs`, `hooks/hook_number_rows.rs` |
+| `bits/blocks.rs` | `hooks/hook_blocks.rs` |
 | Other `bits/<name>.rs` | `bits/<name>.rs` |
 | `tokens.rs` | `bits/filter_tokens.rs` |
 | `hooks/claude.rs`, `pipeline.rs` | `hooks/hook_claude.rs` |
 | `hooks/codex.rs` | `hooks/hook_codex.rs` |
 | `commands/hook.rs`, `hooks/shared.rs` | `hooks/hook_claude.rs`, `hooks/hook_codex.rs` |
 | `hooks/rewrite.rs`, `hooks/shell.rs` | `hooks/hook_segments.rs` |
-| `hooks/route.rs` | `hooks/hook_segments.rs`, `hooks/hook_number_rows.rs` |
+| `hooks/route.rs` | `hooks/hook_segments.rs`, `hooks/hook_number_rows.rs`, `hooks/hook_blocks.rs` |
 | `commands/init.rs`, `hooks/install.rs`, `hooks/install/settings.rs` | `hooks/agent_claude.rs`, `hooks/agent_codex.rs` |
 | `store.rs`, `store/git_root.rs` | `store/migrations.rs`, `store/project_scope.rs`, `store/workspace/identity.rs`, `hooks/hook_uninit.rs`, `scope_and_import_regressions.rs` |
 | `store/filters.rs` | `store/workspace/measurements.rs`, `report/token_report.rs`, `report/report_bytes.rs` |

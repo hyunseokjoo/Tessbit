@@ -6,6 +6,22 @@ const READS: &[&str] = &[
     "bat", "cat", "cat-file", "head", "less", "more", "nl", "sed", "tail",
 ];
 
+const PRINTS: &[&str] = &[
+    "awk", "cut", "gawk", "jq", "perl", "sort", "strings", "tac", "uniq",
+];
+const OPENS: &[&str] = &[
+    "$(<",
+    "done <",
+    "open(",
+    "read(",
+    "read_bytes(",
+    "read_text(",
+    "readFile",
+    "readTextFile",
+    "readlines(",
+];
+const SEARCHES: &[&str] = &["egrep", "fgrep", "grep", "rg"];
+
 pub(super) enum Route {
     Summarize(Kind),
     Filter(Mode),
@@ -48,6 +64,69 @@ pub(super) fn reads_file(command: &str) -> bool {
         git |= word == "git";
         git && word == "show" || READS.contains(&word) && (!piped || matches!(word, "cat" | "nl"))
     })
+}
+
+pub(super) fn block_modes(command: &str) -> Vec<Mode> {
+    let unwritten = command.replace("cat > ", "").replace("cat >> ", "");
+    if reads_file(&unwritten) || OPENS.iter().any(|open| command.contains(open)) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut end = 0;
+    for segment in command.split([';', '|', '&', '\n', '(', ')', '`']) {
+        let before = &command[..end];
+        end += segment.len() + 1;
+        let piped = before.ends_with('|') && !before.ends_with("||");
+        let words: Vec<&str> = segment
+            .split(|c: char| c.is_whitespace() || "'\",[]{}".contains(c))
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words.contains(&"--name-only") {
+            found.push(Mode::Paths);
+        }
+        for at in 0..words.len() {
+            let name = words[at].rsplit('/').next().unwrap_or_default();
+            let filters = piped && at == 0;
+            if !filters && PRINTS.contains(&name) {
+                return Vec::new();
+            }
+            let mode = mode(&words[at..]);
+            if SEARCHES.contains(&name) && mode != Some(Mode::Paths) {
+                match numbered(&words[at + 1..]) {
+                    true => found.extend(mode),
+                    false if filters || counts(&words[at + 1..]) => {}
+                    false => return Vec::new(),
+                }
+            } else if words[at] != "git" || !words.contains(&"grep") {
+                found.extend(mode);
+            }
+        }
+    }
+    [Mode::Diff, Mode::Matches, Mode::LsLong, Mode::Paths]
+        .into_iter()
+        .filter(|mode| found.contains(mode))
+        .collect()
+}
+
+fn numbered(args: &[&str]) -> bool {
+    args.contains(&"--line-number")
+        || args
+            .iter()
+            .take_while(|arg| **arg != "--")
+            .filter_map(|arg| arg.strip_prefix('-'))
+            .any(|flags| {
+                flags
+                    .chars()
+                    .take_while(|c| !"-tTgefABCmMjd".contains(*c))
+                    .any(|c| c == 'n')
+            })
+}
+
+fn counts(args: &[&str]) -> bool {
+    ["--count", "--quiet"]
+        .iter()
+        .any(|long| args.contains(long))
+        || short_flags(args).any(|c| matches!(c, 'c' | 'q'))
 }
 
 fn line_count(tail: bool, args: &[&str]) -> bool {

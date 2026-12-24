@@ -11,9 +11,16 @@ use tessbit::{
 
 const REPEAT: &str = "repeat";
 const CAP: &str = "cap";
+const BLOCKS: &str = "blocks";
 const MAX_CHARS: usize = 8_000;
 const KEEP_CHARS: usize = 3_800;
 const ERRORS: [&str; 4] = ["error", "fatal", "panicked", "failed"];
+
+#[derive(Clone, Copy)]
+pub struct Filters<'a> {
+    pub mode: Mode,
+    pub blocks: &'a [Mode],
+}
 
 pub struct Session<'a> {
     pub id: &'a str,
@@ -23,7 +30,7 @@ pub struct Session<'a> {
 
 pub fn shrink(
     ws: Option<&Workspace>,
-    mode: Mode,
+    filters: Filters,
     session: Option<Session>,
     input: &[u8],
     cap: bool,
@@ -31,12 +38,19 @@ pub fn shrink(
 ) -> io::Result<(&'static str, Filtered)> {
     let mut shown = Vec::new();
     let repeated = match (ws, session) {
-        (Some(ws), Some(session)) => repeated(ws, mode, session, input, &mut shown)?,
+        (Some(ws), Some(session)) => repeated(ws, filters, session, input, &mut shown)?,
         _ => None,
     };
     let (name, filtered) = match repeated {
         Some(filtered) => (REPEAT, filtered),
-        None => (mode.name(), filter(ws, mode, input, &mut shown)?),
+        None if filters.blocks.is_empty() => {
+            let mode = filters.mode;
+            (mode.name(), filter(ws, mode, input, &mut shown)?)
+        }
+        None => {
+            let policy = ws.map(policy).unwrap_or_default();
+            shorten(&policy, filters, input, &mut shown)?
+        }
     };
     if cap
         && let Some(ws) = ws
@@ -79,6 +93,32 @@ pub fn filter(
     policy.filter_with(mode, input, out, tessbit::filter)
 }
 
+fn shorten(
+    policy: &BitPolicy,
+    filters: Filters,
+    input: &[u8],
+    out: &mut Vec<u8>,
+) -> io::Result<(&'static str, Filtered)> {
+    let mut plain = Vec::new();
+    let filtered = policy.filter_with(filters.mode, input, &mut plain, tessbit::filter)?;
+    if policy.is_enabled(Toggle::CompressionLogs)
+        && let Ok(text) = std::str::from_utf8(input)
+        && let Some(text) = tessbit::shorten_blocks(text, filters.mode, filters.blocks)?
+        && text.len() < plain.len()
+    {
+        let mut shown = Vec::new();
+        let replaced = FilterEngine::replace(input, &text, &mut shown)?;
+        if let (Ok(blocks), Ok(whole)) = (&replaced.tokens, &filtered.tokens)
+            && blocks.output_tokens < whole.output_tokens
+        {
+            out.extend(shown);
+            return Ok((BLOCKS, replaced));
+        }
+    }
+    out.extend(plain);
+    Ok((filters.mode.name(), filtered))
+}
+
 fn capped(
     ws: &Workspace,
     original: &[u8],
@@ -100,7 +140,7 @@ fn capped(
 
 fn repeated(
     ws: &Workspace,
-    mode: Mode,
+    filters: Filters,
     session: Session,
     input: &[u8],
     out: &mut impl Write,
@@ -111,7 +151,7 @@ fn repeated(
     let policy = policy(ws);
     let shorter = |text: &[u8]| -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        policy.filter_with(mode, text, &mut out, tessbit::filter)?;
+        shorten(&policy, filters, text, &mut out)?;
         Ok(out)
     };
     let visible = || transcript::visible(session.id, session.transcript);

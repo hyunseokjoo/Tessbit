@@ -1,9 +1,14 @@
 mod vocabulary;
 
 use rustc_hash::FxHashMap;
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tiktoken_rs::CoreBPE;
 use vocabulary::short_ranks;
@@ -15,6 +20,50 @@ const MAX_TOKEN_SPAN_BYTES: usize = 64 * 1024;
 const CORE_PIECE_BYTES: usize = 100;
 
 static PREFER_CORE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct Counted {
+    spans: HashMap<u64, Result<bool, Unmeasured>>,
+    tokens: HashMap<u64, Result<u64, Unmeasured>>,
+}
+
+thread_local! {
+    static COUNTED: RefCell<Option<Counted>> = const { RefCell::new(None) };
+}
+
+pub fn count_each_text_once<T>(run: impl FnOnce() -> T) -> T {
+    COUNTED.set(Some(Counted::default()));
+    let result = run();
+    COUNTED.set(None);
+    result
+}
+
+fn once<V: Clone>(
+    text: &str,
+    values: impl Fn(&mut Counted) -> &mut HashMap<u64, V>,
+    measure: impl FnOnce() -> V,
+) -> V {
+    let known = COUNTED.with_borrow_mut(|counted| {
+        let values = values(counted.as_mut()?);
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        let key = hasher.finish();
+        Some((key, values.get(&key).cloned()))
+    });
+    match known {
+        None => measure(),
+        Some((_, Some(value))) => value,
+        Some((key, None)) => {
+            let value = measure();
+            COUNTED.with_borrow_mut(|counted| {
+                counted
+                    .as_mut()
+                    .map(|counted| values(counted).insert(key, value.clone()))
+            });
+            value
+        }
+    }
+}
 
 fn pre_tokenizer() -> Result<&'static fancy_regex::Regex, Unmeasured> {
     static SCANNER: OnceLock<Result<fancy_regex::Regex, Unmeasured>> = OnceLock::new();
@@ -45,13 +94,22 @@ fn check_token_spans_with(
 ) -> Result<bool, Unmeasured> {
     let mut has_long_piece = false;
     for text in [input, output] {
-        for span in scanner.find_iter(text) {
-            let span =
-                span.map_err(|error| Unmeasured::PreTokenizationFailed(error.to_string()))?;
-            has_long_piece |= span.as_str().len() >= CORE_PIECE_BYTES;
-            if span.as_str().len() > MAX_TOKEN_SPAN_BYTES {
-                return Err(Unmeasured::TokenSpanTooLong);
-            }
+        has_long_piece |= once(
+            text,
+            |counted| &mut counted.spans,
+            || long_piece(scanner, text),
+        )?;
+    }
+    Ok(has_long_piece)
+}
+
+fn long_piece(scanner: &fancy_regex::Regex, text: &str) -> Result<bool, Unmeasured> {
+    let mut has_long_piece = false;
+    for span in scanner.find_iter(text) {
+        let span = span.map_err(|error| Unmeasured::PreTokenizationFailed(error.to_string()))?;
+        has_long_piece |= span.as_str().len() >= CORE_PIECE_BYTES;
+        if span.as_str().len() > MAX_TOKEN_SPAN_BYTES {
+            return Err(Unmeasured::TokenSpanTooLong);
         }
     }
     Ok(has_long_piece)
@@ -106,6 +164,10 @@ fn core_count(text: &str) -> Result<u64, Unmeasured> {
 }
 
 pub fn count_tokens(text: &str) -> Result<u64, Unmeasured> {
+    once(text, |counted| &mut counted.tokens, || count(text))
+}
+
+fn count(text: &str) -> Result<u64, Unmeasured> {
     if PREFER_CORE.load(Ordering::Relaxed) {
         return core_count(text);
     }
@@ -141,6 +203,19 @@ fn count_piece(piece: &[u8], ranks: &FxHashMap<Vec<u8>, tiktoken_rs::Rank>) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_counts_equal_fresh_ones() {
+        let long = "a".repeat(MAX_TOKEN_SPAN_BYTES + 1);
+        let texts = ["", "one two\n", "one three\n", long.as_str()];
+        let measure =
+            || texts.map(|text| (count_tokens(text), check_token_spans(text, "one two\n")));
+        let fresh = measure();
+        assert_eq!(
+            count_each_text_once(|| [measure(), measure()]),
+            [fresh.clone(), fresh]
+        );
+    }
 
     #[test]
     fn whitespace_branch_boundaries_have_explicit_expected_results() {

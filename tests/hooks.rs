@@ -2,6 +2,8 @@
 mod agent_claude;
 #[path = "hooks/agent_codex.rs"]
 mod agent_codex;
+#[path = "hooks/hook_blocks.rs"]
+mod hook_blocks;
 #[path = "hooks/hook_cap.rs"]
 mod hook_cap;
 #[path = "hooks/hook_claude.rs"]

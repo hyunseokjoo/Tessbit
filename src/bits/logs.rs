@@ -112,6 +112,16 @@ const MIN_FOLD_CHARS: usize = 120;
 const MIN_QUOTE_CHARS: usize = 8;
 const MAX_QUOTE_CHARS: usize = 60;
 
+pub(super) fn refers(shown: &[u8]) -> bool {
+    shown
+        .windows(MARK.len())
+        .any(|window| window == MARK.as_bytes())
+}
+
+pub(super) fn marked(text: &str) -> bool {
+    text.contains(MARK) || text.contains("  x") && text.lines().any(rows::is_template)
+}
+
 fn quote(line: &str) -> &str {
     let body = line.trim();
     body.char_indices()

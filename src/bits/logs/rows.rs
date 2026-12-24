@@ -62,7 +62,7 @@ fn listed(line: &str) -> bool {
     permissions || file_name || body.starts_with("< ") || body.starts_with("> ")
 }
 
-fn is_template(line: &str) -> bool {
+pub(super) fn is_template(line: &str) -> bool {
     let Some((body, count)) = split_line(line).0.rsplit_once("  x") else {
         return false;
     };

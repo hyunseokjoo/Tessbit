@@ -1,3 +1,4 @@
+mod blocks;
 mod diff;
 mod engine;
 mod git_branch;
@@ -13,6 +14,7 @@ mod read_blocks;
 mod spool;
 mod wc;
 
+pub use blocks::shorten_blocks;
 pub use diff::summary as diff_summary;
 pub use engine::FilterEngine;
 pub use json::JsonBit;

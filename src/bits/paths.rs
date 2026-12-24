@@ -1,3 +1,4 @@
+use super::blocks::Run;
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -46,6 +47,45 @@ fn path_parts(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((directory, name))
+}
+
+pub(super) fn name_start(first: char) -> bool {
+    first.is_alphanumeric() || "./_~@[(".contains(first)
+}
+
+pub(super) fn joins(next: &str) -> bool {
+    let next = next.trim_end_matches('\n');
+    let label = next
+        .split_once(':')
+        .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with(' '));
+    !(label || next.trim().is_empty() || next.starts_with("==") || next.starts_with("--"))
+}
+
+pub(super) fn leading(lines: &[&str]) -> Run {
+    let named = |line: &str| line.contains(['/', '.']) && line.contains(char::is_alphabetic);
+    if !named(lines[0]) {
+        return Run {
+            len: 0,
+            whole: false,
+        };
+    }
+    let mut previous = "";
+    let run = lines
+        .iter()
+        .take_while(|line| {
+            line.starts_with(name_start)
+                && path_parts(line).is_some()
+                && !line.trim_end_matches('\n').contains(char::is_whitespace)
+                && std::mem::replace(&mut previous, line) != **line
+        })
+        .count();
+    let last = lines[..run].iter().rposition(|line| named(line));
+    let len = last.map_or(0, |last| last + 1);
+    let nested = lines[..len].iter().filter(|line| line.contains('/'));
+    Run {
+        len,
+        whole: nested.count() >= 3,
+    }
 }
 
 pub(super) fn directory(path: &str) -> &str {
