@@ -1,0 +1,27 @@
+   Compiling demo v0.1.0 (/work/demo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running unittests src/lib.rs (target/debug/deps/demo-cdb95a0d8adbb28f)
+
+running 1 test
+test tests::adds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ok.rs (target/debug/deps/ok-c6a893af56a4353a)
+
+running 1 test
+test one ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/teardown.rs (target/debug/deps/teardown-3a8fff0e0bfab728)
+
+running 1 test
+test t1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test teardown`
+
+Caused by:
+  process didn't exit successfully: `/work/demo/target/debug/deps/teardown-3a8fff0e0bfab728` (signal: 6, SIGABRT: process abort signal)

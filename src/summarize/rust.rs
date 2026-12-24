@@ -115,9 +115,9 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     let mut sum = [0; 4];
     let mut suites = 0;
     let mut folded = false;
-    let mut unverified = false;
+    let mut headless = false;
+    let mut building = true;
     let mut open = false;
-    let mut header = false;
     let mut kept = 0;
     let mut verbatim = 0;
     let mut at = 0;
@@ -125,13 +125,14 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
         at += line.len();
         let bare = line.trim_end();
         if !open && let Some(size) = group_size(bare) {
-            header = false;
+            building = false;
             if let Some(mut group) = group(size, &text[at..]) {
                 suites += 1;
                 for (sum, count) in sum.iter_mut().zip(group.totals) {
                     *sum += count;
                 }
                 if group.totals[1] + group.totals[2] == 0 {
+                    headless |= output[kept..].trim().is_empty();
                     output.truncate(kept);
                     folded = true;
                     group.len += text[at + group.len..]
@@ -148,18 +149,16 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
                 continue;
             }
             open = true;
-            unverified = true;
         } else if line.starts_with("     Running ") || line.starts_with("   Doc-tests ") {
-            if header {
-                unverified = true;
+            if !output[kept..].trim().is_empty() {
                 kept = output.len();
             }
-            header = true;
+            building = false;
             output.push_str(line);
             continue;
         } else if line.starts_with("    Finished `")
             && output.len() + line.len() == at
-            && !(open || header || unverified || suites > 0)
+            && building
             && let Some((build, _)) = cargo::summarize(&text[..at])
         {
             output = build;
@@ -178,8 +177,7 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
             sum = [0; 4];
             suites = 0;
             folded = false;
-            unverified = true;
-            header = false;
+            building = false;
             kept = output.len();
             continue;
         }
@@ -193,13 +191,14 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
     }
     let omitted = text.lines().count() - output.lines().count();
     if folded {
+        let complete = !headless && output.trim().is_empty();
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
         let [passed, failed, ignored, filtered] = sum;
         let plural = if suites == 1 { "" } else { "s" };
         let rest = format!("{ignored} ignored; {filtered} filtered out");
-        output.push_str(&if !(unverified || header) {
+        output.push_str(&if complete {
             format!("cargo test: {passed} passed; {failed} failed; {rest} ({suites} suite{plural})\n")
         } else {
             let failed = if failed == 0 {
@@ -207,7 +206,7 @@ pub(super) fn tests(text: &str) -> Option<(String, usize)> {
             } else {
                 format!("{failed} failed; ")
             };
-            format!("cargo test: unverified suites above are not counted, read their results; {suites} verified suite{plural}: {passed} passed; {failed}{rest}\n")
+            format!("cargo test: pass not confirmed, check any rows above and the exit code; {suites} verified suite{plural}: {passed} passed; {failed}{rest}\n")
         });
     }
     Some((output, omitted))
@@ -241,7 +240,7 @@ mod tests {
 
     fn partial(suites: usize, passed: usize) -> String {
         format!(
-            "cargo test: unverified suites above are not counted, read their results; {suites} verified suite{}: {passed} passed; 0 ignored; 0 filtered out\n",
+            "cargo test: pass not confirmed, check any rows above and the exit code; {suites} verified suite{}: {passed} passed; 0 ignored; 0 filtered out\n",
             if suites == 1 { "" } else { "s" }
         )
     }
@@ -280,7 +279,7 @@ mod tests {
         assert_eq!(check(&input), total);
         assert_eq!(tests(&input.replace('\n', "\r\n")).unwrap().0, total);
         assert_eq!(
-            check(&passing(&["a"], 0)),
+            check(&suite("one", &passing(&["a"], 0))),
             "cargo test: 1 passed; 0 failed; 0 ignored; 0 filtered out (1 suite)\n"
         );
     }
@@ -296,7 +295,8 @@ mod tests {
         assert_eq!(
             check(&input),
             format!(
-                "{warning}warning: late\nerror: 1 target failed:\n    `--test gone`\ncargo test: 2 passed; 0 failed; 0 ignored; 0 filtered out (2 suites)\n"
+                "{warning}warning: late\nerror: 1 target failed:\n    `--test gone`\n{}",
+                partial(2, 2)
             )
         );
     }
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(
             check(&input),
             format!(
-                "{}{RERUN}{}cargo test: 4 passed; 1 failed; 2 ignored; 0 filtered out (3 suites)\n",
+                "{}{RERUN}{}cargo test: pass not confirmed, check any rows above and the exit code; 3 verified suites: 4 passed; 1 failed; 2 ignored; 0 filtered out\n",
                 suite("broken", &MIXED.replace("test a ... ok\n", "")),
                 suite("slow", &ignored.replace("test d ... ok\n", "")),
             )
@@ -372,6 +372,34 @@ mod tests {
                 .ends_with("; 2 verified suites: 2 passed; 1 failed; 1 ignored; 0 filtered out\n"),
             "{counted}"
         );
+    }
+
+    #[test]
+    fn a_pass_is_confirmed_only_when_every_row_was_read() {
+        let one = suite("one", &passing(&["a"], 0));
+        assert!(
+            check(&format!("{BUILD}{one}{one}"))
+                .ends_with(" 0 failed; 0 ignored; 0 filtered out (2 suites)\n")
+        );
+        let headless = passing(&["b"], 0);
+        for input in [
+            headless.clone(),
+            format!("{one}{headless}"),
+            format!("{headless}{one}"),
+        ] {
+            let suites = input.matches("running ").count();
+            assert_eq!(check(&input), partial(suites, suites));
+        }
+        for row in [
+            "printed by a test\n",
+            "warning: late\n",
+            "\nCaused by:\n  x\n",
+        ] {
+            assert!(
+                check(&format!("{one}{row}")).ends_with(&partial(1, 1)),
+                "{row}"
+            );
+        }
     }
 
     #[test]

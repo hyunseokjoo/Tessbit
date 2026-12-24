@@ -155,7 +155,7 @@ fn several_suites_become_one_total_and_recover_exact_bytes() {
     let failure = failing_run()
         .replace(&passes(), "")
         .replace("failures:\n    panel", "    panel");
-    let total = "cargo test: unverified suites above are not counted, read their results; 3 verified suites: 120 passed; 1 failed; 0 ignored; 4 filtered out\n";
+    let total = "cargo test: pass not confirmed, check any rows above and the exit code; 3 verified suites: 120 passed; 1 failed; 0 ignored; 4 filtered out\n";
     let shown = format!("{mixed}\n{failure}{error}{total}");
     let omitted = input.lines().count() + 1 - shown.lines().count();
     assert_eq!(
@@ -166,23 +166,54 @@ fn several_suites_become_one_total_and_recover_exact_bytes() {
 }
 
 #[test]
-fn a_silent_suite_in_verbose_output_is_never_counted_as_passed() {
+fn real_runs_without_a_confirmed_pass_never_say_zero_failed() {
     let dir = Dir(TempDir::new());
-    for (name, input, status, suites) in [
+    let mut wrong = Vec::new();
+    for (name, input, status, counts) in [
         (
-            "abort.log",
+            "exit-abort",
+            include_str!("../fixtures/cargo/test-exit-abort.log"),
+            101,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "exit-abort-stdout",
+            include_str!("../fixtures/cargo/test-exit-abort-stdout.log"),
+            101,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "pass-stdout",
+            include_str!("../fixtures/cargo/test-pass-stdout.log"),
+            0,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "quiet-abort",
+            include_str!("../fixtures/cargo/test-quiet-abort.log"),
+            101,
+            "3 verified suites: 3 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "then-build-error",
+            include_str!("../fixtures/cargo/test-then-build-error.log"),
+            101,
+            "1 verified suite: 1 passed; 0 ignored; 0 filtered out",
+        ),
+        (
+            "silent-abort",
             include_str!("../fixtures/cargo/test-silent-abort.log"),
             101,
             "3 verified suites: 2 passed; 0 ignored; 0 filtered out",
         ),
         (
-            "exit.log",
+            "silent-exit",
             include_str!("../fixtures/cargo/test-silent-exit.log"),
             0,
             "3 verified suites: 2 passed; 0 ignored; 0 filtered out",
         ),
         (
-            "argument.log",
+            "silent-argument",
             include_str!("../fixtures/cargo/test-silent-argument.log"),
             101,
             "1 verified suite: 0 passed; 0 ignored; 1 filtered out",
@@ -190,19 +221,21 @@ fn a_silent_suite_in_verbose_output_is_never_counted_as_passed() {
     ] {
         let result = dir.run(input.as_bytes(), name, status);
         assert_eq!(result.status.code(), Some(status.into()));
+        assert_eq!(fs::read(dir.0.join(name)).unwrap(), input.as_bytes());
         let text = String::from_utf8(result.stdout).unwrap();
         let total = text.lines().rev().nth(1).unwrap();
-        assert_eq!(
-            total,
-            format!(
-                "cargo test: unverified suites above are not counted, read their results; {suites}"
-            )
+        let expected = format!(
+            "cargo test: pass not confirmed, check any rows above and the exit code; {counts}"
         );
-        let silent = input
-            .lines()
-            .find(|line| line.starts_with("     Running ") && line.contains("/deps/mute-"))
-            .unwrap();
-        assert!(text.lines().any(|line| line == silent));
-        assert_eq!(fs::read(dir.0.join(name)).unwrap(), input.as_bytes());
+        if total != expected {
+            wrong.push(format!("{name}: {total}"));
+        }
+        for line in input.lines().filter(|line| {
+            line.starts_with("error")
+                || (line.starts_with("     Running ") && line.contains("/deps/mute-"))
+        }) {
+            assert!(text.lines().any(|shown| shown == line), "{name}: {line}");
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
