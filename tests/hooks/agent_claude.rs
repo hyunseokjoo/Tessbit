@@ -1,25 +1,21 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, isolated};
 use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output},
-    sync::atomic::{AtomicU32, Ordering},
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new(version: &str) -> Self {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-agent-claude-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["home/.claude", "bin", "project"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -35,16 +31,20 @@ impl Sandbox {
         self.0.join("home/.claude/settings.json")
     }
 
-    fn tessbit(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .env_clear()
-            .env("HOME", self.0.join("home"))
+    fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = isolated(program, &self.0.join("home"));
+        command
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
             )
-            .current_dir(self.0.join("project"))
+            .current_dir(self.0.join("project"));
+        command
+    }
+
+    fn tessbit(&self, args: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_tessbit"))
+            .args(args)
             .output()
             .unwrap()
     }
@@ -57,12 +57,6 @@ impl Sandbox {
 
     fn json(&self) -> Value {
         serde_json::from_slice(&fs::read(self.settings()).unwrap()).unwrap()
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -311,16 +305,8 @@ fn detach_edits_the_file_registered_and_ignores_an_empty_config_dir() {
     let alt = sandbox.0.join("alt");
     fs::create_dir(&alt).unwrap();
     let run = |args: &[&str], dir: Option<&std::path::Path>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tessbit"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", sandbox.0.join("home"))
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", sandbox.0.join("bin").display()),
-            )
-            .current_dir(sandbox.0.join("project"));
+        let mut command = sandbox.command(env!("CARGO_BIN_EXE_tessbit"));
+        command.args(args);
         if let Some(dir) = dir {
             command.env("CLAUDE_CONFIG_DIR", dir);
         }
@@ -368,15 +354,9 @@ fn registering_from_another_path_replaces_the_old_entries() {
         .status()
         .unwrap();
     assert!(copied.success());
-    let output = Command::new(&old)
+    let output = sandbox
+        .command(&old)
         .args(["init", "--agent", "claude"])
-        .env_clear()
-        .env("HOME", sandbox.0.join("home"))
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", sandbox.0.join("bin").display()),
-        )
-        .current_dir(sandbox.0.join("project"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

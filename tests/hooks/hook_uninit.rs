@@ -1,39 +1,31 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, feed, isolated};
 use crate::script::write_script;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::Output,
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-hook-uninit-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new_in(&std::env::temp_dir().canonicalize().unwrap());
         for dir in ["home", "bin", "a", "b", "plain"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let root = root.canonicalize().unwrap();
         let claude = root.join("bin/claude");
         write_script(&claude, "#!/bin/sh\necho '2.1.352 (Claude Code)'\n");
         let sandbox = Self(root);
         for dir in ["a", "b"] {
-            sandbox.run(dir, "git", &["init", "--quiet"], b"");
+            sandbox.run(dir, "/usr/bin/git", &["init", "--quiet"], b"");
         }
         sandbox.run(
             "a",
-            "git",
+            "/usr/bin/git",
             &["-c", "user.name=T", "-c", "user.email=t@example.test"]
                 .into_iter()
                 .chain(["commit", "--quiet", "--allow-empty", "-m", "init"])
@@ -42,7 +34,7 @@ impl Sandbox {
         );
         sandbox.run(
             "a",
-            "git",
+            "/usr/bin/git",
             &["worktree", "add", "--quiet", "-b", "linked", "../linked"],
             b"",
         );
@@ -50,24 +42,18 @@ impl Sandbox {
     }
 
     fn call(&self, dir: &str, program: &str, args: &[&str], input: &[u8]) -> Output {
-        let mut child = Command::new(program)
-            .args(args)
-            .env_clear()
-            .env("HOME", self.0.join("home"))
-            .env("CLAUDE_CONFIG_DIR", self.0.join("home/.claude"))
-            .env("CODEX_HOME", self.0.join("home/.codex"))
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
-            )
-            .current_dir(self.0.join(dir))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            isolated(program, &self.0.join("home"))
+                .args(args)
+                .env("CLAUDE_CONFIG_DIR", self.0.join("home/.claude"))
+                .env("CODEX_HOME", self.0.join("home/.codex"))
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
+                )
+                .current_dir(self.0.join(dir)),
+            input,
+        )
     }
 
     fn run(&self, dir: &str, program: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
@@ -109,12 +95,6 @@ impl Sandbox {
             &["hook", "claude"],
             &serde_json::to_vec(&event).unwrap(),
         )
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -236,7 +216,7 @@ fn reduced_hook_calls_are_recorded_for_uninitialized_scopes_and_linked_worktrees
     let a_calls = sandbox.calls("a");
     sandbox.run(
         "a",
-        "git",
+        "/usr/bin/git",
         &["worktree", "remove", "--force", "../linked"],
         b"",
     );
@@ -255,7 +235,7 @@ fn a_hook_recorded_directory_can_be_initialized_after_git_init() {
         repeated.as_bytes(),
     );
     assert_eq!(sandbox.calls("plain"), 2);
-    sandbox.run("plain", "git", &["init", "--quiet"], b"");
+    sandbox.run("plain", "/usr/bin/git", &["init", "--quiet"], b"");
     sandbox.tessbit("plain", &["init"], b"");
     let status = String::from_utf8(sandbox.tessbit("plain", &["status"], b"")).unwrap();
     assert!(status.contains("Initialized: true"), "{status}");

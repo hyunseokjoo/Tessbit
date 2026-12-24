@@ -1,27 +1,21 @@
 #![cfg(unix)]
 
+use crate::sandbox::{TempDir, feed, isolated};
 use futures_executor::block_on;
 use serde_json::{Value, json};
 use sqlx_core::{connection::ConnectOptions, query_scalar::query_scalar};
 use sqlx_sqlite::SqliteConnectOptions;
 use std::{
     fs,
-    io::Write,
     path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    process::{Command, Output},
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new(lines: usize, changed_every: usize) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "tessbit-hook-recall-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = TempDir::new();
         for dir in ["home", "project"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -47,10 +41,8 @@ impl Sandbox {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+        let mut command = isolated(program, &self.0.join("home"));
         command
-            .env_clear()
-            .env("HOME", self.0.join("home"))
             .env("PATH", "/usr/bin:/bin")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(self.project());
@@ -65,16 +57,10 @@ impl Sandbox {
     }
 
     fn tessbit(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = self
-            .command(env!("CARGO_BIN_EXE_tessbit"))
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
+        feed(
+            self.command(env!("CARGO_BIN_EXE_tessbit")).args(args),
+            input,
+        )
     }
 
     fn rewrite(&self, hook: &[&str], command: &str) -> String {
@@ -107,12 +93,6 @@ impl Sandbox {
                 .await
                 .unwrap()
         })
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

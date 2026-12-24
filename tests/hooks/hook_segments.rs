@@ -1,19 +1,16 @@
+use crate::sandbox::{TempDir, feed, isolated, tessbit};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
-struct Sandbox(PathBuf);
+struct Sandbox(TempDir);
 
 impl Sandbox {
     fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("tessbit-hook-segments-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         for dir in ["home", "project", "project/d"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -35,22 +32,11 @@ impl Sandbox {
             "cwd": "/synthetic", "permission_mode": "default",
             "tool_input": {"command": command}
         });
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tessbit"))
-            .args(["hook", "codex"])
-            .env_clear()
-            .env("HOME", self.home())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(&event).unwrap())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
+        let output = feed(
+            tessbit(&self.home()).args(["hook", "codex"]),
+            &serde_json::to_vec(&event).unwrap(),
+        );
+        assert!(output.status.success(), "{output:?}");
         if output.stdout.is_empty() {
             return command.into();
         }
@@ -62,10 +48,8 @@ impl Sandbox {
     }
 
     fn status(&self, shell: &Path, command: &str) -> Option<i32> {
-        Command::new(shell)
+        isolated(shell, &self.home())
             .args(["-c", command])
-            .env_clear()
-            .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(self.0.join("project"))
             .stdin(Stdio::null())
@@ -73,12 +57,6 @@ impl Sandbox {
             .unwrap()
             .status
             .code()
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
